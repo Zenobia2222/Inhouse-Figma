@@ -1,8 +1,8 @@
-# AI 交互原型工作台（智能交互需求管理平台）Design Specification（v1.0 Frozen）
+# AI 交互原型工作台（智能交互需求管理平台）Design Specification（v0.9 冻结版）
 
-> **状态**：v1.0 Frozen（5 个 DS 决策 Gate 已全部锁定，可作为 M0–M4 研发开工蓝图）  
-> **上游规格**：[03-Phase1-SFS软件功能规格说明书.md](file:///E:/GHK/Code/RequirementPlatform/docs/03-Phase1-SFS软件功能规格说明书.md)（v1.5）  
-> **下游排期**：[06-Phase1-Milestones与开发排期.md](file:///E:/GHK/Code/RequirementPlatform/docs/06-Phase1-Milestones与开发排期.md)  
+> **版本与状态**：v0.9 冻结版（2026-12-01 · 5 个 DS 决策 Gate 已锁定，工具白名单待 M0 实测回填后全套升 v1.0）  
+> **上游需求与规格**：[01-Phase1-云文档审阅版.md](file:///E:/GHK/Code/RequirementPlatform/docs/01-Phase1-云文档审阅版.md)（v0.9） / [02-Phase1-详细UserStory.md](file:///E:/GHK/Code/RequirementPlatform/docs/02-Phase1-详细UserStory.md)（v0.9） / [03-Phase1-SFS软件功能规格说明书.md](file:///E:/GHK/Code/RequirementPlatform/docs/03-Phase1-SFS软件功能规格说明书.md)（v0.9，承接 `PF-001 ~ PF-005`）  
+> **下游验收与排期**：[05-Phase1-验收标准与测试清单.md](file:///E:/GHK/Code/RequirementPlatform/docs/05-Phase1-验收标准与测试清单.md)（v0.9，`AC-01 ~ AC-22`） / [06-Phase1-Milestones与开发排期.md](file:///E:/GHK/Code/RequirementPlatform/docs/06-Phase1-Milestones与开发排期.md)（v0.9）  
 > **职责定位**：定义技术栈、单仓拓扑、SQLAlchemy 数据库、NAS/SSD 文件存储、Claude Code 无头封装、16kHz WAV 语音转写与 REST/SSE 契约。
 
 ---
@@ -57,7 +57,7 @@ RequirementPlatform/
 └── .env.example
 ```
 
-### 1.3 系统架构与并发/重启兜底设计
+### 1.3 系统架构与并发/重启兜底设计（`PF-002, PF-004`）
 
 ```mermaid
 flowchart TD
@@ -195,7 +195,7 @@ flowchart TD
 
 ---
 
-## 3. 文件系统、NAS 隔离与图元统一引用设计（Gate 2）
+## 3. 文件系统、NAS 隔离与图元统一引用设计（Gate 2 · `PF-001, PF-005`）
 
 ### 3.1 本地跑盘 + NAS 原子持久化目录布局
 
@@ -246,7 +246,7 @@ flowchart TD
 
 ## 4. 引擎封装、鉴权、ASR 与导出机制
 
-### 4.1 任务状态机与 `BaseAgentRunner`（Gate 3）
+### 4.1 任务状态机与 `BaseAgentRunner`（Gate 3 · `PF-002, PF-003`）
 
 ```mermaid
 stateDiagram-v2
@@ -265,16 +265,16 @@ stateDiagram-v2
   - 子进程注入环境变量：`ANTHROPIC_BASE_URL`（New API 网关地址）与 `ANTHROPIC_AUTH_TOKEN`；
   - 无头流式调用参数：`claude -p --output-format stream-json --verbose ...`，锁定 `cwd` 至 `/data/work/{uid}/{pid}/`；
   - **「1 轮上文 : 1 个结果」**：每轮传入 System Prompt（全内联无 CDN + `./assets/{hash}.{ext}` 引用规范）+ 当前本地 `index.html`（基线 `Vk`）+ `.context/elements/manifest.json` + 本轮指令；不强依赖 `--resume` 长会话；
-  - **工具白名单**：彻底禁用 `Bash/Shell` 与联网工具，仅开放工作区读写工具（具体 Claude CLI 可配与可用工具名在 M0 实验确认后锁定）。
+  - **工具白名单（【待定 · 待 M0 实测固化】）**：初步安全假设为默认禁用 `Bash/Shell` 与联网工具、仅开放工作区文件读写工具；**具体禁用边界与可用/可配工具清单目前均属待定状态**，须在 M0 内网 Linux 实验 ② 实测验证后固化至本节及 `.env`（`AGENT_ALLOWED_TOOLS`），并同步全套文档升版至 `v1.0`。
 - **HTML 校验器**：确认 `index.html` 存在、非空、`≤ 10 MB`，经 `html5lib`/`lxml` 语法解析通过，且正则扫描 `<script src>` / `<link href>` / `<img src>` / CSS `url(...)` 不包含 `http://`、`https://`、`//` 外部依赖。
 
-### 4.2 在线预览内联与离线统一 ZIP 导出
+### 4.2 在线预览内联与离线统一 ZIP 导出（`PF-005`）
 - **在线预览（`GET .../versions/{ver}/preview`）**：读取 NAS `versions/v{ver}/index.html`，将 `./assets/{hash}.{ext}` 替换为 Base64 Data URI 返回前端 `iframe.srcdoc`（`sandbox="allow-scripts allow-forms"`，宽高 `100%` 自适应窗口，防 401 裂图）。
 - **离线统一 ZIP 导出（`GET .../versions/{ver}/export`）**：无论是否引用图元，统一输出 `{project_name}-v{ver}.zip`：
   - `index.html`：直接注入断网 CSP（`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'`），保持自适应浏览器窗口，**不套 `srcdoc` 壳**以防本地 `file://` 打开时相对路径 `./assets/` 被同源策略拦截；
   - `assets/{sha256}.{ext}`：打包 `referenced_hashes` 命中的全部图元图片。
 
-### 4.3 LDAP 鉴权与内网 16kHz WAV 语音转写（Gate 5）
+### 4.3 LDAP 鉴权与内网 16kHz WAV 语音转写（Gate 5 · `PF-001` / `F4.4`）
 - **AD LDAP Search + Bind**：
   1. 先用只读服务账号 `AUTH_LDAP_BIND_DN` + `AUTH_LDAP_BIND_PASSWORD` Bind 到 `AUTH_LDAP_SERVER_URI`；
   2. 在 `AUTH_LDAP_USER_SEARCH_BASE` 下按 `AUTH_LDAP_USER_SEARCH_FILTER`（如 `(sAMAccountName=%(user)s)`）检索用户 DN 及姓名/邮箱属性；
@@ -311,6 +311,8 @@ ANTHROPIC_BASE_URL=http://<new-api-host>/
 ANTHROPIC_AUTH_TOKEN=<new-api-token>
 MAX_CONCURRENT_RUNS=4
 TASK_TIMEOUT_SEC=180
+# 【待定】M0 实验 ② 实测后填入固化工具白名单，回填本文档 4.1 节并作为 AC-17 核对依据
+AGENT_ALLOWED_TOOLS=<pending-m0-experiment>
 
 # 内网 ASR 服务（OpenAI 兼容一次性转写接口）
 ASR_BASE_URL=http://<asr-host>:9998
@@ -370,6 +372,6 @@ ASR_MODEL=paraformer-large-asr-zh
 ## 6. M0 技术实验清单（30 分钟实测锁定参数）
 
 1. **实验 ① · Claude CLI + New API 连通与流式格式**：在内网 Linux 生产环境注入 `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN`，跑通 `claude -p --output-format stream-json --verbose` 并核对 NDJSON 事件字段与耗时。
-2. **实验 ② · Claude CLI 可用/可配工具白名单**：实测 `--allowedTools` / `--disallowedTools` 禁用 `Bash`、`WebSearch`、`WebFetch` 后，Claude CLI 仅靠内置文件读写完成单文件 HTML 生成的真实工具调用序列。
+2. **实验 ② · Claude CLI 可用/可配工具白名单（输出并固化 `AGENT_ALLOWED_TOOLS`）**：实测验证“禁用 `Bash`/`WebSearch`/`WebFetch`、仅开放工作区读写”这一安全假设的可行性，记录仅靠内置文件读写完成单文件 HTML 生成的真实工具调用序列，将实测确立的工具清单回填本文档 4.1 节与 `.env`（作为 `AC-17` 验收对比依据，并同步全套文档升 `v1.0`）。
 3. **实验 ③ · New API Vision 看图与全内联通过率**：用 1 张图元图片 + 3 条典型原型需求，验证当前网关模型能否看图以及一次生成通过 `html5lib` + 无外链校验的稳定度。
 4. **实验 ④ · 内网 ASR `/ready` 验通**：curl 调通 `{ASR_BASE_URL}/ready` 与 `/v1/audio/transcriptions`（`paraformer-large-asr-zh`），确认 16kHz 单声道 WAV 转写正常。
