@@ -13,7 +13,7 @@
 | :--- | :--- | :--- | :--- |
 | **M0** | **Day 1 上午（0.5 天）** | 跑通 Claude CLI + New API 与 ASR 实验（回填白名单并升 `v1.0`）+ 搭建单仓脚手架 | 实验验证 + 文档转 `v1.0` |
 | **M1** | **Day 1 下午 – Day 2（1.5 天）** | 打通 LDAP 鉴权、Workspace 持久化、共享图元库与前端三栏壳子 | `AC-01 ~ AC-07` |
-| **M2** | **Day 3（1 天）** | 打通 `ClaudeCodeRunner`、校验与快照、并发限流、SSE `afterSeq` 与 Trace 卡片 | `AC-08 ~ AC-11`, `AC-15 ~ AC-18`, `AC-22` |
+| **M2** | **Day 3（1 天）** | 打通 `ClaudeCodeRunner`、校验与快照、10 并发/429 限流、SSE `afterSeq` 与 Trace 卡片 | `AC-08 ~ AC-11`, `AC-15 ~ AC-18a/18b`, `AC-22` |
 | **M3** | **Day 4（1 天）** | 联调预览内联、统一 ZIP 导出、16kHz WAV 语音输入与纯文本 Pop 提醒 | `AC-12 ~ AC-14`, `AC-19 ~ AC-21` |
 | **M4** | **Day 5（1 天）** | Docker Compose 生产部署（Linux+PG+NAS+Nginx HTTPS）与全量验收签收 | `AC-01 ~ AC-22` 全过 |
 
@@ -52,15 +52,15 @@
 ### M2（Day 3 · 1 天）：AgentRunner、离线校验与 SSE 流式闭环
 - **研发 A（后端）**：
   1. 实现 `BaseAgentRunner` + `ClaudeCodeRunner`（1 轮上文 : 1 个结果、锁定本地 `cwd`、`.context/elements/manifest.json` 快照、固定 `./assets/{sha256}.{ext}` 引用约定）。
-  2. 实现 `Semaphore(4)` 并发限流、可配硬超时强杀、`lifespan` 启动僵尸任务清理。
+  2. 实现全局并发上限 `MAX_CONCURRENT_RUNS=10`（超限快速返回 `429 TOO_MANY_REQUESTS`）、可配硬超时强杀、`lifespan` 启动僵尸任务清理。
   3. 实现 HTML 语法（`html5lib`/`lxml`）+ 外链标签拦截校验器、`.tmp+fsync+rename` 原子提交至 NAS（`parent_version` 血缘）及失败自动还原。
   4. 实现 `run_events` 持久化（脱敏过滤）+ `GET /api/runs/{id}/stream?afterSeq=0` SSE 补推 + `retry` + `error-report`。
 - **研发 B（前端）**：
-  1. 对话流实现结果卡片绑定（`Vn · 基于 Vk`）、点击卡片即时 Focus 并切换画布（下轮自动带该 `base_version`）。
+  1. 对话流实现结果卡片绑定（`Vn · 基于 Vk`）、点击卡片即时 Focus 并切换画布（纯前端临时态，下轮自动带该 `base_version`）。
   2. 实现 4 类标准 Trace 折叠卡片（`thinking / read / edit / validate` + 耗时）与 SSE `afterSeq` 刷新断线自动续接。
-  3. 实现失败卡片“人话”提示、一键重试与脱敏报错下载按钮。
-- **Exit Gate（覆盖 `AC-08 ~ AC-11`, `AC-15 ~ AC-18`, `AC-22`）**：
-  - 网页发需求出 `V1`，再改出 `V2`，点 `V1` 卡片 Focus 回 `V1` 改出 `V3（基于 V1）`；中途 F5 刷新进度自动接续；触发超时或外链拦截时不占版本号且 `V3` 完好；并发超过上限时自动排队不丢单。
+  3. 实现失败卡片“人话”提示、一键重试与脱敏报错下载按钮（含 `429` 并发提示）。
+- **Exit Gate（覆盖 `AC-08 ~ AC-11`, `AC-15 ~ AC-18a/18b`, `AC-22`）**：
+  - 网页发需求出 `V1`，再改出 `V2`，点 `V1` 卡片 Focus 回 `V1` 改出 `V3（基于 V1）`；中途 F5 刷新进度自动接续；触发超时或外链拦截时不占版本号且 `V3` 完好；并发超过 10 时立即返回 `429` 友好提示且不挂起、不占号。
 
 ---
 

@@ -35,7 +35,7 @@ RequirementPlatform/
 │   │   ├── projects/            # Workspace CRUD、NAS 原子同步、Preview Base64 & ZIP 打包
 │   │   ├── elements/            # 共享图元库 CRUD、6 预置初始化、SHA-256 Blob 存储
 │   │   ├── runner/              # BaseAgentRunner、ClaudeCodeRunner、DshRunnerStub、工具白名单
-│   │   ├── runs/                # 并发 Semaphore(4)、180s 硬超时、校验器、SSE Streamer
+│   │   ├── runs/                # 全局并发上限 10（超限 429）、180s 硬超时、校验器、SSE Streamer
 │   │   └── asr/                 # 内网 OpenAI 兼容 /v1/audio/transcriptions 代理
 │   └── pyproject.toml
 ├── frontend/
@@ -72,7 +72,7 @@ flowchart TD
         Auth["Auth 中间件\nLDAP Search+Bind / JWT Cookie"]
         WS["Workspace & Version 服务\n.tmp+rename 原子落盘"]
         Elem["Shared Elements 服务\nSHA-256 Blob + 软删除"]
-        TaskMgr["Task 协调与并发控制\n单项目互斥 + Semaphore(4) + lifespan清理"]
+        TaskMgr["Task 协调与并发控制\n单项目互斥 + 全局并发上限(10/429) + lifespan清理"]
         ExportSvc["预览内联 & 统一 ZIP 打包\nBase64 内联 + ./assets/ 打包"]
         ASRProxy["ASR 代理\n直传 WAV 内存转写即毁"]
         Streamer["SSE Streamer\nrun_events 补推与实时流"]
@@ -112,7 +112,7 @@ flowchart TD
 ```
 
 - **进程内并发与重启兜底（Gate 4）**：
-  - **并发控制**：`projects.is_running` 单项目互斥锁 + 全局 `asyncio.Semaphore(MAX_CONCURRENT_RUNS=4)`（最多 4 个并发 Claude Code 子进程，超出短暂排队）。
+  - **并发控制**：`projects.is_running` 单项目互斥锁 + 全局并发上限 `MAX_CONCURRENT_RUNS=10`（`Semaphore(10)` 非阻塞槽位控制，最多 10 个并发 Claude Code 子进程；达到上限时新请求直接快速返回 `429 TOO_MANY_REQUESTS` 提示“当前并发请求过多，请稍后重试”，不排队、不挂起 HTTP 连接、不占版本号）。
   - **服务重启僵尸任务清理**：FastAPI `lifespan` 启动时扫描 `runs.status IN ('running', 'validating')` 的残留任务，统一标为 `failed`（`error_code = 'SERVER_RESTARTED'`，提示“服务重启导致中断，已自动保留上一版”）、写入终止 `run_events`、释放 `projects.is_running = False` 并用 `base_version` 还原本地工作区。
 
 ---
@@ -127,7 +127,7 @@ flowchart TD
 | `id` | `String(36)` | PK | 服务端生成 UUID（兼作目录名） |
 | `owner_ldap` | `String(128)` | NOT NULL, INDEX | 所属 LDAP 用户 ID（`sAMAccountName`） |
 | `name` | `String(80)` | NOT NULL | 项目名称（1–80 字符） |
-| `active_version` | `Integer` | NOT NULL, DEFAULT `0` | 最近一次成功产出的默认展示版本号（`0` 为未生成） |
+| `active_version` | `Integer` | NOT NULL, DEFAULT `0` | 最近一次成功产出的默认展示版本号（`0` 为未生成）；**Focus 版本为纯前端临时态不入库**，刷新/重进默认回显 `active_version`，提交新 Turn 时由前端显式传 `base_version` |
 | `is_running` | `Boolean` | NOT NULL, DEFAULT `False` | 项目互斥锁（运行中禁删、禁重复提交） |
 | `created_at` | `DateTime` | NOT NULL | 创建时间（UTC） |
 | `updated_at` | `DateTime` | NOT NULL, INDEX | 最近更新时间 |
@@ -250,13 +250,13 @@ flowchart TD
 
 ```mermaid
 stateDiagram-v2
-    [*] --> running: 提交 Turn（is_running=true + Semaphore(4)，同步 Vk 至本地工作区）
+    [*] --> running: 提交 Turn（is_running=true + 占用全局并发槽位(≤10，满额直接429拒绝)，同步 Vk 至本地工作区）
     running --> validating: Claude Code 正常退出
     running --> failed: 进程崩溃 / 网关报错 / 服务重启清理
     running --> timeout: 达到可配硬超时（proc.kill()）
-    validating --> succeeded: HTML 合法且无外部 HTTP/HTTPS 依赖
+    validating --> success: HTML 合法且无外部 HTTP/HTTPS 依赖
     validating --> failed: 产物缺失、语法错误或检出外链标签
-    succeeded --> [*]: .tmp+fsync+rename 写 NAS vN，更新 active_version=N，释放互斥锁
+    success --> [*]: .tmp+fsync+rename 写 NAS vN，更新 active_version=N，释放互斥锁
     failed --> [*]: result_version=NULL，用 Vk 还原本地 workdir，释放互斥锁
     timeout --> [*]: result_version=NULL，用 Vk 还原本地 workdir，释放互斥锁
 ```
@@ -309,7 +309,7 @@ LDAP_DOMAIN=example.com
 # New API（Claude Code Anthropic 兼容网关，密钥仅存服务端）
 ANTHROPIC_BASE_URL=http://<new-api-host>/
 ANTHROPIC_AUTH_TOKEN=<new-api-token>
-MAX_CONCURRENT_RUNS=4
+MAX_CONCURRENT_RUNS=10
 TASK_TIMEOUT_SEC=180
 # 【待定】M0 实验 ② 实测后填入固化工具白名单，回填本文档 4.1 节并作为 AC-17 核对依据
 AGENT_ALLOWED_TOOLS=<pending-m0-experiment>
@@ -344,9 +344,9 @@ ASR_MODEL=paraformer-large-asr-zh
 | | `PUT /api/elements/{id}` | `multipart/form-data`（仅创建人） | `200 { element }` / `403 FORBIDDEN` |
 | | `DELETE /api/elements/{id}` | —（仅创建人软删除） | `200 { ok: true }` / `403 FORBIDDEN` |
 | | `GET /api/elements/blobs/{hash}.{ext}` | — | `200 image/*`（LDAP 鉴权 + 强缓存，供常驻图元区缩略图展示） |
-| **Runs/SSE** | `POST /api/projects/{id}/runs` | `{ prompt, base_version, attached_element_ids: string[] }` | `202 { run_id, base_version }` / `409 PROJECT_BUSY` |
+| **Runs/SSE** | `POST /api/projects/{id}/runs` | `{ prompt, base_version, attached_element_ids: string[] }` | `202 { run_id, base_version }` / `409 PROJECT_BUSY` / `429 TOO_MANY_REQUESTS` |
 | | `GET /api/runs/{run_id}/stream` | `?afterSeq=0` | `200 text/event-stream`（补推 + 实时流） |
-| | `POST /api/runs/{run_id}/retry` | — | `202 { run_id, base_version }` |
+| | `POST /api/runs/{run_id}/retry` | — | `202 { run_id, base_version }` / `409 PROJECT_BUSY` / `429 TOO_MANY_REQUESTS` |
 | | `GET /api/runs/{run_id}/error-report` | — | `200 application/json`（脱敏诊断报告） |
 | **ASR** | `POST /api/asr/transcribe` | `multipart/form-data`（16kHz WAV `audio ≤ 60s / 10MB`） | `200 { text }` / `400 AUDIO_TOO_LARGE` / `503 ASR_UNAVAILABLE` |
 
