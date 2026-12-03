@@ -1,0 +1,12 @@
+.git
+backend/.venv
+backend/data
+backend/__pycache__
+backend/.pytest_cache
+frontend/node_modules
+frontend/dist
+dist_package
+*.db
+*.db-shm
+*.db-wal
+*.zip
