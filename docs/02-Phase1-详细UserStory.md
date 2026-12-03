@@ -1,9 +1,9 @@
 # 智能交互需求管理平台 — Phase 1（MVP）User Story 与功能点拆解（独立审查版）
 
-> **版本与状态**：v0.9 冻结版（2026-12-02 · 含 Mentor Pivot：BYOK 锁 Sonnet + Agent 自主图元检索确认，全套 6 份文档统一轨道，待 M0 实测回填后升 v1.0）  
-> **配套文档**：[01-云文档审阅版](file:///E:/GHK/Code/RequirementPlatform/docs/01-Phase1-云文档审阅版.md)（v0.9） / [03-SFS规格](file:///E:/GHK/Code/RequirementPlatform/docs/03-Phase1-SFS软件功能规格说明书.md)（v0.9） / [04-DesignSpec](file:///E:/GHK/Code/RequirementPlatform/docs/04-Phase1-DesignSpec.md)（v0.9） / [05-验收清单](file:///E:/GHK/Code/RequirementPlatform/docs/05-Phase1-验收标准与测试清单.md)（v0.9） / [06-开发排期](file:///E:/GHK/Code/RequirementPlatform/docs/06-Phase1-Milestones与开发排期.md)（v0.9）  
+> **版本与状态**：v0.9.1 冻结版（2026-12-02 · 含 Mentor Pivot：BYOK 锁模型 + 单段自动选用图元直出，取消两段式弹窗确认，全套 6 份文档统一轨道）  
+> **配套文档**：[01-云文档审阅版](file:///E:/GHK/Code/RequirementPlatform/docs/01-Phase1-云文档审阅版.md)（v0.9.1） / [03-SFS规格](file:///E:/GHK/Code/RequirementPlatform/docs/03-Phase1-SFS软件功能规格说明书.md)（v0.9.1） / [04-DesignSpec](file:///E:/GHK/Code/RequirementPlatform/docs/04-Phase1-DesignSpec.md)（v0.9.1） / [05-验收清单](file:///E:/GHK/Code/RequirementPlatform/docs/05-Phase1-验收标准与测试清单.md)（v0.9.1） / [06-开发排期](file:///E:/GHK/Code/RequirementPlatform/docs/06-Phase1-Milestones与开发排期.md)（v0.9.1）  
 > **目标周期**：Phase 1（MVP，1 周 / 5 个工作日，2 人并行，首批约 10 名内网种子用户）  
-> **背景说明**：基于现有纯前端单文件原型 `智能交互需求管理平台 v0.0.5.html`，将其工程化升级为公司内网可部署的 Web 服务平台，打通「LDAP 登录 + BYOK 加密配置 Key → NAS 个人 Workspace → 共享图元库 → 文字/语音输入驱动 Claude Code（锁定 Sonnet，预留 DSH）经 MCP 自主检索图元并 `AskUserQuestion` 确认后生成与迭代 Demo → 客户端级预览与内网可控 Trace」核心闭环。
+> **背景说明**：基于现有纯前端单文件原型 `智能交互需求管理平台 v0.0.5.html`，将其工程化升级为公司内网可部署的 Web 服务平台，打通「LDAP 登录 + BYOK 加密配置 Key → NAS 个人 Workspace → 共享图元库 → 文字/语音输入驱动 Claude Code（锁定主力 Sonnet 模型 + 个人 `cc_home` 隔离，预留 DSH）按自动匹配/手选图元单段直出 Demo → 留痕与一键剔除重跑 → 客户端级预览与内网可控 Trace」核心闭环。
 
 ---
 
@@ -11,17 +11,17 @@
 
 ### 1. 业务价值（Phase 1 完成后带来什么？）
 - **自助一次配置、表现稳定可控**：员工用公司 LDAP 登录并在个人中心一次配置自己的 API Key（BYOK 服务端加密，换终端直接复用），平台统一锁定 **Claude Sonnet** 保证生成质量；个人项目与产物持久化在共享 NAS 与本地数据库，刷新页面或换终端无缝续接。
-- **无感发现 + 团队级资产复用**：建立全体 LDAP 用户共享的图元资源库（图片 + 文本描述）。用户默认只需口述或输入设计意图，Agent 通过只读 MCP 自主检索图元并在需要时发起 **`AskUserQuestion` 确认卡片**（保留可折叠手动点选覆盖），避免盲目注入或遗漏团队资产。
+- **无感自动直用 + 透明纠偏**：建立全体 LDAP 用户共享的图元资源库（图片 + 文本描述）。用户默认只需口述或输入设计意图，系统自动匹配合适图元直接注入生成（零中间弹窗打断），在结果卡片展示所用图元留痕，不对时支持一键剔除并重跑（保留可折叠手动覆盖）。
 - **清晰可控的迭代与血缘**：每条对话消息绑定对应结果卡片，点击即可切换画布预览与继续迭代；Turn 与版本 `Vn` 分离，记录 `parent_version` 血缘，失败不占版本号且自动还原基线。
 - **过程透明、内网稳定可控**：通过内网工具预配置白名单从源头规避公网工具报错；执行过程（Tool Trace）实时可见；产物事前约束全内联无 CDN + 事后校验，离线打开即用。
 
 ### 2. 工程约定
-- **架构原则**：直连公司现有 LDAP 协议鉴权；采用**「宿主机本地 SSD `/data/work/` 跑盘 + 统一挂载共享 NAS（`/mnt/nas/req-platform/`）存版本快照与共享图片 + 宿主机本地轻量 DB 存元数据与用户 Fernet 加密 BYOK 密钥」**架构（避免 DB 文件锁冲突与网盘跑盘延迟）；对标 Figma Team Library 机制保障共享图元一致性。
-- **引擎与执行模型**：Phase 1 优先封装 **Claude Code** 无头流式执行（**锁定 Claude Sonnet**，按用户注入解密 BYOK Key），预留 DSH Adapter；图元推荐采用 **MCP 渐进式披露（文本索引按需探索）+ 两段式确认状态（`searching` → `awaiting_confirm` 释放并发槽 → `running` 按需拷贝图片+文本）**；采用「`1 轮上文 : 1 个结果`」无状态/显式基线版本（`Vk`）执行模型，进程内异步执行 + SSE 断线补推。
-- **安全与隔离**：前端零明文密钥暴露；接口防越权（IDOR）+ UUID 目录防穿越 + 子进程锁定 `cwd`；NAS 写入先写 `.tmp` 再 `rename` 原子提交；预览严格采用隔离 iframe 沙箱（禁止 `allow-same-origin` 与 `allow-scripts` 并存）。
+- **架构原则**：直连公司现有 LDAP 两步 Search+Bind 鉴权；采用**「宿主机本地 SSD `/data/work/` 跑盘 + 按用户物理隔离 `/data/cc_home/{user_ldap}` + 统一挂载共享 NAS（`/mnt/nas/req-platform/`）存版本快照与共享图片 + 宿主机本地轻量 DB 存元数据与 Fernet 加密 BYOK 密钥」**架构；对标 Figma Team Library 机制保障共享图元一致性。
+- **引擎与执行模型**：Phase 1 优先封装 **Claude Code** 无头流式执行（**锁定主力模型 `LOCKED_MODEL_ID` / Claude Sonnet**，按用户注入解密 BYOK Key + 私有 `cc_home` + 只读 `--plugin-dir` 风格包），预留 DSH Adapter；图元采用 **单段直线匹配与快照注入（无手选时自动检索并快照 `.context/elements/`，手选覆盖）+ 留痕与 `exclude_element_ids` 一键重跑**；采用「`1 轮上文 : 1 个结果`」/显式基线版本（`Vk`）执行模型，进程内异步执行 + 10 并发 `429` 限流 + SSE 断线补推。
+- **安全与隔离**：前端零明文密钥暴露；接口防越权（IDOR）+ UUID 目录防穿越 + 子进程锁定 `cwd` 与个人 `HOME`；NAS 写入先写 `.tmp` 再 `rename` 原子提交；预览严格采用隔离 iframe 沙箱（禁止 `allow-same-origin` 与 `allow-scripts` 并存）。
 
 ### 3. 明确不在 Phase 1 范围内（Out of Scope）
-- 复杂父子需求树管理、Design Skill 多版本编排、窗口说明固化（F1/F2）、画布点选源码级局部改写、正式评审签字门禁、双受众开发文档自动生成、多分支版本树、跨用户实时协同编辑、用户自选/切换非 Sonnet 模型。
+- 复杂父子需求树管理、Design Skill 多版本编排、窗口说明固化（F1/F2）、画布点选源码级局部改写、正式评审签字门禁、双受众开发文档自动生成、多分支版本树、跨用户实时协同编辑、用户自选/切换非 Sonnet 模型、两段式图元弹窗确认。
 
 ---
 
@@ -63,27 +63,26 @@
   - 全局元数据表 `shared_elements(id, name, category, purpose, behavior, image_hash, image_ext, version, creator_ldap, is_deleted, updated_at)` 存宿主机本地 DB。
   - 一致性机制（对标 Figma Team Library）：采用**软删除（`is_deleted`）**防止历史引用断链；图片按 **SHA-256 Hash 不可变落盘至 NAS 共享目录**（`/mnt/nas/req-platform/shared-elements/blobs/{sha256}.{ext}`，PNG/JPG/WebP ≤ 5MB）；预留 `version` 字段供后续协同编辑启用乐观锁。
 
-#### US-04 · Agent 自主检索图元、`AskUserQuestion` 确认与可选手选注入（F2.2）
-- **用户故事**：作为需求工程师，我希望能**无感地只描述设计意图**，由 AI 自主逛图元库发现合适控件并在对话流中以 `AskUserQuestion` 卡片询问我是否选用（同时保留可折叠手动点选区做强指定），以便零心智负担地复用团队规范。
+#### US-04 · 图元自动直用与可折叠手动覆盖（F2.2）
+- **用户故事**：作为需求工程师，我希望能**无感地只描述设计意图**，系统自动匹配并直接带入合适的共享图元生成原型（不弹中间确认框打断），并在消息中清晰展示本轮用了哪些图元；如果我觉得某个图元不合适，可以随时取消或手动勾选覆盖重跑。
 - **业务验收标准**：
-  - **默认无感推荐**：右侧图元素材区默认处于紧凑/折叠态，用户仅输入设计描述即可发送；若 Agent 检索到匹配图元，会在对话流中弹出内联 **`AskUserQuestion` 确认卡片**（展示推荐图元缩略图、名称、用途与推荐理由，默认勾选，支持取消部分或「确认并生成」/「取消本轮」）；
-  - **无匹配自动跳过**：若图元库无相关素材，跳过确认环节直接生成；
-  - **可折叠手动覆盖**：用户也可展开素材区手动勾选（单轮最多 12 个），手动指定时跳过 Phase 1 探查直接进入生成，且**发送后自动清空选中态**，本轮消息气泡保留引用记录。
+  - **默认无感直用**：右侧图元素材区默认处于紧凑/折叠态，用户仅输入设计描述即可发送；系统自动匹配相关图元直接快照带入生成，无匹配则纯代码生成；
+  - **透明留痕与随时纠偏**：本轮消息气泡与「本轮依据」明确展示实际使用的图元缩略图与来源（自动匹配 / 手动指定），支持一键取消不需要的图元并基于原基线重跑；
+  - **可折叠手动覆盖**：用户也可展开素材区手动勾选（单轮最多 12 个），手动指定时严格按手选列表注入，且**发送后自动清空选中态**。
 - **开发验收标准**：
-  - **MCP 渐进式披露（两段式无阻塞）**：Phase 1（`searching`）向 Agent 挂载只读 stdio MCP（`el_search_elements` 返回轻量文本摘要含 `id/name/category/purpose/behavior/has_image`，零重图片预加载；`el_propose_elements` 输出结构化候选列表）；找到候选后子进程结束并**立即释放全局并发槽位**，Run 状态持久化为 `awaiting_confirm`；
-  - **确认态防丢与按需水合（Level 2 Hydration）**：`awaiting_confirm` 卡片经刷新或容器重启仍完整保留；用户点击「确认并生成」触发 Phase 2（`POST /api/runs/{run_id}/confirm-elements`），后端仅将用户确认的图元**图片 + 文字说明不可变快照拷贝**至本轮 `.context/elements/` 后进入 `running` 阶段喂给 Agent。
+  - **单段直线执行（取消两段式挂起）**：移除 `searching` / `awaiting_confirm` / `AskUserQuestion` 中间态；提交任务时若 `attached_element_ids` 为空，后端立即执行轻量关键词/分类匹配（可设 `auto_match_elements=False` 显式关闭）并将命中图元的图片+文字说明不可变快照写入 `.context/elements/`，直接进入 `running` 生成。
 
 ---
 
 ### 模块 3：AI 引擎驱动生成与版本血缘管理
 
 #### US-05 · BYOK 注入、锁定 Sonnet 与纯离线约束校验（F3.1, F3.2）
-- **用户故事**：作为需求工程师，我希望提交需求描述（结合自主确认或手选的图元）后，由后台 **Claude Code（平台锁定 Claude Sonnet）** 使用我的个人 API Key 生成纯离线可点击操作的交互界面，以便无需配置本地 CLI 工具即可获得稳定高质量原型。
+- **用户故事**：作为需求工程师，我希望提交需求描述（自动匹配或手选图元）后，由后台 **Claude Code（平台锁定 Claude Sonnet）** 使用我的个人 API Key 生成纯离线可点击操作的交互界面，以便无需配置本地 CLI 工具即可获得稳定高质量原型。
 - **业务验收标准**：
-  - 产出的 Demo 必须是**全内联、无外部 CDN 依赖的纯离线单文件交互界面**，生成校验通过后自动在画布展示并记为新版本 `Vn`；生成效果由平台统一锁定的 **Claude Sonnet** 模型兜底保障。
+  - 产出的 Demo 必须是**全内联、无外部 CDN 依赖的纯离线单文件交互界面**，生成校验通过后自动在画布展示并记为新版本 `Vn`；支持选择风格预设包（`clinical-dark` / `industrial-light` / `standard-balanced`），生成效果由平台统一锁定的 **Claude Sonnet** 模型兜底保障。
 - **开发验收标准**：
-  - 服务端封装统一 `AgentRunner` 无头流式调用（**Phase 1 优先 Claude Code，预留 DSH Adapter**），服务端解密当前用户的 BYOK API Key 并安全注入内网网关子进程环境，**强制锁定模型为 `LOCKED_SONNET_MODEL`**，按 **`1 轮上文 : 1 个结果`** 执行（显式传入本轮基线 `Vk` + 指令 + `.context/elements/`，HTML 内图元统一引用 `./assets/{sha256}.{ext}`）。
-  - **事前约束 + 事后校验**：System Prompt 明确约束全内联无 CDN；后端校验 `/data/work/.../index.html` 完整性及是否含外链资源标签（`<script src="http...">` / `<link href="http...">`），校验通过后通过同目录 `.tmp` + `rename` 原子提交至 NAS `versions/v{N}/index.html`。
+  - 服务端封装统一 `AgentRunner` 无头流式调用（**Phase 1 优先 Claude Code，预留 DSH Adapter**），服务端解密当前用户的 BYOK API Key 并隔离 `HOME=/data/cc_home/{user_ldap}` 注入内网网关子进程环境，**强制锁定模型为 `LOCKED_MODEL_ID`（Claude Sonnet）**，支持 `--plugin-dir` 挂载只读风格插件包，按 **`1 轮上文 : 1 个结果`** 执行（显式传入本轮基线 `Vk` + 指令 + `.context/elements/`，HTML 内图元统一引用 `./assets/{sha256}.{ext}`）。
+  - **事前约束 + 事后校验**：System Prompt 明确约束全内联无 CDN；支持复杂界面多文件拆写后后端自动合并内联，经 `/data/work/.../index.html` 完整性及零外链标签校验通过后通过同目录 `.tmp` + `rename` 原子提交至 NAS `versions/v{N}/index.html`。
 
 #### US-06 · 单调递增版本与血缘管理（F1.3）
 - **用户故事**：作为需求工程师，我希望每次成功修改都生成单调递增的独立版本（`V1 / V2 / V3…`）并记录它基于哪一版改出，且失败轮次不占用版本号、不污染已有好用的版本。
@@ -99,13 +98,13 @@
 ### 模块 4：客户端级体验、沙箱预览与内网可控 Trace
 
 #### US-07 · 自适应工作台、结果流绑定与 SSE 断线重连（F4.1, F4.3）
-- **用户故事**：作为需求工程师，我希望网页像桌面软件一样顺手（大屏自适应、可拖分栏），对话流里每条消息直接绑定对应结果卡片，点一下就能切换并 Focus 画布版本；生成中途或等待图元确认时刷新网页也不丢进度。
+- **用户故事**：作为需求工程师，我希望网页像桌面软件一样顺手（大屏自适应、可拖分栏），对话流里每条消息直接绑定对应结果卡片与所用图元留痕，点一下就能切换并 Focus 画布版本；生成中途刷新网页也不丢进度。
 - **业务验收标准**：
   - 告别固定缩放外壳；在对话流中点击任意消息绑定的结果卡片（如 `V2 · 基于 V1`），左侧画布即时切换并 Focus 到该版本，直接发送新指令即基于该版生成新版本。
-  - 任务运行中或处于 `awaiting_confirm` 等待确认状态时，刷新页面或容器重启后均可自动续接进度与交互卡片。
+  - 任务运行中刷新页面回来可自动续接实时进度。
 - **开发验收标准**：
-  - 原生响应式双栏 + 拖拽分栏 + 专注全屏；对话消息卡片直接关联 `result_version` 与 `parent_version`；
-  - 后端采用**进程内异步执行** + 事件序号 `seq` 持久化至本地 DB（`awaiting_confirm` 落库 `proposed_elements_json`），前端通过 SSE `GET /api/runs/{run_id}/stream?afterSeq=N` 实现断线重连与增量补推。
+  - 原生响应式双栏 + 拖拽分栏 + 专注全屏；对话消息卡片直接关联 `result_version`、`parent_version` 与 `element_snapshots_json`（标明 `auto_matched` 来源并带一键剔除重跑入口）；
+  - 后端采用**进程内异步执行** + 事件序号 `seq` 持久化至本地 DB，前端通过 SSE `GET /api/runs/{run_id}/stream?afterSeq=N` 实现断线重连与增量补推。
 
 #### US-08 · 隔离沙箱实时预览与离线资源包导出（F4.2）
 - **用户故事**：作为需求工程师，我希望在左侧画布直接点击体验 Demo（自适应当前窗口大小），支持重置试玩状态与全屏演示，并一键导出离线资源包（含引用的图元图片）发给他人离线打开。
@@ -114,17 +113,17 @@
   - 导出的离线 ZIP 资源包无需登录平台，同事解压后双击 `index.html` 即可自适应窗口完整离线体验（引用的图元图片不裂图）。
 - **开发验收标准**：
   - 复用原 Demo `PreviewRuntime` 成熟的隔离沙箱内核：iframe 严格配置 `sandbox="allow-scripts allow-forms"`（**严禁**开启 `allow-same-origin`），宽高 `100%` 自适应用户窗口；
-  - **预览态防裂图**：因沙箱禁止 `allow-same-origin` 会导致请求 `/api/elements/blobs/...` 无 Cookie 返回 401，服务端返回预览 HTML 时对引用的图元做 **Base64 临时内联**（NAS 源文件保持干净）；
-  - **离线 ZIP 导出**：打包带断网 CSP 的 `index.html`（图片路径重写为相对路径 `./assets/...`，自适应浏览器窗口）与被引用的图元图片资源包（ZIP）。
+  - **预览态防裂图**：因沙箱禁止 `allow-same-origin` 会导致请求 `/api/elements/assets/...` 无 Cookie 返回 401，服务端返回预览 HTML 时对引用的图元做 **Base64 临时内联**（NAS 源文件保持干净）；
+  - **离线 ZIP 导出**：统一打包带断网 CSP 的 `index.html`（图片路径重写为相对路径 `./assets/...`，自适应浏览器窗口）与被引用的图元图片资源包（ZIP）。
 
 #### US-09 · 内网工具预配置白名单、Trace 可视化与失败兜底（F5.1, F5.2）
 - **用户故事**：作为需求工程师，我希望 AI 只调用公司内网确定可用的工具，执行期间能实时看到它调用了哪些工具、状态与耗时；万一出现异常或超时，失败轮次保留报错与重试入口且不污染版本序列。
 - **业务验收标准**：
-  - 消除“黑盒转圈”；从源头避免因调用公网不可达工具导致的频繁报错；失败轮次保留在对话流中，展示可读错误原因与「重试本轮」「导出脱敏报错」入口，不占版本号、不毁已有 Demo。
+  - 消除“黑盒转圈”；从源头避免因调用公网不可达工具导致的频繁报错；失败轮次保留在对话流中，展示可读错误原因与「重试本轮」「剔除图元重跑」「导出脱敏报错」入口，不占版本号、不毁已有 Demo。
 - **开发验收标准**：
-  - **正向最小权限白名单**：服务端提前配置并**仅向 Agent 暴露内网确定可用且安全的工具**（如项目目录内文件读写及只读图元 MCP），未配置工具不可见；
-  - **标准化 Trace**：解析 Agent 输出流为统一标准卡片（`thinking` / `read` / `edit` / `validate` 与确认卡片 `ask_user`，加终态 `error` / `done`），自动脱敏（隐藏 BYOK 密钥与宿主机/NAS 真实绝对路径）后以折叠卡片实时展示；
-  - **失败兜底**：异常时记录 `runs.error_code/error_message_safe`，还原本地工作区基线并开放原轮次一键重试。
+  - **正向最小权限白名单**：服务端提前配置并**仅向 Agent 暴露内网确定可用且安全的工具**（如工作区内 `Read/Write/Edit/Glob/Grep`），禁用 `Bash/Shell` 与联网工具；
+  - **标准化 Trace**：解析 Agent 输出流为 4 类标准卡片（`thinking` / `read` / `edit` / `validate`），自动脱敏（隐藏 BYOK 密钥与宿主机/NAS 真实绝对路径）后以折叠卡片实时展示；
+  - **失败兜底**：异常时记录 `runs.error_code/error_message_safe`，还原本地工作区基线并开放原轮次一键重试（支持 `POST /api/runs/{id}/retry` 传 `exclude_element_ids`）。
 
 #### US-10 · 语音输入需求与修改意见（F4.4）
 - **用户故事**：作为需求工程师，我希望在对话输入框点击麦克风直接语音口述需求或修改意见，自动转为文字追加填入输入框并允许微调，以便在快速构思或评审现场更高效地表达想法。
@@ -141,8 +140,8 @@
   - 登录后右上角明确展示「API Key 状态」（未配置 / 掩码预览如 `sk-****1234`）与只读的「当前锁定模型：Claude Sonnet」徽标，界面**不提供任何模型切换入口**；
   - 配置一次个人 Key 后换终端或刷新无需重填；浏览器端永不显示完整明文 Key；未配置个人 Key 提交生成时给出明确引导提示并弹出配置框。
 - **开发验收标准**：
-  - 宿主机本地 DB 新增用户级 `user_settings(user_ldap PK, api_key_encrypted, api_key_masked, updated_at)`，服务端使用 `KEY_ENCRYPTION_SECRET` 做 Fernet 对称加密存库；`GET /api/user/api-key` 仅返回 `{ configured, masked_key, locked_model }`，严禁跨用户访问；
-  - 模型由平台全局锁定为 `LOCKED_SONNET_MODEL`（原生支持 Vision，不再支持纯文本降级）；未配置个人 Key 调用 `POST /api/projects/{id}/runs` 直接拦截返回 `400 API_KEY_REQUIRED`。
+  - 宿主机本地 DB 新增用户级 `user_settings(user_ldap PK, api_key_encrypted, api_key_masked, updated_at)`，服务端使用 `KEY_ENCRYPTION_SECRET` 做 Fernet 对称加密存库，并隔离 `/data/cc_home/{user_ldap}`；`GET /api/user/api-key` 仅返回 `{ configured, masked_key, locked_model }`，严禁跨用户访问；
+  - 模型由平台全局锁定为 `LOCKED_MODEL_ID`（原生支持 Vision，不再支持纯文本降级）；未配置个人 Key 调用 `POST /api/projects/{id}/runs` 直接拦截返回 `400 API_KEY_REQUIRED`。
 
 ---
 
@@ -150,26 +149,26 @@
 
 | 模块 | 编号 | 功能点 | 核心内容 | 归属侧 |
 | :--- | :--- | :--- | :--- | :---: |
-| **1. 认证与空间** | F1.1 | LDAP 直连登录与会话 | 登录页、直连公司 LDAP 校验、HttpOnly Cookie/JWT 会话拦截。 | 后端 + 前端 |
-| | F1.2 | NAS 个人隔离 Workspace | 本地 SSD `/data/work/` 跑盘 + 统一挂载共享 NAS 存版本快照 + 宿主机本地轻量 DB 元数据；多项目 CRUD（项目名 1–80 字符）；防越权与路径穿越；运行中禁删。 | 后端 + 前端 |
+| **1. 认证与空间** | F1.1 | LDAP 直连登录与会话 | 登录页、AD 两步 Search+Bind（含 Mock 开关）、HttpOnly Cookie/JWT 会话拦截。 | 后端 + 前端 |
+| | F1.2 | NAS 个人隔离 Workspace | 本地 SSD `/data/work/` 跑盘 + 按用户 `cc_home` 隔离 + 共享 NAS 存版本快照 + 宿主机本地 DB 元数据；多项目 CRUD（项目名 1–80 字符）；防越权与路径穿越；运行中禁删。 | 后端 + 前端 |
 | | F1.3 | 单调递增版本与血缘管理 | Turn 与 `Vn` 分离；Append-Only 递增编号 + `parent_version`（基于 `Vk`）溯源；失败不占版本号并自动还原基线。 | 后端 + 前端 |
 | **2. 共享图元与发现** | F2.1 | LDAP 共享图元资源库 | 全局表（软删除 + `version` 字段）、NAS 共享目录 SHA-256 不可变图片存储、6 个预置只读图元、新增（图片 + 文本描述）与权限控制。 | 后端 + 前端 |
-| | F2.2 | MCP 自主发现与 `AskUserQuestion` 确认 | 只读 MCP（`el_search_elements` / `el_propose_elements`）自主检索 → 内联 `AskUserQuestion` 确认卡片（`awaiting_confirm` 释放并发槽）→ 确认后按需快照（图片 + 文本）至 `.context`；保留可折叠手动区（发送清空选中态）。 | 前端 + 后端 |
-| **3. Agent 引擎** | F3.1 | BYOK 加密托管、锁 Sonnet 与 `AgentRunner` | 无头流式封装（Phase 1 优先 Claude Code，预留 DSH Adapter），按用户解密注入 BYOK Key、平台锁定 **Claude Sonnet** 与可配硬超时，按 `1 轮上文 : 1 个结果` 执行。 | 后端 + 前端 |
-| | F3.2 | 纯离线单文件约束与校验 | System Prompt 约束全内联无 CDN；后端校验 HTML 完整性及外链资源标签，通过后原子提交 `Vn`。 | 后端 |
-| **4. 客户端体验** | F4.1 | 自适应工作台与结果流绑定 | 原生大屏自适应、拖拽分栏、全屏演示；对话流中每条消息绑定结果卡片，点击可切换画布版本。 | 前端 |
+| | F2.2 | 图元自动直用与可折叠手选覆盖 | 未手选时自动按关键词/分类匹配相关图元直接快照入 `.context/elements/` 并单段生成，消息留痕支持 `exclude_element_ids` 一键剔除重跑；保留可折叠手动覆盖区（发送清空选中态）。 | 前端 + 后端 |
+| **3. Agent 引擎** | F3.1 | BYOK 加密托管、锁 Sonnet 与 `AgentRunner` | 无头流式封装（Phase 1 优先 Claude Code，预留 DSH Adapter），按用户解密注入 BYOK Key、`cc_home` 隔离、锁定 **Claude Sonnet**、挂载 `--plugin-dir` 风格包与可配硬超时，按 `1 轮上文 : 1 个结果` 执行。 | 后端 + 前端 |
+| | F3.2 | 纯离线单文件约束与校验 | System Prompt 约束全内联无 CDN；支持多文件拆写后后端自动打包与校验外链资源标签，通过后原子提交 `Vn`。 | 后端 |
+| **4. 客户端体验** | F4.1 | 自适应工作台与结果流绑定 | 原生大屏自适应、拖拽分栏、全屏演示；对话流中每条消息绑定结果卡片与所用图元留痕，点击可切换画布版本。 | 前端 |
 | | F4.2 | 隔离沙箱预览与离线导出 | 复用安全 iframe 沙箱（自适应用户窗口）、重置体验、全屏演示；预览态图元 Base64 临时内联；离线导出含断网 CSP 与引用图元的 ZIP 资源包。 | 前端 + 后端 |
-| | F4.3 | SSE 流式推送与断线重连 | 进程内异步执行 + 事件序号 `seq` 持久化 + `afterSeq` 断线补推（含 `awaiting_confirm`）。 | 后端 + 前端 |
+| | F4.3 | SSE 流式推送与断线重连 | 进程内异步执行 + 10 并发 `429` 限流 + 事件序号 `seq` 持久化 + `afterSeq` 断线补推。 | 后端 + 前端 |
 | | F4.4 | 语音输入与内网 ASR 转写 | 前端 Web Audio 直出 16kHz WAV 录音追加回填 + 后端 `POST /api/asr/transcribe` 对接内网 ASR（`paraformer-large-asr-zh`，严禁公网 Web Speech）。 | 后端 + 前端 |
-| **5. Trace 与容错** | F5.1 | 内网工具预配置白名单 | 遵循最小权限原则仅暴露内网可用安全工具与只读图元 MCP，**具体可用/可配白名单待 M0 实验实测后固化**。 | 后端 |
-| | F5.2 | Tool Trace 展示与失败兜底 | 标准事件脱敏推送与折叠卡片；失败轮次保留报错与重试入口，不污染版本序列。 | 后端 + 前端 |
+| **5. Trace 与容错** | F5.1 | 内网工具预配置白名单 | 遵循最小权限原则仅暴露内网可用安全工具（`Read/Write/Edit/Glob/Grep`），**具体可用/可配白名单待 M0 内网实测后固化**。 | 后端 |
+| | F5.2 | Tool Trace 展示与失败兜底 | 4 类标准事件脱敏推送与折叠卡片；失败/误匹配轮次保留报错与重试/剔除图元重跑入口，不污染版本序列。 | 后端 + 前端 |
 
 ---
 
 ## 四、供独立审查人重点确认的 3 个问题
 
-*(注：Phase 1 已按 Mentor 指导对齐 **BYOK 个人加密 Key + 平台锁定 Claude Sonnet** 与 **MCP 自主图元发现 + 两段式 `AskUserQuestion` 确认**；具体可配工具白名单将在 M0 实验后固化。)*
+*(注：Phase 1 已按 Mentor 指导收口为 **BYOK 个人加密 Key + 平台锁定主力模型（Claude Sonnet）** 与 **单段图元自动直用 + 留痕剔除重跑**；具体可配工具白名单将在 M0 实验后固化。)*
 
-1. **范围与周期匹配度**：上述 11 条 US（13 个功能点，砍掉纯文本降级，新增 BYOK 与 MCP 两段式自主推荐确认）由 2 人在 1 周（5 个工作日）内交付，范围是否合理？
-2. **M0 实验与实测边界**：需在 M0 内网 Linux 实测确认 Claude Code 挂载 `--mcp-config` 的稳定性、可用工具白名单、锁定 Sonnet 的真实生成耗时（定默认硬超时）、流式事件粒度及全内联 HTML 一次通过率。
+1. **范围与周期匹配度**：上述 11 条 US（13 个功能点，已砍掉纯文本降级与两段式弹窗确认，聚焦 BYOK + 单段图元直用 + `profile_id` 风格包）由 2 人在 1 周（5 个工作日）内交付，范围是否合理？
+2. **M0 实验与实测边界**：需在 M0 内网 Linux 实测确认 Claude Code `--plugin-dir` 加载与 `cc_home` 隔离稳定性、可用工具白名单、锁定 Sonnet 真实耗时（定默认硬超时）、流式事件粒度及全内联 HTML 一次通过率。
 3. **内网 HTTPS 部署域名确认**：内网 ASR 已确定（OpenAI 兼容 `/v1/audio/transcriptions`，`paraformer-large-asr-zh`），仅需确认前端访问具备内网 HTTPS 域名（浏览器麦克风权限强制要求 HTTPS）。

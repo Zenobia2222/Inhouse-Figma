@@ -1,11 +1,11 @@
 # 智能交互需求管理平台 — Phase 1（MVP）验收标准与测试清单
 
-> **版本与状态**：v0.9 冻结版（2026-12-02 · 含 Mentor Pivot：BYOK 锁 Sonnet + MCP 两段式 `AskUserQuestion` 确认，全套 6 份文档统一轨道，待 M0 实测回填后升 v1.0）  
+> **版本与状态**：v0.9.1 冻结版（2026-12-02 · 含 Mentor Pivot + 简化决策：BYOK 锁模型 + 单段图元自动直用，取消两段式弹窗确认，全套 6 份文档统一轨道）  
 > **上游依据**：
-> - [02-Phase1-详细UserStory.md](file:///E:/GHK/Code/RequirementPlatform/docs/02-Phase1-详细UserStory.md)（v0.9，覆盖 `US-01 ~ US-11`、`F1.1 ~ F5.2`）
-> - [03-Phase1-SFS软件功能规格说明书.md](file:///E:/GHK/Code/RequirementPlatform/docs/03-Phase1-SFS软件功能规格说明书.md)（v0.9，覆盖 `PF-001 ~ PF-005`、5 条业务不变量与安全红线）
-> - [04-Phase1-DesignSpec.md](file:///E:/GHK/Code/RequirementPlatform/docs/04-Phase1-DesignSpec.md)（v0.9，工程参数：`user_settings` Fernet 加密 BYOK、锁定 `LOCKED_SONNET_MODEL`、`elements_mcp` 两段式 `awaiting_confirm`、`TASK_TIMEOUT_SEC=180s`、`MAX_CONCURRENT_RUNS=10`（超限 `429`）、项目名 `1–80` 字符、HTML `≤ 10MB`、`lifespan` 清理、M0 回填工具白名单 `AGENT_ALLOWED_TOOLS`）
-> **下游联动**：[06-Phase1-Milestones与开发排期.md](file:///E:/GHK/Code/RequirementPlatform/docs/06-Phase1-Milestones与开发排期.md)（v0.9 · 逐里程碑 Exit Gate 对齐）  
+> - [02-Phase1-详细UserStory.md](file:///E:/GHK/Code/RequirementPlatform/docs/02-Phase1-详细UserStory.md)（v0.9.1，覆盖 `US-01 ~ US-11`、`F1.1 ~ F5.2`）
+> - [03-Phase1-SFS软件功能规格说明书.md](file:///E:/GHK/Code/RequirementPlatform/docs/03-Phase1-SFS软件功能规格说明书.md)（v0.9.1，覆盖 `PF-001 ~ PF-005`、5 条业务不变量与安全红线）
+> - [04-Phase1-DesignSpec.md](file:///E:/GHK/Code/RequirementPlatform/docs/04-Phase1-DesignSpec.md)（v0.9.1，工程参数：`user_settings` Fernet 加密 BYOK、`cc_home` 隔离、锁定 `LOCKED_MODEL_ID`、单段图元自动直用与 `exclude_element_ids` 重跑、`RUN_TIMEOUT_SECONDS=600s` 可配、`MAX_CONCURRENT_RUNS=10` 超限 `429`、项目名 `1–80` 字符、HTML `≤ 10MB`、`lifespan` 清理、M0 回填工具白名单 `AGENT_ALLOWED_TOOLS`）
+> **下游联动**：[06-Phase1-Milestones与开发排期.md](file:///E:/GHK/Code/RequirementPlatform/docs/06-Phase1-Milestones与开发排期.md)（v0.9.1 · 逐里程碑 Exit Gate 对齐）  
 > **用途**：研发上线前逐条自测 + 周五向 Mentor 现场演示签收。
 
 ---
@@ -15,10 +15,10 @@
 以下 **5 条硬性门禁** 全部满足，Phase 1 方可签收发布给约 10 名内网种子用户试用：
 
 1. **全量核心用例通过**：`AC-01 ~ AC-23`（含 `AC-18a` / `AC-18b`，共 24 项）100% 通过，无阻断级（P0/P1）缺陷。
-2. **安全与隔离零违例**：前端零明文密钥暴露；跨用户越权与目录穿越拦截生效；预览沙箱禁 `allow-same-origin`；统一离线 ZIP 断网解压双击可运行且不裂图。
-3. **版本血缘与不变量零违例**：Turn 与 `Vn` 严格分离，失败/超时/取消确认绝不占版本号且自动还原基线 `Vk`；Focus 任意旧版均可无串扰迭代；改删图元不破坏任何历史版本。
-4. **语音、BYOK 锁模型与自主图元确认可用**：内网 HTTPS 下语音口述追加回填可用；未配个人 Key 拦截并引导自助配置（加密存库不回显明文、锁 Sonnet 禁切模型）；Agent 自主检索图元弹 `AskUserQuestion` 确认卡且刷新不丢。
-5. **内网工具与并发/超时策略生效**：M0 实测确定的工具白名单已回填至 `04-Phase1-DesignSpec.md` 且与线上 `AGENT_ALLOWED_TOOLS` 逐项一致（`AC-17`）；`TASK_TIMEOUT_SEC=180s` 可配硬超时（`AC-18a`）与 `MAX_CONCURRENT_RUNS=10` 超限返回 `429 TOO_MANY_REQUESTS`（`AC-22`）实测通过。
+2. **安全与隔离零违例**：前端零明文密钥暴露；跨用户越权、`cc_home` 物理隔离与目录穿越拦截生效；预览沙箱禁 `allow-same-origin`；统一离线 ZIP 断网解压双击可运行且不裂图。
+3. **版本血缘与不变量零违例**：Turn 与 `Vn` 严格分离，失败/超时/主动中止绝不占版本号且自动还原基线 `Vk`；Focus 任意旧版均可无串扰迭代；改删图元不破坏任何历史版本。
+4. **语音、BYOK 锁模型与单段图元直用可用**：内网 HTTPS 下语音口述追加回填可用；未配个人 Key 拦截并引导自助配置（加密存库不回显明文、锁 Claude Sonnet 禁切模型）；未手选图元时系统自动匹配直接生成并支持一键剔除重跑。
+5. **内网工具与并发/超时策略生效**：M0 实测确定的工具白名单已回填至 `04-Phase1-DesignSpec.md` 且与线上 `AGENT_ALLOWED_TOOLS` 逐项一致（`AC-17`）；`RUN_TIMEOUT_SECONDS` 可配硬超时（`AC-18a`）与 `MAX_CONCURRENT_RUNS=10` 超限返回 `429 TOO_MANY_REQUESTS`（`AC-22`）实测通过。
 
 ---
 
@@ -33,22 +33,22 @@
 | [ ] | **AC-03** | US-02 · PF-001 | **Given** 用户 A 拥有项目 P1，用户 B 已登录系统<br>**When** 用户 B 尝试访问/修改/删除 P1，或在请求中注入 `../` 路径字符 | 所有越权操作均返回 `403/404` 拦截，路径穿越请求被拒绝，用户 A 资产零泄露 | 接口安全测试 |
 | [ ] | **AC-04** | US-02 · PF-001 | **Given** 项目 P1 正有 AI 任务处于运行中状态<br>**When** 在项目侧栏尝试删除 P1，或再次点击发送新指令 | 删除按钮置灰禁用（强调删除接口返回 `409 PROJECT_BUSY`）；输入框发送按钮同步禁用，阻止同一项目并发写花文件 | UI + 接口测试 |
 
-### 模块 B：共享图元库、自主检索与 `AskUserQuestion` 确认（`US-03`, `US-04` · `PF-002`, `PF-004`, `PF-005`）
+### 模块 B：共享图元库、单段自动直用与一键剔除重跑（`US-03`, `US-04` · `PF-002`, `PF-005`）
 
 | 状态 | 编号 | 关联 US / PF | 验收场景（Given / When） | 预期结果（Then，必须可观测） | 验证方式 |
 | :---: | :--- | :--- | :--- | :--- | :---: |
-| [ ] | **AC-05** | US-03 · PF-005 | **Given** 系统首次初始化启动，用户 A 与用户 B 相继登录<br>**When** 用户 A 新建一个带 PNG 示意图的图元「患者卡片」（名称 1–60 字、图片 ≤ 5MB；同步测试超 60 字或 > 5MB 图片拦截）并保存 | 系统默认展示 6 个只读预置图元；合规图元保存后用户 B 刷新立即看到并可点选/被 Agent 检索，超长名称或 > 5MB 图片被校验拒绝 | 双账号手工 + 边界测试 |
-| [ ] | **AC-06** | US-03 · PF-005 | **Given** 用户 A 创建了「患者卡片」，且用户 B 已用它生成 V1<br>**When** 用户 B 尝试编辑/删除该图元；随后用户 A 将该图元编辑改名或软删除 | 用户 B 无编辑/删除按钮（调接口返回 `403`）；用户 A 软删除后共享区及 MCP 检索不再出现该卡片，但用户 B 的历史 V1 预览与导出依然完整不裂图 | 双账号 + 历史回归 |
-| [ ] | **AC-07** | US-04 · PF-005 | **Given** 在 1080p 屏幕打开工作台（图元素材区默认处于紧凑/折叠态）<br>**When** 展开素材区手动勾选 2 个图元并发送需求指令（同时验证单轮上限 12 个图元、输入框 ≤ 5000 字） | 默认不挤占左侧预览画布；超 12 个图元或超 5000 字给出拦截提示；手动指定时直接跳过 Phase 1 探查生成，且发送后**素材区选中态自动清空**，用户气泡保留 2 个图元缩略图留痕 | UI 实测 + 边界测试 |
-| [ ] | **AC-23** | US-04 · PF-002/004/005 | **Given** 未手动勾选图元，图元库存在「患者卡片」与预置图元<br>**When** ① 输入包含列表与患者信息的自然语言需求并提交；② 在弹出 `AskUserQuestion` 确认卡（`awaiting_confirm`）时 F5 刷新及重启容器；③ 取消勾掉 1 个候选后点「确认并生成」；④ 另提交 1 轮“取消本轮”与 1 轮完全无匹配素材的纯计算器需求 | ① Agent 经 `el_search_elements`（仅读文本）+ `el_propose_elements` 发现候选后入库 `awaiting_confirm` 并释放全局并发槽，流中弹出含缩略图+推荐理由的 `AskUserQuestion` 卡；② F5 与重启后该确认卡完好保留；③ 确认后仅选中图元快照入 `.context/elements/` 并产出 `V1`；④ 取消本轮 `status='cancelled'` 且 `result_version=NULL`，无匹配需求自动跳过确认直通生成 | 端到端 + 刷新重启测试 |
+| [ ] | **AC-05** | US-03 · PF-005 | **Given** 系统首次初始化启动，用户 A 与用户 B 相继登录<br>**When** 用户 A 新建一个带 PNG 示意图的图元「患者卡片」（名称 1–60 字、图片 ≤ 5MB；同步测试超 60 字或 > 5MB 图片拦截）并保存 | 系统默认展示 6 个只读预置图元；合规图元保存后用户 B 刷新立即看到并可手选或被自动匹配命中，超长名称或 > 5MB 图片被校验拒绝 | 双账号手工 + 边界测试 |
+| [ ] | **AC-06** | US-03 · PF-005 | **Given** 用户 A 创建了「患者卡片」，且用户 B 已用它生成 V1<br>**When** 用户 B 尝试编辑/删除该图元；随后用户 A 将该图元编辑改名或软删除 | 用户 B 无编辑/删除按钮（调接口返回 `403`）；用户 A 软删除后共享区及自动匹配均不再出现该卡片，但用户 B 的历史 V1 预览与导出依然完整不裂图 | 双账号 + 历史回归 |
+| [ ] | **AC-07** | US-04 · PF-005 | **Given** 在 1080p 屏幕打开工作台（图元素材区默认处于紧凑/折叠态）<br>**When** 展开素材区手动勾选 2 个图元并发送需求指令（同时验证单轮上限 12 个图元、输入框 ≤ 5000 字） | 默认不挤占左侧预览画布；超 12 个图元或超 5000 字给出拦截提示；手动指定时严格按手选列表注入 `.context/elements/` 生成，且发送后**素材区选中态自动清空**，用户气泡保留 2 个图元缩略图留痕 | UI 实测 + 边界测试 |
+| [ ] | **AC-23** | US-04 · PF-002/005 | **Given** 未手动勾选图元，图元库存在「患者卡片」与预置图元<br>**When** ① 输入包含列表与患者信息的自然语言需求（`auto_match_elements=true`）直接提交；② 查看产出的 V1 消息气泡与图元留痕；③ 觉得某个自动带入的图元不合适，点击剔除后基于原基线重跑（`POST /api/runs/{id}/retry { exclude_element_ids }`）；④ 再提交 1 轮设 `auto_match_elements=false` 或无匹配词的纯计算器需求 | ① 零弹窗打断，系统自动匹配相关图元直接快照入 `.context/elements/` 并产出 `V1`；② 消息卡片清晰展示本轮所用图元缩略图与 `auto_matched` 来源；③ 剔除不满意图元后一键基于原基线重跑产出新版（不再带入被剔除图元）；④ 关闭自动匹配或无匹配词时直接纯代码生成 | 端到端实测 |
 
 ### 模块 C：生成、版本血缘与 Focus 即基线（`US-05`, `US-06`, `US-07` · `PF-002`, `PF-003`）
 
 | 状态 | 编号 | 关联 US / PF | 验收场景（Given / When） | 预期结果（Then，必须可观测） | 验证方式 |
 | :---: | :--- | :--- | :--- | :--- | :---: |
-| [ ] | **AC-08** | US-05 · PF-002/003 | **Given** 新建空项目，用户已通过右上角弹窗配置个人 BYOK Key（未勾选/已确认 1 个图元）<br>**When** 输入界面需求并提交生成 | 后台 Claude Code 注入个人密钥并锁定 **Claude Sonnet** 无头流式生成且通过校验；左侧画布自动渲染可点击交互界面，版本号记为 `V1`（`parent_version = 0`），源码内无外部 CDN 链接 | 端到端实测 |
+| [ ] | **AC-08** | US-05 · PF-002/003 | **Given** 新建空项目，用户已通过右上角弹窗配置个人 BYOK Key（选择风格预设包 `profile_id`）<br>**When** 输入界面需求并提交生成 | 后台 Claude Code 注入个人密钥 + 隔离 `cc_home/{user_ldap}` + 挂载 `--plugin-dir` 并锁定主力 **Claude Sonnet** 无头流式生成（支持多文件自动内联打包与校验）；左侧画布渲染可点击交互界面，版本号记为 `V1`（`parent_version = 0`），源码内无外部 CDN 链接 | 端到端实测 |
 | [ ] | **AC-09** | US-06, US-07 · PF-003 | **Given** 当前项目已有 `V1`<br>**When** 继续输入修改指令并提交 | 产出新版本 `V2`，对话流中该助手消息绑定 `V2（基于 V1）` 结果卡片，左侧画布自动刷新为 `V2` | 端到端实测 |
-| [ ] | **AC-10** | US-06, US-07 · PF-003 | **Given** 项目已有 `V1` 与 `V2`<br>**When** 点击对话流中 `V1` 结果卡片 Focus 至 `V1`，先不发指令直接 F5 刷新（或重进项目）；再重新 Focus 至 `V1` 并输入新需求发送 | 仅点击 Focus 后直接刷新，左侧画布默认回到最新 `V2`（`projects.active_version`，验证 Focus 属**纯前端临时态**不改库）；重新 Focus 至 `V1` 后发新指令产出 `V3`，其血缘显示 **`基于 V1`**（`parent_version = 1`），`V2` 完好保留且 `V3` 不受 `V2` 无关改动污染 | 端到端实测 |
+| [ ] | **AC-10** | US-06, US-07 · PF-003 | **Given** 项目已有 `V1` 与 `V2`<br>**When** 点击对话流中 `V1` 结果卡片 Focus 至 `V1`，先不发指令直接 F5 刷新（或重进项目）；再重新 Focus 至 `V1` 并输入新需求发送 | 仅点击 Focus 后直接刷新，左侧画布默认回到最新 `V2`（`projects.current_version`，验证 Focus 属**纯前端临时态**不改库）；重新 Focus 至 `V1` 后发新指令产出 `V3`，其血缘显示 **`基于 V1`**（`parent_version = 1`），`V2` 完好保留且 `V3` 不受 `V2` 无关改动污染 | 端到端实测 |
 | [ ] | **AC-11** | US-05, US-06 · PF-003 | **Given** 模拟产出缺失、> 10MB 超大 HTML、结构破损或包含 `<script src="https://...">` 外链<br>**When** 后端执行产物校验 | 校验拦截报错 `ARTIFACT_INVALID`；**不分配新版本号**，本地工作区自动还原为当前基线版本 | 注入测试 |
 
 ### 模块 D：自适应预览、统一 ZIP 导出与断线续接（`US-07`, `US-08` · `PF-004`, `PF-005`）
@@ -64,11 +64,11 @@
 
 | 状态 | 编号 | 关联 US / PF | 验收场景（Given / When） | 预期结果（Then，必须可观测） | 验证方式 |
 | :---: | :--- | :--- | :--- | :--- | :---: |
-| [ ] | **AC-16** | US-09 · PF-004 | **Given** 任务执行中与完成后<br>**When** 展开对话流中的 Trace 折叠卡片（思考/读取/编辑/校验/ask_user），并下载诊断报告 | 卡片实时显示步骤状态与耗时；日志、卡片与诊断 JSON 中均**不包含任何用户 BYOK API Key、Cookie 或宿主机/NAS 真实绝对路径** | 人工审查 + 正则扫描 |
-| [ ] | **AC-17** | US-09 · PF-002 | **Given** M0 内网 Linux 实验 ② 已完成，并已将实测工具清单回填至 `04-Phase1-DesignSpec.md` 4.1 节<br>**When** 核对生产 `.env`（`AGENT_ALLOWED_TOOLS`）与 `ClaudeCodeRunner` 传参（含 `--mcp-config` 仅暴露 `el_search_elements`/`el_propose_elements`），并在 Prompt 中诱导 Agent 访问外网 URL 或执行越界系统命令 | 1. **清单一致性**：实际部署的 `AGENT_ALLOWED_TOOLS` 与 `04` 4.1 节 M0 固化清单**逐项一致**（无 `<pending-m0-experiment>` 占位符、无私自扩权）；<br>2. **运行时拦截**：Agent 仅能调用白名单内工具与只读图元 MCP，越界调用被拒绝且不触发外网阻塞卡死 | 配置对比 + 对抗 Prompt 测试 |
-| [ ] | **AC-18a** | US-06, US-09 · PF-002/003 | **Given** 当前已有可用版本 `V1`，配置默认硬超时 `TASK_TIMEOUT_SEC=180s`（验收时调短如 `10s`）<br>**When** 发起耗时超过阈值的新轮次触发硬超时 | 后端强杀超时子进程，DB 记录 `runs.status = 'timeout'`、`error_code = 'AGENT_TIMEOUT'`、`result_version = NULL`，释放 `is_running` 锁并自动还原工作区至 `V1`；对话流显示“超时未占号”可读卡片及「一键重试」「导出脱敏报错」按钮，点重试可正常基于 `V1` 重跑 | 故障注入测试 |
-| [ ] | **AC-18b** | US-06, US-09 · PF-002/003/004 | **Given** 当前已有可用版本 `V1`，且库中另有一项处于 `awaiting_confirm` 的项目任务<br>**When** 分别模拟 ① Claude Code 进程崩溃/网关报错，以及 ② 运行中（`searching`/`running`/`validating`）重启后端容器 | ① 进程异常退出后 DB 记 `runs.status = 'failed'`、`error_code = 'GATEWAY_ERROR'`；② 重启后 `lifespan` 清理 `searching`/`running`/`validating` 为 `failed (SERVER_RESTARTED)`、**保留 `awaiting_confirm` 任务不误杀**；异常任务保持 `result_version = NULL`、释放 `is_running` 锁并还原 `V1`，点重试可正常重跑 | 故障注入 + 重启测试 |
-| [ ] | **AC-22** | US-09 · PF-002 | **Given** 后端配置全局并发上限 `MAX_CONCURRENT_RUNS=10`（非阻塞槽位控制，验收时可调如 `2` 方便触发）<br>**When** 跨不同项目或用户同时提交超过上限的生成/确认/重试请求（如同时提交 3 个） | 运行中的 Claude Code 子进程数始终不超过 `MAX_CONCURRENT_RUNS`；超出上限的新请求**立即快速返回 HTTP `429 TOO_MANY_REQUESTS`**，前端友好提示“当前并发请求过多，请稍后重试”，不挂起 HTTP、不占版本号（若来自 `confirm-elements` 确认操作则保留 `awaiting_confirm` 待重试） | 并发压测 + 接口测试 |
+| [ ] | **AC-16** | US-09 · PF-004 | **Given** 任务执行中与完成后<br>**When** 展开对话流中的 4 类 Trace 折叠卡片（思考/读取/编辑/校验），并下载诊断报告 | 卡片实时显示步骤状态与耗时；日志、卡片与诊断 JSON 中均**不包含任何用户 BYOK API Key、Cookie 或宿主机/NAS 真实绝对路径** | 人工审查 + 正则扫描 |
+| [ ] | **AC-17** | US-09 · PF-002 | **Given** M0 内网 Linux 实验 ② 已完成，并已将实测工具清单回填至 `04-Phase1-DesignSpec.md` 4.1 节<br>**When** 核对生产 `.env`（`AGENT_ALLOWED_TOOLS`）与 `ClaudeCodeCLIRunner` 传参（含 `--plugin-dir` 只读风格包），并在 Prompt 中诱导 Agent 访问外网 URL 或执行越界系统命令 | 1. **清单一致性**：实际部署的 `AGENT_ALLOWED_TOOLS` 与 `04` 4.1 节 M0 固化清单**逐项一致**（无 `<pending-m0-experiment>` 占位符、无私自扩权）；<br>2. **运行时拦截**：Agent 仅能调用白名单内工作区工具（禁 Bash/联网），越界调用被拒绝且不触发外网阻塞卡死 | 配置对比 + 对抗 Prompt 测试 |
+| [ ] | **AC-18a** | US-06, US-09 · PF-002/003 | **Given** 当前已有可用版本 `V1`，配置可配硬超时 `RUN_TIMEOUT_SECONDS`（默认 `600s`，验收时调短如 `10s`）<br>**When** 发起耗时超过阈值的新轮次触发硬超时 | 后端强杀超时子进程，DB 记录 `runs.status = 'timeout'`、`error_code = 'AGENT_TIMEOUT'`、`result_version = NULL`，释放 `is_running` 锁并自动还原工作区至 `V1`；对话流显示“超时未占号”可读卡片及「一键重试」「导出脱敏报错」按钮，点重试可正常基于 `V1` 重跑 | 故障注入测试 |
+| [ ] | **AC-18b** | US-06, US-09 · PF-002/003/004 | **Given** 当前已有可用版本 `V1`<br>**When** 分别模拟 ① Claude Code 进程崩溃/网关报错，以及 ② 运行中（`running`/`validating`）重启后端容器 | ① 进程异常退出后 DB 记 `runs.status = 'failed'`、`error_code = 'GATEWAY_ERROR'`；② 重启后 `lifespan` 自动清理 `running`/`validating` 残留任务并记 `runs.status = 'failed'`、`error_code = 'SERVER_RESTARTED'`；两条路径均保持 `result_version = NULL`、释放 `is_running` 锁并还原 `V1`，点重试可正常重跑 | 故障注入 + 重启测试 |
+| [ ] | **AC-22** | US-09 · PF-002 | **Given** 后端配置全局并发上限 `MAX_CONCURRENT_RUNS=10`（非阻塞槽位控制，验收时可调如 `2` 方便触发）<br>**When** 跨不同项目或用户同时提交超过上限的生成/重试请求（如同时提交 3 个） | 运行中的 Claude Code 子进程数始终不超过 `MAX_CONCURRENT_RUNS`；超出上限的新请求**立即快速返回 HTTP `429 TOO_MANY_REQUESTS`**，前端友好提示“当前并发请求过多，请稍后重试”，不挂起 HTTP、不创建 `runs` 记录、不占用版本号 | 并发压测 + 接口测试 |
 
 ### 模块 F：语音输入、BYOK 个人密钥托管与 Sonnet 锁定（`US-10`, `US-11` · `PF-001`, `PF-002` / `F4.4`）
 
@@ -76,7 +76,7 @@
 | :---: | :--- | :--- | :--- | :--- | :---: |
 | [ ] | **AC-19** | US-10 · F4.4 | **Given** 通过内网 HTTPS 访问工作台，输入框内已有 5 个字<br>**When** 点击麦克风口述一段 10 秒需求描述（前端直出 16kHz WAV，并验证 ≤ 60s / ≤ 10MB 限流拦截）并停止录音 | 经内网 ASR 转写后的文字**追加**写入输入框（不自动发送）；超长/超大音频触发 `400 AUDIO_TOO_LARGE` 提示；人工微调后发送正常生成；服务端内存处理不落盘留存音频文件 | HTTPS 实机 + 边界测试 |
 | [ ] | **AC-20** | US-10 · F4.4 | **Given** 浏览器拒绝麦克风权限，或模拟内网 ASR 服务不可用<br>**When** 点击麦克风按钮尝试录音 | 页面给出明确友好提示（如需权限/HTTPS 或语音暂不可用 `503 ASR_UNAVAILABLE`），输入框原有文字完好保留，手动打字发送完全不受影响 | 异常模拟测试 |
-| [ ] | **AC-21** | US-11 · PF-001/002 | **Given** 新用户 A 尚未配置个人 API Key；另存在已配 Key 的用户 B<br>**When** 用户 A 先直接提交生成；随后打开个人 API Key 弹窗保存密钥并换无痕浏览器/另一终端登录查看，并尝试调用配置接口切换模型 | 未配 Key 提交生成被拦截返回 `400 API_KEY_REQUIRED` 并弹出引导；保存后 `user_settings` 存 Fernet 密文、`GET /api/user/api-key` 与界面均**仅显示脱敏掩码（如 `sk-****1234`）**，换终端登录仍可直接生成；用户 B 与用户 A 密钥严格隔离；UI 无任何模型选择器，后端运行时始终强制锁定 `LOCKED_SONNET_MODEL` | UI + DB + 接口安全测试 |
+| [ ] | **AC-21** | US-11 · PF-001/002 | **Given** 新用户 A 尚未配置个人 API Key；另存在已配 Key 的用户 B<br>**When** 用户 A 先直接提交生成；随后打开个人 API Key 弹窗保存密钥并换无痕浏览器/另一终端登录查看，并验证并发隔离与模型锁定 | 未配 Key 提交生成被拦截返回 `400 API_KEY_REQUIRED` 并弹出引导；保存后 `user_settings` 存 Fernet 密文、`GET /api/user/api-key` 与界面均**仅显示脱敏掩码（如 `sk-****1234`）**，换终端登录仍可直接生成；用户 B 与用户 A 的密钥及 `/data/cc_home/{user_ldap}` 物理隔离互不串号；UI 无任何非指定模型切换入口，生产运行强制锁定 `LOCKED_MODEL_ID` | UI + DB + 接口安全测试 |
 
 ---
 
@@ -85,7 +85,7 @@
 | 步骤 | 耗时 | 现场演示动作 | 验证的核心 AC |
 | :---: | :---: | :--- | :--- |
 | **1. 登录、BYOK 锁模型与空间** | 1.5 分钟 | 用公司 LDAP 账号登录，展示右上角 BYOK 掩码状态与“锁定 Claude Sonnet”徽标，新建项目并演示运行中项目删改保护。 | `AC-01`, `AC-02`, `AC-04`, `AC-21` |
-| **2. 语音输入 + 自主发现 `AskUserQuestion`** | 2.5 分钟 | 先新建/展示「患者卡片」图元；在默认折叠素材区状态下用麦克风口述“做一个含患者列表和详情页的系统”，Agent 经 MCP 检索弹出 `AskUserQuestion` 确认卡，确认后开始生成。 | `AC-05`, `AC-19`, `AC-23` |
-| **3. 实时 Trace + 刷新不丢** | 2 分钟 | 展开实时跳出的脱敏 Trace 卡片；中途直接 F5 刷新浏览器，展示自动续接并产出 `V1`。 | `AC-08`, `AC-15`, `AC-16` |
+| **2. 语音输入 + 单段图元自动直用** | 2.5 分钟 | 先新建/展示「患者卡片」图元；在默认折叠素材区状态下选风格包并用麦克风口述“做一个含患者列表和详情页的系统”直接发送，零弹窗打断直出并展示所用图元留痕（可选演示一键剔除重跑）。 | `AC-05`, `AC-19`, `AC-23` |
+| **3. 实时 Trace + 刷新不丢** | 2 分钟 | 展开实时跳出的 4 类脱敏 Trace 卡片；中途直接 F5 刷新浏览器，展示自动续接并产出 `V1`。 | `AC-08`, `AC-15`, `AC-16` |
 | **4. 迭代与 Focus 回溯** | 2 分钟 | 再改一轮出 `V2`；点击对话流里 `V1` 结果卡片 Focus 回 `V1`（顺带展示刷新回 `V2` 临时态）再提修改产出 `V3（基于 V1）`；演示 1 次失败不占号且自动还原。 | `AC-09`, `AC-10`, `AC-18a` |
 | **5. 离线 ZIP + 越权与未配 Key 防护** | 2 分钟 | 导出 `V3` 离线 ZIP 包，现场解压双击 `index.html` 验证自适应与图元不裂图；展示清除/未配 Key 时拦截生成并引导配置。 | `AC-12`, `AC-13`, `AC-14`, `AC-21` |
