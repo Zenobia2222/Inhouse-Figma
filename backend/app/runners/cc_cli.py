@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import time
+from pathlib import Path
+from typing import Optional
+
+from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
+from app.sanitizer import sanitize_text
+
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+_READ_TOOLS = {"Read", "Glob", "Grep", "LS"}
+
+
+def _normalize_anthropic_base_url(url: str) -> str:
+    """Claude Code appends `/v1/messages` automatically; strip trailing `/v1` if user provided OpenAI-style URL."""
+    cleaned = (url or "").strip().rstrip("/")
+    if cleaned.endswith("/v1"):
+        cleaned = cleaned[:-3]
+    return cleaned
+
+
+def _build_cc_prompt(ctx: AgentRunContext) -> str:
+    parts: list[str] = [
+        (
+            "你是 ProtoForge 高保真企业级交互原型架构师。你的任务是在当前工作区中创建或迭代 "
+            "可直接点击演示的精品交互原型（入口为 `index.html`）。"
+        ),
+        (
+            "【抗截断模块化写入规范（务必遵守）】\n"
+            "1. 新建原型时拆分为 4 个精炼小文件分别用 `Write` 落盘：`styles.css`、`data.js`、`app.js`、`index.html`（通过 `<link rel=\"stylesheet\" href=\"styles.css\">` 和 `<script src=\"data.js\"></script><script src=\"app.js\"></script>` 引入，宿主系统会自动内联打包为 100% 离线单文件 HTML）。\n"
+            "2. 医疗影像（MRI/CT 定位像、断层图、窗宽窗位）与复杂图表优先使用 `<canvas>` 2D API 在 `app.js` 中程序化渲染，禁止手写超长原始 SVG 路径。\n"
+            "3. 严格离线零外链：禁止任何 `http://`、`https://` 或 `//` 外部脚本、样式、字体或图片链接；禁止留下占位符。\n"
+            f"4. 目标视口 `{ctx.viewport_width}x{ctx.viewport_height}`，使用真实中文业务数据与完整可点击交互，无 JS 运行时报错。\n"
+            "5. **落盘即结束（严禁循环微调）**：写完 `styles.css`、`data.js`、`app.js`、`index.html` 后，**必须立刻输出 2 句简短中文总结并结束本轮**，严禁反复 `Read`/`Edit` 润色同一文件。"
+        ),
+    ]
+
+    if ctx.profile_skill_prompt:
+        parts.append(f"【本轮实验配置包规范（Profile: {ctx.profile_id}）】\n{ctx.profile_skill_prompt}")
+
+    if ctx.mode in ("create", "redesign"):
+        parts.append("【本轮模式：重新设计】请从零重构整体视觉布局与交互架构，直接覆盖写入上述 4 个文件。")
+    else:
+        parts.append("【本轮模式：增量迭代】若当前目录已有代码文件，请先 `Read` 再用 `Edit` 做精准局部修改；若为空项目则按 4 文件结构创建。")
+
+    if ctx.pending_revert_note:
+        parts.append(f"【系统回滚基准锚定】\n{ctx.pending_revert_note}")
+
+    if ctx.elements_manifest and ctx.elements_manifest.get("elements"):
+        elem_lines = []
+        for item in ctx.elements_manifest["elements"]:
+            elem_lines.append(
+                f"- 图元「{item.get('name')}」({item.get('category')}): {item.get('description')} "
+                f"| 本地快照: `{item.get('local_path')}` | 若直接展示图片请用 `<img src=\"./assets/{item.get('image_hash')}.png\">`"
+            )
+        parts.append(
+            "【本轮挂载的团队共享图元】\n请先使用 `Read` 查看 `.context/elements/manifest.json` 及对应示意图 PNG：\n"
+            + "\n".join(elem_lines)
+        )
+
+    parts.append(f"【用户需求】\n{ctx.prompt}")
+    return "\n\n".join(parts)
+
+
+class ClaudeCodeCLIRunner(BaseAgentRunner):
+    """
+    Production Headless Claude Code (`@anthropic-ai/claude-code`) Runner (M2/M3):
+    - Per-user physical isolation via private `HOME=/data/cc_home/{user_ldap}` + private `ANTHROPIC_AUTH_TOKEN`.
+    - Positive tool whitelist: `--tools Read,Write,Edit,Glob,Grep --allowedTools Read,Write,Edit,Glob,Grep` (ZERO Bash/Web).
+    - Supports M3 shared read-only CC plugins/skills via `--plugin-dir <plugin_dir>`.
+    - Supports `--resume <uuid>` multi-turn session continuation and 8MB NDJSON stream buffer.
+    """
+
+    engine_name = "cc_cli"
+
+    async def run(self, ctx: AgentRunContext, emit: TraceCallback) -> str:
+        claude_bin = shutil.which("claude")
+        if not claude_bin:
+            raise RuntimeError(
+                "未在当前容器 PATH 中检测到 Claude Code CLI (`claude`)。请使用最新 Docker 镜像或在配置中切换引擎。"
+            )
+
+        full_prompt = _build_cc_prompt(ctx)
+
+        cmd = [
+            claude_bin,
+            "-p",
+            "--model",
+            ctx.model_name,
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--tools",
+            "Read,Write,Edit,Glob,Grep",
+            "--allowedTools",
+            "Read,Write,Edit,Glob,Grep",
+            "--permission-mode",
+            "acceptEdits",
+            "--permission-prompts",
+            "none",
+        ]
+        if ctx.plugin_dir and ctx.plugin_dir.is_dir():
+            cmd.extend(["--plugin-dir", str(ctx.plugin_dir)])
+        if ctx.session_id and _UUID_RE.match(ctx.session_id):
+            cmd.extend(["--resume", ctx.session_id])
+
+        # Per-user isolated HOME guarantees credentials, sessions & caches never leak across users
+        user_home = ctx.user_home_dir or (ctx.project_dir / ".cc_home")
+        user_home.mkdir(parents=True, exist_ok=True)
+
+        base_url = _normalize_anthropic_base_url(ctx.gateway_base_url)
+        env = {
+            **os.environ,
+            "HOME": str(user_home),
+            "ANTHROPIC_BASE_URL": base_url,
+            "ANTHROPIC_AUTH_TOKEN": ctx.api_key,
+            "ANTHROPIC_API_KEY": ctx.api_key,
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        }
+
+        plugin_note = f" | 插件包：{ctx.profile_id}" if (ctx.plugin_dir and ctx.plugin_dir.is_dir()) else ""
+        t_start = time.monotonic()
+        await emit(
+            "thinking",
+            "running",
+            f"正在启动 Claude Code 无头进程（{ctx.model_name}）",
+            f"已禁用 Bash/联网工具，白名单：Read/Write/Edit/Glob/Grep | 独立隔离 HOME{plugin_note}",
+            0,
+        )
+
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(ctx.project_dir),
+            env=env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=8 * 1024 * 1024,
+        )
+
+        assert proc.stdin is not None
+        proc.stdin.write(full_prompt.encode("utf-8"))
+        await proc.stdin.drain()
+        proc.stdin.close()
+
+        new_session_id: Optional[str] = ctx.session_id if (ctx.session_id and _UUID_RE.match(ctx.session_id)) else None
+        result_error_msg: Optional[str] = None
+        tool_call_count = 0
+        early_converged = False
+
+        async def _consume_stdout() -> None:
+            nonlocal new_session_id, result_error_msg, tool_call_count, early_converged
+            assert proc.stdout is not None
+            async for raw_line in proc.stdout:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if event.get("session_id"):
+                    new_session_id = str(event["session_id"])
+
+                etype = event.get("type", "")
+                elapsed = int((time.monotonic() - t_start) * 1000)
+
+                if etype == "system" and event.get("subtype") == "init":
+                    plugins_loaded = event.get("plugins") or []
+                    skills_loaded = event.get("skills") or []
+                    await emit(
+                        "thinking",
+                        "success",
+                        f"Claude Code 会话初始化完成（{str(new_session_id or '')[:12]}…）",
+                        f"模型：{event.get('model', ctx.model_name)} | 已加载插件：{len(plugins_loaded)} 个 | 技能：{len(skills_loaded)} 个",
+                        elapsed,
+                    )
+
+                elif etype == "assistant":
+                    msg = event.get("message", {})
+                    for block in msg.get("content", []):
+                        btype = block.get("type")
+                        if btype in ("text", "thinking"):
+                            txt = str(block.get("text") or block.get("thinking") or "").strip()
+                            if txt:
+                                await emit(
+                                    "thinking",
+                                    "success",
+                                    "Claude Code 架构规划与推理",
+                                    sanitize_text(txt, max_len=1400),
+                                    elapsed,
+                                )
+                        elif btype == "tool_use":
+                            tname = str(block.get("name") or "Tool")
+                            inp = block.get("input") or {}
+                            card = "read" if tname in _READ_TOOLS else "edit"
+                            target = inp.get("file_path") or inp.get("path") or inp.get("pattern") or "工作区"
+                            tlabel = Path(str(target)).name if target else str(target)
+                            content_len = len(str(inp.get("content") or inp.get("new_string") or ""))
+                            detail = (
+                                f"目标文件：{tlabel}（写入约 {content_len} 字符）"
+                                if content_len
+                                else sanitize_text(json.dumps(inp, ensure_ascii=False), 500)
+                            )
+                            await emit(
+                                card,
+                                "success",
+                                f"Claude Code 执行 {tname}（{tlabel}）",
+                                detail,
+                                elapsed,
+                            )
+                            tool_call_count += 1
+                            idx_path = ctx.project_dir / "index.html"
+                            if tool_call_count >= 14 and idx_path.exists() and idx_path.stat().st_size > 200:
+                                early_converged = True
+                                await emit(
+                                    "thinking",
+                                    "success",
+                                    "检测到多余微调循环，已安全收敛进入验收",
+                                    "工作区核心文件已落盘，提前终止重复编辑并进入 PF-003 打包与验收。",
+                                    elapsed,
+                                )
+                                try:
+                                    proc.terminate()
+                                except ProcessLookupError:
+                                    pass
+                                return
+
+                elif etype == "result":
+                    is_err = bool(event.get("is_error"))
+                    res_text = sanitize_text(str(event.get("result") or ""), max_len=1000)
+                    if is_err:
+                        result_error_msg = res_text or "Claude Code 返回执行错误"
+                    await emit(
+                        "thinking",
+                        "error" if is_err else "success",
+                        "Claude Code 本轮代码生成完毕" if not is_err else "Claude Code 返回错误",
+                        res_text or "已完成代码编写，即将自动内联打包并执行 PF-003 验收。",
+                        elapsed,
+                    )
+
+        try:
+            await asyncio.wait_for(_consume_stdout(), timeout=ctx.timeout_seconds)
+            rc = await proc.wait()
+            if not early_converged and (rc != 0 or result_error_msg):
+                stderr_data = await proc.stderr.read() if proc.stderr else b""
+                stderr_txt = sanitize_text(stderr_data.decode("utf-8", errors="replace").strip(), 600)
+                detail = result_error_msg or stderr_txt or f"进程非零退出 (code={rc})"
+                raise RuntimeError(f"Claude Code 执行失败：{detail}")
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+            raise TimeoutError(f"Claude Code 任务超过 {ctx.timeout_seconds} 秒硬超时限制，进程已强杀并回滚工作区")
+        except asyncio.CancelledError:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+            raise
+
+        return new_session_id or ctx.session_id or f"cc_{ctx.run_id}"

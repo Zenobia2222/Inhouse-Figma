@@ -1,0 +1,708 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from datetime import datetime, timezone
+from typing import AsyncIterator, Optional
+
+from fastapi import HTTPException, status
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.crypto import decrypt_api_key
+from app.database import async_session_factory
+from app.models import ModelConfig, Project, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
+from app.profiles import get_experiment_profile
+from app.runners import AgentRunContext, get_agent_runner
+from app.runners.base import CardStatus, CardType
+from app.sanitizer import humanize_error, sanitize_text
+from app.schemas import StandardTraceEvent
+from app.storage import (
+    commit_html_to_nas_version,
+    prepare_run_element_snapshot,
+    restore_workdir_from_version,
+    sync_baseline_to_workdir,
+)
+from app.validator import bundle_local_workspace_html, validate_html_artifact
+
+
+class RunEventBus:
+    """
+    In-memory fan-out pub/sub bus for real-time SSE subscribers (supports unlimited
+    concurrent browser tabs watching the same run simultaneously) combined with DB
+    `run_events` persistence for exact `afterSeq` catch-up on refresh/reconnect.
+    """
+
+    def __init__(self) -> None:
+        self._subscribers: dict[str, set[asyncio.Queue[Optional[dict]]]] = {}
+
+    def subscribe(self, run_id: str) -> asyncio.Queue[Optional[dict]]:
+        q: asyncio.Queue[Optional[dict]] = asyncio.Queue(maxsize=256)
+        self._subscribers.setdefault(run_id, set()).add(q)
+        return q
+
+    def unsubscribe(self, run_id: str, q: asyncio.Queue[Optional[dict]]) -> None:
+        subs = self._subscribers.get(run_id)
+        if subs:
+            subs.discard(q)
+            if not subs:
+                self._subscribers.pop(run_id, None)
+
+    def publish(self, run_id: str, message: Optional[dict]) -> None:
+        """Publish an event dict, or None sentinel to signal stream completion."""
+        subs = list(self._subscribers.get(run_id, ()))
+        for q in subs:
+            try:
+                q.put_nowait(message)
+            except asyncio.QueueFull:
+                # Drop oldest if slow client, DB still holds complete history
+                try:
+                    q.get_nowait()
+                    q.put_nowait(message)
+                except Exception:
+                    pass
+
+
+class ConcurrentRunManager:
+    """
+    Production Concurrency Engine (多开并发核心):
+    1. Atomic DB Compare-And-Swap lock (`UPDATE projects SET is_running=TRUE WHERE id=? AND is_running=FALSE`)
+       guarantees ZERO race condition even when 20+ concurrent requests hit the same project simultaneously.
+    2. Different projects and different users execute truly in parallel under a bounded global Semaphore
+       with completely isolated fixed local SSD workspaces (`/data/work/<user>/<project>/`).
+    3. Every trace event gets a strictly monotonic `seq` persisted to `run_events` before broadcast.
+    4. 180s hard timeout (`asyncio.wait_for`), user cancellation, validation failure, or runtime error
+       ALL guarantee automatic rollback of workspace `index.html` and atomic release of `is_running=FALSE`.
+    5. Startup recovery resets any orphaned `is_running=TRUE` locks left by a sudden process crash/restart.
+    """
+
+    def __init__(self) -> None:
+        self.bus = RunEventBus()
+        self._tasks: dict[str, asyncio.Task] = {}
+        self._slot_lock = asyncio.Lock()
+        self._active_slots: int = 0
+        self._seq_counters: dict[str, int] = {}
+        self._seq_locks: dict[str, asyncio.Lock] = {}
+
+    @staticmethod
+    def _auto_match_elements(prompt: str, candidates: list[SharedElement], max_pick: int = 3) -> list[SharedElement]:
+        """Lightweight single-phase keyword/category matching for zero-friction element reuse (US-04)."""
+        text = prompt.lower()
+        scored: list[tuple[int, SharedElement]] = []
+        synonym_hints = {
+            "搜索": ["搜索", "查询", "检索", "search", "query", "keyword"],
+            "筛选": ["筛选", "过滤", "状态", "filter", "tab", "标签", "条件"],
+            "表格": ["表格", "列表", "清单", "table", "grid", "list", "发布单", "工单", "患者列表"],
+            "抽屉": ["抽屉", "详情", "侧栏", "drawer", "detail", "sidebar", "面板"],
+            "表单": ["表单", "录入", "新建", "编辑", "参数", "form", "input", "配置"],
+            "反馈": ["提示", "弹窗", "toast", "告警", "状态反馈", "alert", "modal"],
+        }
+        for el in candidates:
+            score = 0
+            name_l = el.name.lower()
+            if len(name_l) >= 2 and name_l in text:
+                score += 4
+            for key, words in synonym_hints.items():
+                if key in el.name or key in el.category or key in (el.purpose or "") or key in el.description:
+                    if any(w in text for w in words):
+                        score += 2
+            for tok in el.name.replace("（", " ").replace("）", " ").replace("/", " ").split():
+                if len(tok) >= 2 and tok.lower() in text:
+                    score += 2
+            if score >= 2:
+                scored.append((score, el))
+        scored.sort(key=lambda x: (-x[0], not x[1].is_preset, x[1].name))
+        return [el for _, el in scored[:max_pick]]
+
+    async def recover_orphaned_runs(self) -> None:
+        """Called during FastAPI lifespan startup to clear stale locks after unclean shutdown."""
+        async with async_session_factory() as db:
+            now = utcnow()
+            await db.execute(
+                update(Run)
+                .where(Run.status == "running")
+                .values(
+                    status="failed",
+                    error_code="SERVER_RESTARTED",
+                    error_message_safe="服务重启，进行中的任务已安全终止并自动保留上一版本。",
+                    finished_at=now,
+                )
+            )
+            await db.execute(
+                update(Project)
+                .where(Project.is_running == True)  # noqa: E712
+                .values(is_running=False, active_run_id=None, updated_at=now)
+            )
+            await db.commit()
+
+    async def _append_event(
+        self,
+        run_id: str,
+        card_type: CardType,
+        card_status: CardStatus,
+        title: str,
+        detail: str,
+        duration_ms: int,
+    ) -> StandardTraceEvent:
+        lock = self._seq_locks.setdefault(run_id, asyncio.Lock())
+        async with lock:
+            seq = self._seq_counters.get(run_id, 0) + 1
+            self._seq_counters[run_id] = seq
+            ts = datetime.now(timezone.utc).isoformat()
+            ev = StandardTraceEvent(
+                run_id=run_id,
+                seq=seq,
+                card_type=card_type,
+                status=card_status,
+                title=sanitize_text(title, max_len=240),
+                detail=sanitize_text(detail, max_len=3000),
+                duration_ms=max(0, int(duration_ms)),
+                timestamp=ts,
+            )
+            payload_str = ev.model_dump_json()
+
+            async with async_session_factory() as db:
+                db.add(
+                    RunEvent(
+                        run_id=run_id,
+                        seq=seq,
+                        card_type=card_type,
+                        payload_json=payload_str,
+                    )
+                )
+                await db.commit()
+
+            self.bus.publish(run_id, {"event": "trace", "data": ev.model_dump()})
+            return ev
+
+    async def start_run(
+        self,
+        db: AsyncSession,
+        user_ldap: str,
+        project_id: str,
+        prompt: str,
+        element_ids: list[str],
+        mode: str = "auto",
+        viewport_width: int = 1440,
+        viewport_height: int = 900,
+        base_version: Optional[int] = None,
+        auto_match_elements: bool = True,
+        profile_id: Optional[str] = "clinical-dark",
+    ) -> Run:
+        # 1. Verify project ownership
+        proj = await db.get(Project, project_id)
+        if not proj or proj.owner_ldap != user_ldap:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+
+        # 2. Resolve per-user BYOK API Key (US-11 / AC-21) before taking any lock
+        user_setting = await db.get(UserSetting, user_ldap)
+        if user_setting:
+            try:
+                resolved_api_key = decrypt_api_key(user_setting.api_key_encrypted)
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"API_KEY_REQUIRED: {exc}")
+        elif settings.require_byok:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="API_KEY_REQUIRED: 请先在右上角配置您的个人 API Key 后再生成",
+            )
+        else:
+            resolved_api_key = settings.llm_api_key
+
+        # 3. Resolve effective base_version (Focus-as-baseline, US-06 / AC-10)
+        effective_baseline = proj.baseline_version if base_version is None else base_version
+        if effective_baseline > 0:
+            ver_check = await db.execute(
+                select(ProjectVersion).where(
+                    ProjectVersion.project_id == project_id,
+                    ProjectVersion.version_num == effective_baseline,
+                )
+            )
+            if not ver_check.scalar_one_or_none():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"指定的基线版本 V{effective_baseline} 不存在",
+                )
+
+        # 4. Load model config & resolve selected or auto-matched shared elements (US-04 single-phase)
+        cfg = await db.get(ModelConfig, 1)
+        supports_vision = cfg.supports_vision if cfg else settings.llm_default_supports_vision
+        if element_ids and not supports_vision:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="当前后台配置为纯文本模型（supports_vision=false），暂不支持导入图片图元，请取消图元附件或在模型配置中开启视觉支持。",
+            )
+
+        selected_elements: list[SharedElement] = []
+        was_auto_matched = False
+        if element_ids:
+            res = await db.execute(
+                select(SharedElement).where(
+                    SharedElement.id.in_(element_ids),
+                    SharedElement.is_deleted == False,  # noqa: E712
+                )
+            )
+            by_id = {e.id: e for e in res.scalars().all()}
+            for eid in element_ids[:12]:
+                if eid in by_id:
+                    selected_elements.append(by_id[eid])
+        elif auto_match_elements and supports_vision:
+            res = await db.execute(
+                select(SharedElement).where(SharedElement.is_deleted == False)  # noqa: E712
+            )
+            matched = self._auto_match_elements(prompt, list(res.scalars().all()), max_pick=3)
+            if matched:
+                selected_elements = matched
+                was_auto_matched = True
+
+        # 5. Non-blocking global concurrency slot check (AC-22: fast 429 TOO_MANY_REQUESTS)
+        async with self._slot_lock:
+            if self._active_slots >= settings.max_concurrent_runs:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=f"TOO_MANY_REQUESTS: 当前并发请求已达上限（{settings.max_concurrent_runs}），请稍后重试",
+                )
+            self._active_slots += 1
+
+        # 6. ATOMIC compare-and-swap project mutex lock (multi-tab / concurrent-safe!)
+        run = Run(
+            project_id=project_id,
+            user_ldap=user_ldap,
+            prompt=prompt.strip(),
+            element_ids=json.dumps([e.id for e in selected_elements], ensure_ascii=False),
+            element_snapshots_json=json.dumps(
+                [
+                    {
+                        "element_id": e.id,
+                        "name": e.name,
+                        "category": e.category,
+                        "description": e.purpose or e.description,
+                        "image_hash": e.image_hash,
+                        "image_url": f"/api/elements/assets/{e.image_hash}.png",
+                        "auto_matched": was_auto_matched,
+                    }
+                    for e in selected_elements
+                ],
+                ensure_ascii=False,
+            ),
+            baseline_version=effective_baseline,
+            status="running",
+        )
+
+        # Acquire lock atomically in DB before inserting run
+        lock_stmt = (
+            update(Project)
+            .where(
+                Project.id == project_id,
+                Project.owner_ldap == user_ldap,
+                Project.is_running == False,  # noqa: E712
+            )
+            .values(
+                is_running=True,
+                active_run_id=run.id,
+                updated_at=utcnow(),
+            )
+        )
+        lock_result = await db.execute(lock_stmt)
+        if lock_result.rowcount == 0:
+            await db.rollback()
+            async with self._slot_lock:
+                self._active_slots = max(0, self._active_slots - 1)
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="该项目已有 AI 任务正在运行中，禁止重复提交，请等待当前任务完成或手动停止。",
+            )
+
+        db.add(run)
+        await db.commit()
+        await db.refresh(run)
+
+        # Prepare runtime snapshot parameters (respect platform-locked model if configured)
+        engine_type = cfg.engine_type if cfg else settings.llm_default_engine
+        protocol = getattr(cfg, "protocol", "chat-completions") if cfg else "chat-completions"
+        model_name = (settings.locked_model_id or "").strip() or (cfg.model_name if cfg else settings.llm_default_model)
+        gateway_url = cfg.gateway_base_url if cfg else settings.llm_gateway_base_url
+        max_tokens = getattr(cfg, "max_tokens", 32768) if cfg else 32768
+        cfg_timeout = getattr(cfg, "timeout_seconds", settings.run_timeout_seconds) if cfg else settings.run_timeout_seconds
+        timeout_seconds = min(settings.run_timeout_seconds, cfg_timeout) if settings.run_timeout_seconds < 60 else max(cfg_timeout, settings.run_timeout_seconds)
+        raw_temp = getattr(cfg, "temperature", "0.4") if cfg else "0.4"
+        try:
+            temperature: Optional[float] = float(raw_temp) if raw_temp not in (None, "") else None
+        except ValueError:
+            temperature = 0.4
+
+        elem_dicts = [
+            {
+                "element_id": e.id,
+                "name": e.name,
+                "category": e.category,
+                "description": (f"{e.purpose}；{e.behavior}".strip("；") if (e.purpose or e.behavior) else e.description),
+                "image_hash": e.image_hash,
+            }
+            for e in selected_elements
+        ]
+
+        # Focus revert note when branching from an older version Vk < current_version
+        revert_note = proj.pending_revert_note
+        if effective_baseline < proj.current_version and effective_baseline > 0 and not revert_note:
+            revert_note = (
+                f"用户已 Focus 到历史版本 V{effective_baseline} 继续迭代。"
+                f"磁盘上的 index.html 已还原为 V{effective_baseline}，请以此作为唯一事实基准产出新版本。"
+            )
+
+        # Launch decoupled background asyncio task (survives HTTP disconnect / browser refresh!)
+        exp_profile = get_experiment_profile(profile_id)
+        task = asyncio.create_task(
+            self._execute_run_background(
+                run_id=run.id,
+                project_id=project_id,
+                user_ldap=user_ldap,
+                prompt=run.prompt,
+                baseline_version=effective_baseline,
+                session_id=proj.session_id,
+                pending_revert_note=revert_note,
+                elem_dicts=elem_dicts,
+                engine_type=engine_type,
+                protocol=protocol,
+                model_name=model_name,
+                gateway_url=gateway_url,
+                api_key=resolved_api_key,
+                supports_vision=supports_vision,
+                max_tokens=max_tokens,
+                timeout_seconds=timeout_seconds,
+                temperature=temperature,
+                mode=mode,
+                viewport_width=viewport_width,
+                viewport_height=viewport_height,
+                profile_id=exp_profile.id,
+                plugin_dir=exp_profile.plugin_dir,
+                profile_skill_prompt=exp_profile.skill_markdown,
+            ),
+            name=f"proto-run-{run.id}",
+        )
+        self._tasks[run.id] = task
+        return run
+
+    async def cancel_run(self, db: AsyncSession, user_ldap: str, run_id: str) -> bool:
+        run = await db.get(Run, run_id)
+        if not run or run.user_ldap != user_ldap:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="任务不存在或无权限操作")
+        task = self._tasks.get(run_id)
+        if task and not task.done():
+            task.cancel()
+            return True
+        return False
+
+    async def _execute_run_background(
+        self,
+        *,
+        run_id: str,
+        project_id: str,
+        user_ldap: str,
+        prompt: str,
+        baseline_version: int,
+        session_id: Optional[str],
+        pending_revert_note: Optional[str],
+        elem_dicts: list[dict],
+        engine_type: str,
+        protocol: str,
+        model_name: str,
+        gateway_url: str,
+        api_key: str,
+        supports_vision: bool,
+        max_tokens: int,
+        timeout_seconds: int,
+        temperature: Optional[float],
+        mode: str,
+        viewport_width: int,
+        viewport_height: int,
+        profile_id: str = "clinical-dark",
+        plugin_dir=None,
+        profile_skill_prompt: str = "",
+    ) -> None:
+        self._seq_counters[run_id] = 0
+        self._seq_locks[run_id] = asyncio.Lock()
+
+        async def emit(
+            card_type: CardType,
+            card_status: CardStatus,
+            title: str,
+            detail: str = "",
+            duration_ms: int = 0,
+        ) -> None:
+            await self._append_event(run_id, card_type, card_status, title, detail, duration_ms)
+
+        final_status = "failed"
+        error_code: Optional[str] = None
+        error_safe: Optional[str] = None
+        error_detail: Optional[str] = None
+        new_version_num: Optional[int] = None
+        new_session_id: Optional[str] = session_id
+
+        try:
+            # Step 1: Sync baseline from NAS to fixed local SSD workdir + snapshot elements
+            workdir = sync_baseline_to_workdir(user_ldap, project_id, baseline_version)
+            _, manifest = prepare_run_element_snapshot(user_ldap, project_id, run_id, elem_dicts)
+            from pathlib import Path as _Path
+            user_home_dir = _Path(settings.cc_home_root) / user_ldap
+            user_home_dir.mkdir(parents=True, exist_ok=True)
+
+            ctx = AgentRunContext(
+                run_id=run_id,
+                project_id=project_id,
+                user_ldap=user_ldap,
+                project_dir=workdir,
+                prompt=prompt,
+                session_id=session_id,
+                baseline_version=baseline_version,
+                pending_revert_note=pending_revert_note,
+                elements_manifest=manifest,
+                protocol=protocol,
+                model_name=model_name,
+                gateway_base_url=gateway_url,
+                api_key=api_key,
+                supports_vision=supports_vision,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                timeout_seconds=timeout_seconds,
+                max_steps=settings.max_agent_steps,
+                mode=mode,
+                viewport_width=viewport_width,
+                viewport_height=viewport_height,
+                profile_id=profile_id,
+                plugin_dir=plugin_dir,
+                profile_skill_prompt=profile_skill_prompt,
+                user_home_dir=user_home_dir,
+            )
+
+            runner = get_agent_runner(engine_type)
+
+            # Step 2: Execute AgentRunner under hard timeout
+            new_session_id = await asyncio.wait_for(
+                runner.run(ctx, emit),
+                timeout=timeout_seconds,
+            )
+
+            # Step 3: PF-003 HTML Artifact Validation Gate before committing to NAS
+            val_start = time.monotonic()
+            index_file = workdir / "index.html"
+            if not index_file.exists():
+                error_code = "ARTIFACT_INVALID"
+                raise ValueError("HTML 校验未通过：工作区未产出 index.html 文件，已自动保留上一版本。")
+
+            raw_html = index_file.read_text(encoding="utf-8", errors="replace")
+            bundled_html, bundled_files = bundle_local_workspace_html(raw_html, workdir)
+            validation = validate_html_artifact(bundled_html)
+            val_ms = int((time.monotonic() - val_start) * 1000)
+
+            if not validation.ok:
+                error_code = "ARTIFACT_INVALID"
+                reason = "；".join(validation.errors)
+                await emit(
+                    "validate",
+                    "error",
+                    "HTML 合法性与无外链校验未通过，已触发自动回滚",
+                    sanitize_text(reason, 1200),
+                    val_ms,
+                )
+                raise ValueError(f"HTML 校验失败：{reason}（系统已自动保留上一版本完好）")
+
+            # Step 4: Allocate next monotonic version_num & atomically commit to NAS
+            async with async_session_factory() as db:
+                max_ver_res = await db.execute(
+                    select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
+                        ProjectVersion.project_id == project_id
+                    )
+                )
+                next_ver = int(max_ver_res.scalar_one()) + 1
+
+                nas_path = commit_html_to_nas_version(
+                    user_ldap, project_id, next_ver, validation.normalized_html
+                )
+                if not bundled_files:
+                    index_file.write_text(validation.normalized_html, encoding="utf-8")
+
+                ver_row = ProjectVersion(
+                    project_id=project_id,
+                    version_num=next_ver,
+                    parent_version=baseline_version,
+                    nas_path=str(nas_path),
+                    referenced_hashes=json.dumps(validation.referenced_hashes),
+                    run_id=run_id,
+                    prompt_summary=f"[{profile_id}] {prompt[:180]}",
+                )
+                db.add(ver_row)
+                await db.execute(
+                    update(Project)
+                    .where(Project.id == project_id)
+                    .values(
+                        session_id=new_session_id,
+                        current_version=next_ver,
+                        baseline_version=next_ver,
+                        pending_revert_note=None,
+                        updated_at=utcnow(),
+                    )
+                )
+                await db.commit()
+                new_version_num = next_ver
+
+            bundle_note = (
+                f"已自动内联打包 {', '.join(bundled_files)} 为单文件离线 HTML；"
+                if bundled_files
+                else ""
+            )
+            asset_note = (
+                f"引用 {len(validation.referenced_hashes)} 个图元 PNG 资源"
+                if validation.referenced_hashes
+                else "纯内联单文件无外部依赖"
+            )
+            await emit(
+                "validate",
+                "success",
+                f"HTML 校验通过，已原子落盘新版本 V{new_version_num}",
+                f"{bundle_note}语法合法 + 零外链校验通过（{asset_note}），已持久化至 NAS 快照 V{new_version_num}。",
+                val_ms,
+            )
+            final_status = "success"
+
+        except asyncio.TimeoutError:
+            final_status = "timeout"
+            error_code = "AGENT_TIMEOUT"
+            error_safe = f"AI 任务已超过 {timeout_seconds} 秒硬超时限制，进程已强杀并自动还原上一版本 V{baseline_version}。"
+            error_detail = f"TimeoutError: exceeded {timeout_seconds}s hard timeout."
+            await emit("validate", "error", "任务超时强杀，已自动还原上一版", error_safe, 0)
+            restore_workdir_from_version(user_ldap, project_id, baseline_version)
+
+        except asyncio.CancelledError:
+            final_status = "cancelled"
+            error_code = "CANCELLED"
+            error_safe = f"任务已被用户主动中止，上一版本 V{baseline_version} 已完好保留。"
+            error_detail = "Cancelled by user."
+            await emit("validate", "error", "任务已中止，上一版本完好保留", error_safe, 0)
+            restore_workdir_from_version(user_ldap, project_id, baseline_version)
+
+        except Exception as exc:
+            final_status = "failed"
+            error_code = error_code or "GATEWAY_ERROR"
+            error_safe = humanize_error(exc)
+            error_detail = sanitize_text(f"{type(exc).__name__}: {exc}", max_len=2000)
+            await emit("validate", "error", "任务执行失败，已自动回滚至上一版", error_safe, 0)
+            try:
+                restore_workdir_from_version(user_ldap, project_id, baseline_version)
+            except Exception:
+                pass
+
+        finally:
+            async with self._slot_lock:
+                self._active_slots = max(0, self._active_slots - 1)
+            # Always release project mutex lock & persist run terminal status
+            now = utcnow()
+            async with async_session_factory() as db:
+                await db.execute(
+                    update(Run)
+                    .where(Run.id == run_id)
+                    .values(
+                        status=final_status,
+                        result_version=new_version_num,
+                        error_code=error_code,
+                        error_message_safe=error_safe,
+                        error_detail_safe=error_detail,
+                        finished_at=now,
+                    )
+                )
+                await db.execute(
+                    update(Project)
+                    .where(Project.id == project_id)
+                    .values(
+                        is_running=False,
+                        active_run_id=None,
+                        updated_at=now,
+                    )
+                )
+                await db.commit()
+
+            # Notify all connected SSE tabs of terminal run state
+            self.bus.publish(
+                run_id,
+                {
+                    "event": "done",
+                    "data": {
+                        "run_id": run_id,
+                        "status": final_status,
+                        "result_version": new_version_num,
+                        "error_message_safe": error_safe,
+                    },
+                },
+            )
+            self.bus.publish(run_id, None)
+            self._tasks.pop(run_id, None)
+            self._seq_counters.pop(run_id, None)
+            self._seq_locks.pop(run_id, None)
+
+    async def stream_events(self, run_id: str, after_seq: int = 0) -> AsyncIterator[dict]:
+        """
+        SSE Event Generator with guaranteed gapless `afterSeq` replay + live tailing:
+        1. Subscribe to live bus FIRST (so no events between DB read and subscribe are ever missed).
+        2. Read persisted `run_events` with `seq > after_seq` from DB and yield them.
+        3. If run is already terminal, emit final `done` event and exit cleanly.
+        4. Otherwise yield live events deduplicated by `seq > last_sent_seq` until `None` sentinel.
+        """
+        queue = self.bus.subscribe(run_id)
+        last_sent_seq = after_seq
+        try:
+            async with async_session_factory() as db:
+                run = await db.get(Run, run_id)
+                if not run:
+                    yield {"event": "error", "data": json.dumps({"detail": "任务不存在"}, ensure_ascii=False)}
+                    return
+
+                rows = await db.execute(
+                    select(RunEvent)
+                    .where(RunEvent.run_id == run_id, RunEvent.seq > after_seq)
+                    .order_by(RunEvent.seq.asc())
+                )
+                for row in rows.scalars().all():
+                    last_sent_seq = max(last_sent_seq, row.seq)
+                    yield {"event": "trace", "data": row.payload_json}
+
+                if run.status != "running":
+                    yield {
+                        "event": "done",
+                        "data": json.dumps(
+                            {
+                                "run_id": run.id,
+                                "status": run.status,
+                                "result_version": run.result_version,
+                                "error_message_safe": run.error_message_safe,
+                            },
+                            ensure_ascii=False,
+                        ),
+                    }
+                    return
+
+            # Stream live updates with periodic heartbeat to keep proxies/browsers alive
+            while True:
+                try:
+                    msg = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield {"event": "ping", "data": json.dumps({"ts": datetime.now(timezone.utc).isoformat()})}
+                    continue
+
+                if msg is None:
+                    break
+
+                ev_type = msg["event"]
+                ev_data = msg["data"]
+                if ev_type == "trace":
+                    seq = int(ev_data.get("seq", 0))
+                    if seq <= last_sent_seq:
+                        continue
+                    last_sent_seq = seq
+                yield {"event": ev_type, "data": json.dumps(ev_data, ensure_ascii=False)}
+        finally:
+            self.bus.unsubscribe(run_id, queue)
+
+
+run_manager = ConcurrentRunManager()

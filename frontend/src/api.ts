@@ -1,0 +1,300 @@
+import type {
+  ApiProtocol,
+  ElementUploadOut,
+  EngineType,
+  ExperimentProfile,
+  ImportHtmlOut,
+  ModelConfig,
+  ModelGatewayTestOut,
+  Project,
+  ProjectVersion,
+  RunDonePayload,
+  RunItem,
+  RuntimeConfig,
+  SharedElement,
+  StandardTraceEvent,
+  UserApiKeyStatus,
+  UserInfo,
+} from './types'
+
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    ...(init.headers as Record<string, string> | undefined),
+  }
+  if (!(init.body instanceof FormData) && init.body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+  }
+
+  const res = await fetch(path, {
+    ...init,
+    credentials: 'include',
+    headers,
+  })
+
+  if (!res.ok) {
+    let msg = `请求失败 (${res.status})`
+    try {
+      const data = await res.json()
+      if (data?.detail) msg = String(data.detail)
+    } catch {
+      const txt = await res.text().catch(() => '')
+      if (txt) msg = txt.slice(0, 200)
+    }
+    throw new ApiError(msg, res.status)
+  }
+
+  const ct = res.headers.get('content-type') || ''
+  if (ct.includes('application/json')) {
+    return (await res.json()) as T
+  }
+  return (await res.text()) as unknown as T
+}
+
+export const api = {
+  // Auth
+  login: (username: string, password: string) =>
+    request<UserInfo>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  me: () => request<UserInfo>('/api/auth/me'),
+
+  // V2 Per-User BYOK & Runtime Config (US-11)
+  getUserApiKey: () => request<UserApiKeyStatus>('/api/user/api-key'),
+  saveUserApiKey: (api_key: string) =>
+    request<UserApiKeyStatus>('/api/user/api-key', {
+      method: 'PUT',
+      body: JSON.stringify({ api_key }),
+    }),
+  deleteUserApiKey: () => request<{ ok: boolean }>('/api/user/api-key', { method: 'DELETE' }),
+  getRuntimeConfig: () => request<RuntimeConfig>('/api/config/runtime'),
+  listProfiles: () => request<ExperimentProfile[]>('/api/profiles'),
+
+  // V2 Intranet ASR Voice Transcription (US-10)
+  transcribeVoice: (wavBlob: Blob) => {
+    const fd = new FormData()
+    fd.append('audio', wavBlob, 'voice.wav')
+    return request<{ text: string }>('/api/asr/transcribe', {
+      method: 'POST',
+      body: fd,
+    })
+  },
+
+  // Model Config & Gateway Test
+  getModelConfig: () => request<ModelConfig>('/api/config/model'),
+  updateModelConfig: (payload: {
+    engine_type: EngineType
+    protocol: ApiProtocol
+    model_name: string
+    gateway_base_url: string
+    supports_vision: boolean
+    max_tokens: number
+    timeout_seconds: number
+    temperature: string
+    api_key?: string
+  }) =>
+    request<ModelConfig>('/api/config/model', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testModelGateway: (payload: { gateway_base_url: string; api_key?: string }) =>
+    request<ModelGatewayTestOut>('/api/config/model/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Projects
+  listProjects: () => request<Project[]>('/api/projects'),
+  createProject: (name: string) =>
+    request<Project>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  getProject: (id: string) => request<Project>(`/api/projects/${id}`),
+  renameProject: (id: string, name: string) =>
+    request<Project>(`/api/projects/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }),
+  deleteProject: (id: string) =>
+    request<{ ok: boolean }>(`/api/projects/${id}`, { method: 'DELETE' }),
+  importHtml: (projectId: string, filename: string, html: string) =>
+    request<ImportHtmlOut>(`/api/projects/${projectId}/import-html`, {
+      method: 'POST',
+      body: JSON.stringify({ filename, html }),
+    }),
+
+  // Shared Elements
+  listElements: (q?: string, category?: string) => {
+    const params = new URLSearchParams()
+    if (q) params.set('q', q)
+    if (category && category !== '全部') params.set('category', category)
+    const qs = params.toString()
+    return request<SharedElement[]>(`/api/elements${qs ? `?${qs}` : ''}`)
+  },
+  uploadElementImage: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<ElementUploadOut>('/api/elements/upload', {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  createElement: (payload: {
+    name: string
+    category: string
+    description: string
+    image_hash: string
+  }) =>
+    request<SharedElement>('/api/elements', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateElement: (
+    id: string,
+    payload: {
+      name?: string
+      category?: string
+      description?: string
+      image_hash?: string
+    },
+  ) =>
+    request<SharedElement>(`/api/elements/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteElement: (id: string) =>
+    request<{ ok: boolean }>(`/api/elements/${id}`, { method: 'DELETE' }),
+
+  // Runs
+  listRuns: (projectId: string) => request<RunItem[]>(`/api/projects/${projectId}/runs`),
+  createRun: (
+    projectId: string,
+    prompt: string,
+    element_ids: string[],
+    opts?: {
+      mode?: 'auto' | 'revise' | 'create'
+      viewport_width?: number
+      viewport_height?: number
+      base_version?: number
+      auto_match_elements?: boolean
+      profile_id?: string
+    },
+  ) =>
+    request<RunItem>(`/api/projects/${projectId}/runs`, {
+      method: 'POST',
+      body: JSON.stringify({
+        prompt,
+        element_ids,
+        base_version: opts?.base_version,
+        auto_match_elements: opts?.auto_match_elements ?? true,
+        profile_id: opts?.profile_id ?? 'clinical-dark',
+        mode: opts?.mode ?? 'auto',
+        viewport_width: opts?.viewport_width ?? 1440,
+        viewport_height: opts?.viewport_height ?? 900,
+      }),
+    }),
+  retryRun: (runId: string, exclude_element_ids: string[] = []) =>
+    request<RunItem>(`/api/runs/${runId}/retry`, {
+      method: 'POST',
+      body: JSON.stringify({ exclude_element_ids }),
+    }),
+  cancelRun: (runId: string) =>
+    request<{ ok: boolean; cancelled: boolean }>(`/api/runs/${runId}/cancel`, {
+      method: 'POST',
+    }),
+
+  // Versions & Preview & Baseline & Export
+  listVersions: (projectId: string) =>
+    request<ProjectVersion[]>(`/api/projects/${projectId}/versions`),
+  getVersionPreviewHtml: (projectId: string, versionNum: number) =>
+    request<string>(`/api/projects/${projectId}/versions/${versionNum}/preview`),
+  setBaseline: (projectId: string, versionNum: number) =>
+    request<Project>(`/api/projects/${projectId}/baseline`, {
+      method: 'POST',
+      body: JSON.stringify({ version_num: versionNum }),
+    }),
+  getExportUrl: (projectId: string, versionNum: number) =>
+    `/api/projects/${projectId}/versions/${versionNum}/export`,
+  getErrorReportUrl: (runId: string) => `/api/runs/${runId}/error-report`,
+}
+
+/**
+ * Resilient SSE subscriber supporting gapless `afterSeq` replay across refreshes and reconnects.
+ */
+export function subscribeRunStream(
+  runId: string,
+  initialAfterSeq: number,
+  callbacks: {
+    onTrace: (ev: StandardTraceEvent) => void
+    onDone: (payload: RunDonePayload) => void
+    onConnectionChange?: (state: 'connected' | 'reconnecting') => void
+  },
+): () => void {
+  let closed = false
+  let lastSeq = initialAfterSeq
+  let es: EventSource | null = null
+  let retryTimer: number | null = null
+
+  const connect = () => {
+    if (closed) return
+    const url = `/api/runs/${encodeURIComponent(runId)}/stream?afterSeq=${lastSeq}`
+    es = new EventSource(url, { withCredentials: true })
+
+    es.onopen = () => {
+      callbacks.onConnectionChange?.('connected')
+    }
+
+    es.addEventListener('trace', (e) => {
+      try {
+        const parsed = JSON.parse((e as MessageEvent).data) as StandardTraceEvent
+        if (parsed.seq > lastSeq) {
+          lastSeq = parsed.seq
+        }
+        callbacks.onTrace(parsed)
+      } catch {
+        // ignore malformed chunk
+      }
+    })
+
+    es.addEventListener('done', (e) => {
+      closed = true
+      es?.close()
+      try {
+        const parsed = JSON.parse((e as MessageEvent).data) as RunDonePayload
+        callbacks.onDone(parsed)
+      } catch {
+        callbacks.onDone({
+          run_id: runId,
+          status: 'failed',
+          result_version: null,
+          error_message_safe: '事件流已结束',
+        })
+      }
+    })
+
+    es.onerror = () => {
+      es?.close()
+      if (closed) return
+      callbacks.onConnectionChange?.('reconnecting')
+      retryTimer = window.setTimeout(connect, 1500)
+    }
+  }
+
+  connect()
+
+  return () => {
+    closed = true
+    if (retryTimer !== null) window.clearTimeout(retryTimer)
+    es?.close()
+  }
+}

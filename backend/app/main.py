@@ -1,0 +1,1221 @@
+from __future__ import annotations
+
+import json
+import mimetypes
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+from urllib.parse import quote
+
+# Ensure strict ES module MIME types work reliably on Windows registries & minimal Linux images
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("application/javascript", ".mjs")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("application/wasm", ".wasm")
+
+import httpx
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Response, UploadFile, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+from sse_starlette.sse import EventSourceResponse
+
+from app.auth import (
+    authenticate_ldap,
+    clear_session_cookie,
+    create_session_token,
+    get_current_user,
+    set_session_cookie,
+)
+from app.config import settings
+from app.crypto import encrypt_api_key, mask_api_key
+from app.database import async_session_factory, get_db, init_db
+from app.models import ModelConfig, Project, ProjectVersion, Run, SharedElement, UserSetting, utcnow
+from app.profiles import list_experiment_profiles
+from app.run_manager import run_manager
+from app.sanitizer import sanitize_text
+from app.schemas import (
+    AsrTranscribeOut,
+    AttachedElementSnapshot,
+    ElementCreate,
+    ElementOut,
+    ElementUpdate,
+    ElementUploadOut,
+    ImportHtmlOut,
+    ImportHtmlRequest,
+    LoginRequest,
+    ModelConfigOut,
+    ModelConfigUpdate,
+    ModelGatewayTestOut,
+    ModelGatewayTestRequest,
+    OpsMetricsOut,
+    ProfileOut,
+    ProjectCreate,
+    ProjectOut,
+    ProjectRename,
+    ProjectVersionOut,
+    RunCreate,
+    RunOut,
+    RunRetryRequest,
+    RuntimeConfigOut,
+    SetBaselineRequest,
+    StandardTraceEvent,
+    UserApiKeyOut,
+    UserApiKeyUpdate,
+    UserInfo,
+    UserOpsStat,
+)
+from app.seed_elements import seed_preset_elements
+from app.storage import (
+    atomic_write_text,
+    commit_html_to_nas_version,
+    delete_project_storage,
+    get_nas_element_image_path,
+    get_project_workdir,
+    read_nas_version_html,
+    restore_workdir_from_version,
+    save_immutable_element_image,
+)
+from app.validator import build_offline_export_package, build_preview_html, validate_html_artifact
+
+
+async def _ensure_default_model_config(db: AsyncSession) -> ModelConfig:
+    cfg = await db.get(ModelConfig, 1)
+    if not cfg:
+        cfg = ModelConfig(
+            id=1,
+            engine_type=settings.llm_default_engine,
+            model_name=settings.llm_default_model,
+            gateway_base_url=settings.llm_gateway_base_url,
+            supports_vision=settings.llm_default_supports_vision,
+            updated_by="system",
+        )
+        db.add(cfg)
+        await db.commit()
+        await db.refresh(cfg)
+    return cfg
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await init_db()
+    await run_manager.recover_orphaned_runs()
+    async with async_session_factory() as db:
+        await _ensure_default_model_config(db)
+        await seed_preset_elements(db)
+        # Seed encrypted BYOK key for demo user (e.g. zhangsan) on first boot if configured,
+        # while other users (lisi/wangwu) remain unconfigured for AC-21 testing.
+        seed_user = (settings.seed_demo_byok_user or "").strip()
+        if seed_user and settings.llm_api_key:
+            existing_key = await db.get(UserSetting, seed_user)
+            if not existing_key:
+                db.add(
+                    UserSetting(
+                        user_ldap=seed_user,
+                        api_key_encrypted=encrypt_api_key(settings.llm_api_key),
+                        api_key_masked=mask_api_key(settings.llm_api_key),
+                    )
+                )
+                await db.commit()
+    yield
+
+
+app = FastAPI(
+    title="AI 交互原型工作台 API",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _serialize_project(p: Project) -> ProjectOut:
+    return ProjectOut(
+        id=p.id,
+        owner_ldap=p.owner_ldap,
+        name=p.name,
+        session_id=p.session_id,
+        current_version=p.current_version,
+        baseline_version=p.baseline_version,
+        pending_revert_note=p.pending_revert_note,
+        is_running=p.is_running,
+        active_run_id=p.active_run_id,
+        created_at=_as_utc(p.created_at) or p.created_at,
+        updated_at=_as_utc(p.updated_at) or p.updated_at,
+    )
+
+
+def _serialize_element(e: SharedElement, current_user_ldap: str) -> ElementOut:
+    return ElementOut(
+        id=e.id,
+        name=e.name,
+        category=e.category,
+        purpose=getattr(e, "purpose", "") or e.description,
+        behavior=getattr(e, "behavior", "") or "",
+        description=e.description,
+        image_hash=e.image_hash,
+        image_url=f"/api/elements/assets/{e.image_hash}.png",
+        creator_ldap=e.creator_ldap,
+        can_edit=(e.creator_ldap == current_user_ldap),
+        version=e.version,
+        is_preset=e.is_preset,
+        created_at=_as_utc(e.created_at) or e.created_at,
+        updated_at=_as_utc(e.updated_at) or e.updated_at,
+    )
+
+
+def _serialize_run(r: Run) -> RunOut:
+    try:
+        elem_ids = json.loads(r.element_ids or "[]")
+    except Exception:
+        elem_ids = []
+    try:
+        snapshots_raw = json.loads(r.element_snapshots_json or "[]")
+        attached = [AttachedElementSnapshot(**item) for item in snapshots_raw]
+    except Exception:
+        attached = []
+
+    events: list[StandardTraceEvent] = []
+    for ev_row in sorted(r.events, key=lambda x: x.seq):
+        try:
+            events.append(StandardTraceEvent.model_validate_json(ev_row.payload_json))
+        except Exception:
+            continue
+
+    return RunOut(
+        id=r.id,
+        project_id=r.project_id,
+        user_ldap=r.user_ldap,
+        prompt=r.prompt,
+        element_ids=elem_ids,
+        attached_elements=attached,
+        baseline_version=r.baseline_version,
+        result_version=r.result_version,
+        status=r.status,  # type: ignore[arg-type]
+        error_code=getattr(r, "error_code", None),
+        error_message_safe=r.error_message_safe,
+        events=events,
+        created_at=_as_utc(r.created_at) or r.created_at,
+        finished_at=_as_utc(r.finished_at),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Health
+# ---------------------------------------------------------------------------
+@app.get("/api/health")
+async def health():
+    return {
+        "status": "ok",
+        "app": settings.app_name,
+        "ldap_mode": settings.ldap_mode,
+        "db_dialect": "postgresql" if "postgres" in settings.database_url else "sqlite_wal",
+    }
+
+
+# ---------------------------------------------------------------------------
+# US-01: LDAP Auth
+# ---------------------------------------------------------------------------
+@app.post("/api/auth/login", response_model=UserInfo)
+async def login(body: LoginRequest, response: Response):
+    user = authenticate_ldap(body.username, body.password)
+    token = create_session_token(user)
+    set_session_cookie(response, token)
+    return user
+
+
+@app.post("/api/auth/logout")
+async def logout(response: Response):
+    clear_session_cookie(response)
+    return {"ok": True}
+
+
+@app.get("/api/auth/me", response_model=UserInfo)
+async def get_me(user: UserInfo = Depends(get_current_user)):
+    return user
+
+
+# ---------------------------------------------------------------------------
+# US-11: Per-User BYOK Encrypted API Key & Read-Only Runtime Config
+# ---------------------------------------------------------------------------
+def _effective_locked_model(cfg: ModelConfig) -> str:
+    return (settings.locked_model_id or "").strip() or cfg.model_name
+
+
+@app.get("/api/user/api-key", response_model=UserApiKeyOut)
+async def get_user_api_key(
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    cfg = await _ensure_default_model_config(db)
+    row = await db.get(UserSetting, user.ldap_username)
+    return UserApiKeyOut(
+        configured=row is not None,
+        masked_key=row.api_key_masked if row else None,
+        locked_model=_effective_locked_model(cfg),
+        engine_type=cfg.engine_type,
+        updated_at=_as_utc(row.updated_at) if row else None,
+    )
+
+
+@app.put("/api/user/api-key", response_model=UserApiKeyOut)
+async def save_user_api_key(
+    body: UserApiKeyUpdate,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    cfg = await _ensure_default_model_config(db)
+    raw_key = body.api_key.strip()
+    enc = encrypt_api_key(raw_key)
+    masked = mask_api_key(raw_key)
+    row = await db.get(UserSetting, user.ldap_username)
+    if row:
+        row.api_key_encrypted = enc
+        row.api_key_masked = masked
+        row.updated_at = utcnow()
+    else:
+        row = UserSetting(
+            user_ldap=user.ldap_username,
+            api_key_encrypted=enc,
+            api_key_masked=masked,
+        )
+        db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return UserApiKeyOut(
+        configured=True,
+        masked_key=row.api_key_masked,
+        locked_model=_effective_locked_model(cfg),
+        engine_type=cfg.engine_type,
+        updated_at=_as_utc(row.updated_at),
+    )
+
+
+@app.delete("/api/user/api-key")
+async def delete_user_api_key(
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    row = await db.get(UserSetting, user.ldap_username)
+    if row:
+        await db.delete(row)
+        await db.commit()
+    return {"ok": True}
+
+
+@app.get("/api/config/runtime", response_model=RuntimeConfigOut)
+async def get_runtime_config(
+    _user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    cfg = await _ensure_default_model_config(db)
+    return RuntimeConfigOut(
+        engine_type=cfg.engine_type,
+        locked_model=_effective_locked_model(cfg),
+        task_timeout_sec=getattr(cfg, "timeout_seconds", settings.run_timeout_seconds),
+        max_concurrent_runs=settings.max_concurrent_runs,
+        asr_configured=bool((settings.asr_base_url or "").strip()),
+        require_byok=settings.require_byok,
+    )
+
+
+# ---------------------------------------------------------------------------
+# M3: Experiment Profiles & CC Plugin Registry (A/B Blind Evaluation)
+# ---------------------------------------------------------------------------
+@app.get("/api/profiles", response_model=list[ProfileOut])
+async def get_experiment_profiles(_user: UserInfo = Depends(get_current_user)):
+    return [
+        ProfileOut(
+            id=p.id,
+            name=p.name,
+            tagline=p.tagline,
+            theme_hint=p.theme_hint,
+            has_plugin=bool(p.plugin_dir and p.plugin_dir.is_dir()),
+        )
+        for p in list_experiment_profiles()
+    ]
+
+
+# ---------------------------------------------------------------------------
+# M4: Ops Metrics & Health Telemetry
+# ---------------------------------------------------------------------------
+@app.get("/api/ops/metrics", response_model=OpsMetricsOut)
+async def get_ops_metrics(
+    _user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    import shutil as _shutil
+
+    cfg = await _ensure_default_model_config(db)
+    total_projects = int((await db.execute(select(func.count(Project.id)))).scalar_one())
+    total_versions = int((await db.execute(select(func.count(ProjectVersion.id)))).scalar_one())
+    runs_all = (await db.execute(select(Run))).scalars().all()
+    total_runs = len(runs_all)
+    success_total = sum(1 for r in runs_all if r.status == "success")
+    overall_rate = round((success_total / total_runs) * 100, 1) if total_runs else 100.0
+
+    by_user: dict[str, list[Run]] = {}
+    for r in runs_all:
+        by_user.setdefault(r.user_ldap, []).append(r)
+
+    per_user_stats: list[UserOpsStat] = []
+    for uid, u_runs in sorted(by_user.items()):
+        u_total = len(u_runs)
+        u_ok = sum(1 for r in u_runs if r.status == "success")
+        u_fail = sum(1 for r in u_runs if r.status in ("failed", "timeout"))
+        durations = [
+            max(0.0, (_as_utc(r.finished_at) - _as_utc(r.created_at)).total_seconds())  # type: ignore[operator]
+            for r in u_runs
+            if r.finished_at and r.created_at
+        ]
+        avg_dur = round(sum(durations) / len(durations), 1) if durations else 0.0
+        per_user_stats.append(
+            UserOpsStat(
+                user_ldap=uid,
+                total_runs=u_total,
+                success_runs=u_ok,
+                failed_runs=u_fail,
+                success_rate=round((u_ok / u_total) * 100, 1) if u_total else 100.0,
+                avg_duration_sec=avg_dur,
+            )
+        )
+
+    return OpsMetricsOut(
+        active_slots=run_manager._active_slots,
+        max_concurrent_runs=settings.max_concurrent_runs,
+        total_projects=total_projects,
+        total_versions=total_versions,
+        total_runs=total_runs,
+        success_rate=overall_rate,
+        engine_type=cfg.engine_type,
+        locked_model=_effective_locked_model(cfg),
+        claude_cli_available=bool(_shutil.which("claude")),
+        dsh_cli_available=bool(_shutil.which("dsh")),
+        loaded_profiles=len(list_experiment_profiles()),
+        per_user=per_user_stats,
+    )
+
+
+# ---------------------------------------------------------------------------
+# US-10 (V2): Intranet ASR Voice-to-Text Proxy (In-Memory 16kHz WAV, No Disk)
+# ---------------------------------------------------------------------------
+@app.post("/api/asr/transcribe", response_model=AsrTranscribeOut)
+async def transcribe_voice(
+    audio: UploadFile = File(...),
+    _user: UserInfo = Depends(get_current_user),
+):
+    raw = await audio.read()
+    if not raw:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="音频内容为空")
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="AUDIO_TOO_LARGE: 单次语音文件不能超过 10MB（约 60 秒）",
+        )
+
+    asr_base = (settings.asr_base_url or "").strip().rstrip("/")
+    if not asr_base:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="ASR_UNAVAILABLE: 内网语音转写服务尚未配置（ASR_BASE_URL），请先改用文字输入。",
+        )
+
+    url = f"{asr_base}/v1/audio/transcriptions"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=8.0)) as client:
+            resp = await client.post(
+                url,
+                data={"model": settings.asr_model},
+                files={"file": (audio.filename or "voice.wav", raw, audio.content_type or "audio/wav")},
+            )
+        if resp.status_code >= 400:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"ASR_UNAVAILABLE: 语音转写服务暂不可用（HTTP {resp.status_code}），请改用文字输入。",
+            )
+        data = resp.json()
+        text_out = str(data.get("text") or "").strip()
+        return AsrTranscribeOut(text=text_out)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="ASR_UNAVAILABLE: 无法连接内网语音识别服务，请改用文字输入。",
+        )
+
+
+# ---------------------------------------------------------------------------
+# US-10: Model Config (Server-side API Key, supports_vision flag, Gateway Test)
+# ---------------------------------------------------------------------------
+def _serialize_model_config(cfg: ModelConfig) -> ModelConfigOut:
+    return ModelConfigOut(
+        engine_type=cfg.engine_type,  # type: ignore[arg-type]
+        protocol=getattr(cfg, "protocol", "chat-completions"),  # type: ignore[arg-type]
+        model_name=cfg.model_name,
+        gateway_base_url=cfg.gateway_base_url,
+        supports_vision=cfg.supports_vision,
+        max_tokens=getattr(cfg, "max_tokens", 16384),
+        timeout_seconds=getattr(cfg, "timeout_seconds", 180),
+        temperature=getattr(cfg, "temperature", "0.4"),
+        api_key_configured=bool(settings.llm_api_key),
+        updated_by=cfg.updated_by,
+        updated_at=_as_utc(cfg.updated_at) or cfg.updated_at,
+    )
+
+
+@app.get("/api/config/model", response_model=ModelConfigOut)
+async def get_model_config(
+    _user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    cfg = await _ensure_default_model_config(db)
+    return _serialize_model_config(cfg)
+
+
+@app.put("/api/config/model", response_model=ModelConfigOut)
+async def update_model_config(
+    body: ModelConfigUpdate,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    cfg = await _ensure_default_model_config(db)
+    cfg.engine_type = body.engine_type
+    cfg.protocol = body.protocol
+    cfg.model_name = body.model_name.strip()
+    cfg.gateway_base_url = body.gateway_base_url.strip()
+    cfg.supports_vision = body.supports_vision
+    cfg.max_tokens = body.max_tokens
+    cfg.timeout_seconds = body.timeout_seconds
+    cfg.temperature = body.temperature.strip() if body.temperature is not None else ""
+    if body.api_key and body.api_key.strip():
+        # Update strictly server-side runtime key; never echoed to browser
+        settings.llm_api_key = body.api_key.strip()
+    cfg.updated_by = user.ldap_username
+    cfg.updated_at = utcnow()
+    await db.commit()
+    await db.refresh(cfg)
+    return _serialize_model_config(cfg)
+
+
+@app.post("/api/config/model/test", response_model=ModelGatewayTestOut)
+async def test_model_gateway(
+    body: ModelGatewayTestRequest,
+    _user: UserInfo = Depends(get_current_user),
+):
+    base = body.gateway_base_url.strip().rstrip("/")
+    key = (body.api_key or "").strip() or settings.llm_api_key
+    if not key:
+        return ModelGatewayTestOut(ok=False, latency_ms=0, message="服务端尚未配置 API Key，请先填写密钥。")
+    url = base + "/models"
+    t0 = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=8.0)) as client:
+            resp = await client.get(
+                url,
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "User-Agent": "AI-Proto-Workbench/1.0",
+                },
+            )
+        latency = int((time.monotonic() - t0) * 1000)
+        if resp.status_code >= 400:
+            return ModelGatewayTestOut(
+                ok=False,
+                latency_ms=latency,
+                message=f"网关返回 HTTP {resp.status_code}：{sanitize_text(resp.text, 240)}",
+            )
+        data = resp.json()
+        models = sorted(
+            {
+                str(item.get("id"))
+                for item in (data.get("data") or [])
+                if isinstance(item, dict) and item.get("id")
+            }
+        )[:80]
+        return ModelGatewayTestOut(
+            ok=True,
+            latency_ms=latency,
+            message=f"连接成功（{latency}ms），共发现 {len(models)} 个可用模型。",
+            models=models,
+        )
+    except Exception as exc:
+        latency = int((time.monotonic() - t0) * 1000)
+        return ModelGatewayTestOut(
+            ok=False,
+            latency_ms=latency,
+            message=f"无法连通网关：{sanitize_text(f'{type(exc).__name__}: {exc}', 240)}",
+        )
+
+
+# ---------------------------------------------------------------------------
+# US-02: Personal Workspace & Projects CRUD
+# ---------------------------------------------------------------------------
+@app.get("/api/projects", response_model=list[ProjectOut])
+async def list_projects(
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(Project)
+        .where(Project.owner_ldap == user.ldap_username)
+        .order_by(Project.updated_at.desc())
+    )
+    return [_serialize_project(p) for p in res.scalars().all()]
+
+
+@app.post("/api/projects", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
+async def create_project(
+    body: ProjectCreate,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = Project(
+        owner_ldap=user.ldap_username,
+        name=body.name.strip(),
+        current_version=0,
+        baseline_version=0,
+        is_running=False,
+    )
+    db.add(proj)
+    await db.commit()
+    await db.refresh(proj)
+    # Initialize fixed local SSD workdir immediately
+    get_project_workdir(user.ldap_username, proj.id)
+    return _serialize_project(proj)
+
+
+@app.get("/api/projects/{project_id}", response_model=ProjectOut)
+async def get_project(
+    project_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = await db.get(Project, project_id)
+    if not proj or proj.owner_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+    return _serialize_project(proj)
+
+
+@app.patch("/api/projects/{project_id}", response_model=ProjectOut)
+async def rename_project(
+    project_id: str,
+    body: ProjectRename,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = await db.get(Project, project_id)
+    if not proj or proj.owner_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+    proj.name = body.name.strip()
+    proj.updated_at = utcnow()
+    await db.commit()
+    await db.refresh(proj)
+    return _serialize_project(proj)
+
+
+@app.delete("/api/projects/{project_id}")
+async def delete_project(
+    project_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = await db.get(Project, project_id)
+    if not proj or proj.owner_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+    if proj.is_running:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="AI 任务运行中禁止删除该项目，请等待任务完成或先停止任务",
+        )
+    owner = proj.owner_ldap
+    pid = proj.id
+    await db.delete(proj)
+    await db.commit()
+    delete_project_storage(owner, pid)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# US-03: Shared Element Library CRUD + Immutable Hash Image Pool
+# ---------------------------------------------------------------------------
+@app.get("/api/elements", response_model=list[ElementOut])
+async def list_elements(
+    q: Optional[str] = Query(default=None),
+    category: Optional[str] = Query(default=None),
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = (
+        select(SharedElement)
+        .where(SharedElement.is_deleted == False)  # noqa: E712
+        .order_by(SharedElement.is_preset.desc(), SharedElement.updated_at.desc())
+    )
+    if category and category != "全部":
+        stmt = stmt.where(SharedElement.category == category)
+    res = await db.execute(stmt)
+    items = res.scalars().all()
+    if q and q.strip():
+        kw = q.strip().lower()
+        items = [
+            e
+            for e in items
+            if kw in e.name.lower() or kw in e.description.lower() or kw in e.category.lower() or kw in e.creator_ldap.lower()
+        ]
+    return [_serialize_element(e, user.ldap_username) for e in items]
+
+
+@app.post("/api/elements/upload", response_model=ElementUploadOut)
+async def upload_element_image(
+    file: UploadFile = File(...),
+    _user: UserInfo = Depends(get_current_user),
+):
+    raw = await file.read()
+    if len(raw) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="单张图元图片不能超过 5MB")
+    try:
+        img_hash, _, width, height, size_bytes = save_immutable_element_image(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return ElementUploadOut(
+        image_hash=img_hash,
+        image_url=f"/api/elements/assets/{img_hash}.png",
+        width=width,
+        height=height,
+        size_bytes=size_bytes,
+    )
+
+
+@app.get("/api/elements/assets/{image_hash}.png")
+async def get_element_asset(
+    image_hash: str,
+    _user: UserInfo = Depends(get_current_user),
+):
+    try:
+        path = get_nas_element_image_path(image_hash)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法的图元图片标识")
+    if not path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图元图片不存在")
+    return FileResponse(
+        path,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
+@app.post("/api/elements", response_model=ElementOut, status_code=status.HTTP_201_CREATED)
+async def create_element(
+    body: ElementCreate,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        img_path = get_nas_element_image_path(body.image_hash)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if not img_path.exists():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请先上传图元示意图")
+
+    purpose_txt = (body.purpose or "").strip()
+    behavior_txt = (body.behavior or "").strip()
+    desc_txt = (body.description or "").strip() or (
+        f"{purpose_txt}；{behavior_txt}".strip("；") if (purpose_txt or behavior_txt) else body.name.strip()
+    )
+    if not purpose_txt:
+        purpose_txt = desc_txt
+
+    el = SharedElement(
+        name=body.name.strip(),
+        category=body.category.strip() or "通用控件",
+        purpose=purpose_txt,
+        behavior=behavior_txt,
+        description=desc_txt,
+        image_hash=body.image_hash,
+        nas_image_path=str(img_path),
+        creator_ldap=user.ldap_username,
+        version=1,
+        is_deleted=False,
+        is_preset=False,
+    )
+    db.add(el)
+    await db.commit()
+    await db.refresh(el)
+    return _serialize_element(el, user.ldap_username)
+
+
+@app.put("/api/elements/{element_id}", response_model=ElementOut)
+async def update_element(
+    element_id: str,
+    body: ElementUpdate,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    el = await db.get(SharedElement, element_id)
+    if not el or el.is_deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图元不存在")
+    if el.creator_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅图元创建人可修改该图元")
+
+    if body.name is not None:
+        el.name = body.name.strip()
+    if body.category is not None:
+        el.category = body.category.strip() or el.category
+    if body.purpose is not None:
+        el.purpose = body.purpose.strip()
+    if body.behavior is not None:
+        el.behavior = body.behavior.strip()
+    if body.description is not None:
+        el.description = body.description.strip()
+    elif body.purpose is not None or body.behavior is not None:
+        el.description = f"{el.purpose}；{el.behavior}".strip("；") or el.description
+    if body.image_hash is not None and body.image_hash != el.image_hash:
+        try:
+            img_path = get_nas_element_image_path(body.image_hash)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+        if not img_path.exists():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="上传的新图片不存在")
+        el.image_hash = body.image_hash
+        el.nas_image_path = str(img_path)
+
+    el.version += 1
+    el.updated_at = utcnow()
+    await db.commit()
+    await db.refresh(el)
+    return _serialize_element(el, user.ldap_username)
+
+
+@app.delete("/api/elements/{element_id}")
+async def soft_delete_element(
+    element_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    el = await db.get(SharedElement, element_id)
+    if not el or el.is_deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图元不存在")
+    if el.creator_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅图元创建人可删除该图元")
+
+    # Soft delete ONLY — never delete immutable NAS PNG so historical demos remain intact!
+    el.is_deleted = True
+    el.updated_at = utcnow()
+    await db.commit()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# US-05 / US-06 / US-07 / US-09: Runs, SSE Stream with afterSeq, Cancel, Error Report
+# ---------------------------------------------------------------------------
+@app.get("/api/projects/{project_id}/runs", response_model=list[RunOut])
+async def list_project_runs(
+    project_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = await db.get(Project, project_id)
+    if not proj or proj.owner_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+
+    res = await db.execute(
+        select(Run)
+        .options(selectinload(Run.events))
+        .where(Run.project_id == project_id)
+        .order_by(Run.created_at.asc())
+    )
+    return [_serialize_run(r) for r in res.scalars().all()]
+
+
+@app.post("/api/projects/{project_id}/runs", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED)
+async def create_run(
+    project_id: str,
+    body: RunCreate,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    run = await run_manager.start_run(
+        db=db,
+        user_ldap=user.ldap_username,
+        project_id=project_id,
+        prompt=body.prompt,
+        element_ids=body.element_ids,
+        mode=body.mode,
+        viewport_width=body.viewport_width,
+        viewport_height=body.viewport_height,
+        base_version=body.base_version,
+        auto_match_elements=body.auto_match_elements,
+        profile_id=body.profile_id,
+    )
+    res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == run.id))
+    return _serialize_run(res.scalar_one())
+
+
+@app.post("/api/runs/{run_id}/retry", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED)
+async def retry_run(
+    run_id: str,
+    body: Optional[RunRetryRequest] = None,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Retry a previous run (or re-run excluding unwanted auto-matched elements) on its original base_version."""
+    orig = await db.get(Run, run_id)
+    if not orig or orig.user_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="任务不存在或无权重试")
+
+    try:
+        orig_ids = json.loads(orig.element_ids or "[]")
+    except Exception:
+        orig_ids = []
+
+    excluded = set(body.exclude_element_ids) if body and body.exclude_element_ids else set()
+    kept_ids = [eid for eid in orig_ids if eid not in excluded]
+    # If user explicitly excluded elements, disable auto-matching so they don't get re-added
+    auto_match = False if excluded else (len(kept_ids) == 0)
+
+    new_run = await run_manager.start_run(
+        db=db,
+        user_ldap=user.ldap_username,
+        project_id=orig.project_id,
+        prompt=orig.prompt,
+        element_ids=kept_ids,
+        mode="revise",
+        base_version=orig.baseline_version,
+        auto_match_elements=auto_match,
+    )
+    res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == new_run.id))
+    return _serialize_run(res.scalar_one())
+
+
+@app.post("/api/projects/{project_id}/import-html", response_model=ImportHtmlOut)
+async def import_existing_html(
+    project_id: str,
+    body: ImportHtmlRequest,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Import an existing standalone HTML file into the current project as the next immutable version V{N}."""
+    proj = await db.get(Project, project_id)
+    if not proj or proj.owner_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+    if proj.is_running:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="AI 任务运行中禁止导入覆盖当前工作区，请等待任务完成或先停止任务",
+        )
+
+    validation = validate_html_artifact(body.html)
+    if not validation.ok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="导入校验未通过：" + "；".join(validation.errors),
+        )
+
+    max_ver_res = await db.execute(
+        select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
+            ProjectVersion.project_id == project_id
+        )
+    )
+    next_ver = int(max_ver_res.scalar_one()) + 1
+
+    nas_path = commit_html_to_nas_version(
+        user.ldap_username, project_id, next_ver, validation.normalized_html
+    )
+    workdir = get_project_workdir(user.ldap_username, project_id)
+    atomic_write_text(workdir / "index.html", validation.normalized_html)
+
+    ver_row = ProjectVersion(
+        project_id=project_id,
+        version_num=next_ver,
+        parent_version=proj.current_version,
+        nas_path=str(nas_path),
+        referenced_hashes=json.dumps(validation.referenced_hashes),
+        run_id=None,
+        prompt_summary=f"导入已有 HTML：{body.filename}",
+    )
+    db.add(ver_row)
+    proj.current_version = next_ver
+    proj.baseline_version = next_ver
+    proj.pending_revert_note = None
+    proj.updated_at = utcnow()
+    await db.commit()
+    await db.refresh(proj)
+    await db.refresh(ver_row)
+
+    return ImportHtmlOut(
+        project=_serialize_project(proj),
+        version=ProjectVersionOut(
+            id=ver_row.id,
+            project_id=ver_row.project_id,
+            version_num=ver_row.version_num,
+            parent_version=ver_row.parent_version,
+            referenced_hashes=validation.referenced_hashes,
+            run_id=None,
+            prompt_summary=ver_row.prompt_summary,
+            has_external_assets=len(validation.referenced_hashes) > 0,
+            created_at=_as_utc(ver_row.created_at) or ver_row.created_at,
+        ),
+        warnings=validation.warnings,
+    )
+
+
+@app.post("/api/runs/{run_id}/cancel")
+async def cancel_run(
+    run_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    cancelled = await run_manager.cancel_run(db, user.ldap_username, run_id)
+    return {"ok": True, "cancelled": cancelled}
+
+
+@app.get("/api/runs/{run_id}/stream")
+async def stream_run(
+    run_id: str,
+    afterSeq: int = Query(default=0, ge=0),
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    run = await db.get(Run, run_id)
+    if not run or run.user_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="任务不存在或无权限订阅")
+
+    return EventSourceResponse(
+        run_manager.stream_events(run_id, after_seq=afterSeq),
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/runs/{run_id}/error-report")
+async def export_sanitized_error_report(
+    run_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == run_id))
+    run = res.scalar_one_or_none()
+    if not run or run.user_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="任务不存在或无访问权限")
+
+    lines = [
+        "=== AI 交互原型工作台 · 脱敏错误诊断报告 ===",
+        f"Run ID       : {run.id}",
+        f"Project ID   : {run.project_id}",
+        f"Status       : {run.status}",
+        f"Baseline Ver : V{run.baseline_version}",
+        f"Created At   : {run.created_at.isoformat()}",
+        f"Finished At  : {run.finished_at.isoformat() if run.finished_at else 'N/A'}",
+        "",
+        "--- 脱敏原因摘要 ---",
+        sanitize_text(run.error_message_safe or "(无错误信息)", 2000),
+        "",
+        "--- 脱敏技术细节 ---",
+        sanitize_text(run.error_detail_safe or "(无详细堆栈)", 3000),
+        "",
+        "--- 脱敏 Trace 事件流 ---",
+    ]
+    for ev_row in sorted(run.events, key=lambda x: x.seq):
+        try:
+            ev = StandardTraceEvent.model_validate_json(ev_row.payload_json)
+            lines.append(f"[#{ev.seq:02d}] ({ev.card_type}/{ev.status}, {ev.duration_ms}ms) {ev.title}")
+            if ev.detail:
+                lines.append(f"      {sanitize_text(ev.detail, 500)}")
+        except Exception:
+            continue
+
+    report_text = "\n".join(lines)
+    return PlainTextResponse(
+        content=report_text,
+        headers={
+            "Content-Disposition": f'attachment; filename="error_report_{run.id}.txt"',
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# US-06 / US-08: Versions, Safe Preview (Base64 inline), Set Baseline, Offline Export
+# ---------------------------------------------------------------------------
+@app.get("/api/projects/{project_id}/versions", response_model=list[ProjectVersionOut])
+async def list_versions(
+    project_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = await db.get(Project, project_id)
+    if not proj or proj.owner_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+
+    res = await db.execute(
+        select(ProjectVersion)
+        .where(ProjectVersion.project_id == project_id)
+        .order_by(ProjectVersion.version_num.desc())
+    )
+    out: list[ProjectVersionOut] = []
+    for v in res.scalars().all():
+        try:
+            hashes = json.loads(v.referenced_hashes or "[]")
+        except Exception:
+            hashes = []
+        out.append(
+            ProjectVersionOut(
+                id=v.id,
+                project_id=v.project_id,
+                version_num=v.version_num,
+                parent_version=getattr(v, "parent_version", 0),
+                referenced_hashes=hashes,
+                run_id=v.run_id,
+                prompt_summary=v.prompt_summary,
+                has_external_assets=len(hashes) > 0,
+                created_at=v.created_at,
+            )
+        )
+    return out
+
+
+@app.get("/api/projects/{project_id}/versions/{version_num}/preview", response_class=HTMLResponse)
+async def preview_version(
+    project_id: str,
+    version_num: int,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = await db.get(Project, project_id)
+    if not proj or proj.owner_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+
+    res = await db.execute(
+        select(ProjectVersion).where(
+            ProjectVersion.project_id == project_id,
+            ProjectVersion.version_num == version_num,
+        )
+    )
+    ver = res.scalar_one_or_none()
+    if not ver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+
+    try:
+        html = read_nas_version_html(user.ldap_username, project_id, version_num)
+    except FileNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
+
+    hashes = json.loads(ver.referenced_hashes or "[]")
+    inlined_html = build_preview_html(html, hashes)
+    return HTMLResponse(content=inlined_html)
+
+
+@app.post("/api/projects/{project_id}/baseline", response_model=ProjectOut)
+async def set_project_baseline(
+    project_id: str,
+    body: SetBaselineRequest,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = await db.get(Project, project_id)
+    if not proj or proj.owner_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+    if proj.is_running:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="AI 任务运行中，无法切换基线版本",
+        )
+
+    res = await db.execute(
+        select(ProjectVersion).where(
+            ProjectVersion.project_id == project_id,
+            ProjectVersion.version_num == body.version_num,
+        )
+    )
+    ver = res.scalar_one_or_none()
+    if not ver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{body.version_num} 不存在")
+
+    # Restore local SSD workdir to target historical version while KEEPING session_id context (US-06)
+    restore_workdir_from_version(user.ldap_username, project_id, body.version_num)
+
+    proj.baseline_version = body.version_num
+    if body.version_num < proj.current_version:
+        proj.pending_revert_note = (
+            f"用户主动将当前基线从 V{proj.current_version} 回滚至历史版本 V{body.version_num} 继续修改。"
+            f"磁盘上的 index.html 已还原为 V{body.version_num}，请以此作为唯一事实代码基准。"
+        )
+    else:
+        proj.pending_revert_note = None
+    proj.updated_at = utcnow()
+    await db.commit()
+    await db.refresh(proj)
+    return _serialize_project(proj)
+
+
+@app.get("/api/projects/{project_id}/versions/{version_num}/export")
+async def export_version_offline(
+    project_id: str,
+    version_num: int,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = await db.get(Project, project_id)
+    if not proj or proj.owner_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+
+    res = await db.execute(
+        select(ProjectVersion).where(
+            ProjectVersion.project_id == project_id,
+            ProjectVersion.version_num == version_num,
+        )
+    )
+    ver = res.scalar_one_or_none()
+    if not ver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+
+    html = read_nas_version_html(user.ldap_username, project_id, version_num)
+    hashes = json.loads(ver.referenced_hashes or "[]")
+    data, media_type, filename = build_offline_export_package(html, proj.name, version_num, hashes)
+    encoded = quote(filename)
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f"attachment; filename=\"prototype_V{version_num}{Path(filename).suffix}\"; filename*=UTF-8''{encoded}",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Packaged Frontend Static Serving (Single-Container / Standalone Delivery)
+# ---------------------------------------------------------------------------
+_dist_dir = Path(settings.frontend_dist_dir)
+if _dist_dir.exists() and (_dist_dir / "index.html").exists():
+    assets_dir = _dist_dir / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API endpoint not found")
+        candidate = (_dist_dir / full_path).resolve()
+        try:
+            candidate.relative_to(_dist_dir.resolve())
+            if candidate.is_file():
+                return FileResponse(candidate)
+        except ValueError:
+            pass
+        return FileResponse(_dist_dir / "index.html", headers={"Cache-Control": "no-cache"})

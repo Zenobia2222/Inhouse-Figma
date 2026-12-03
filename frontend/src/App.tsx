@@ -1,0 +1,813 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { Loader2 } from 'lucide-react'
+import { api, ApiError, subscribeRunStream } from './api'
+import { ApiKeyModal } from './components/ApiKeyModal'
+import { ChatTracePane } from './components/ChatTracePane'
+import { ElementLibraryModal } from './components/ElementLibraryModal'
+import { ImportHtmlModal } from './components/ImportHtmlModal'
+import { LoginPage } from './components/LoginPage'
+import { ModelConfigModal } from './components/ModelConfigModal'
+import { PreviewCanvas } from './components/PreviewCanvas'
+import { StudioRailAndNav, type NavTab } from './components/StudioRailAndNav'
+import { TopBar } from './components/TopBar'
+import { getShellArchetypeMeta } from './themes'
+import {
+  VIEWPORT_PRESETS,
+  type ApiProtocol,
+  type EngineType,
+  type ExperimentProfile,
+  type ImportHtmlOut,
+  type ModelConfig,
+  type Project,
+  type ProjectVersion,
+  type RunItem,
+  type SharedElement,
+  type ShellLayout,
+  type ShellTheme,
+  type UserApiKeyStatus,
+  type UserInfo,
+  type ViewportSpec,
+} from './types'
+
+interface ToastItem {
+  id: number
+  message: string
+  tone: 'info' | 'success' | 'error'
+}
+
+const SPLIT_STORAGE_KEY = 'protoforge_split_ratio_v2'
+const LAST_PROJECT_KEY = 'protoforge_last_project_v1'
+
+export default function App() {
+  const [authChecked, setAuthChecked] = useState(false)
+  const [user, setUser] = useState<UserInfo | null>(null)
+  const [modelConfig, setModelConfig] = useState<ModelConfig | null>(null)
+  const [byokStatus, setByokStatus] = useState<UserApiKeyStatus | null>(null)
+  const [profiles, setProfiles] = useState<ExperimentProfile[]>([])
+  const [selectedProfileId, setSelectedProfileId] = useState<string>('clinical-dark')
+  const [shellLayout, setShellLayout] = useState<ShellLayout>(() => {
+    const saved = localStorage.getItem('protoforge_shell_layout_v1') as ShellLayout | null
+    const valid: ShellLayout[] = ['floating-figma', 'split-v0', 'clinical-console', 'editorial-tabs']
+    return saved && valid.includes(saved) ? saved : 'floating-figma'
+  })
+  const [shellTheme, setShellTheme] = useState<ShellTheme>(() => {
+    const saved = localStorage.getItem('protoforge_shell_theme_v2') as ShellTheme | null
+    const valid: ShellTheme[] = ['geist-light', 'figma-light', 'carbon-warm', 'clinical-dark', 'linear-dark']
+    return saved && valid.includes(saved) ? saved : 'figma-light'
+  })
+  const [sharedElements, setSharedElements] = useState<SharedElement[]>([])
+
+  const [projects, setProjects] = useState<Project[]>([])
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
+  const [versions, setVersions] = useState<ProjectVersion[]>([])
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
+  const [previewHtml, setPreviewHtml] = useState<string>('')
+  const [loadingPreview, setLoadingPreview] = useState(false)
+  const [runs, setRuns] = useState<RunItem[]>([])
+
+  const [viewport, setViewport] = useState<ViewportSpec>(VIEWPORT_PRESETS[0])
+  const [promptDraft, setPromptDraft] = useState('')
+  const [attachedElements, setAttachedElements] = useState<SharedElement[]>([])
+  const [sseState, setSseState] = useState<'idle' | 'connected' | 'reconnecting'>('idle')
+
+  // Figma/Linear Studio Chrome state
+  const [activeNav, setActiveNav] = useState<NavTab>(null)
+  const [createFormOpen, setCreateFormOpen] = useState(false)
+  const [focusMode, setFocusMode] = useState(false)
+  const [elementModalMode, setElementModalMode] = useState<'pick' | 'manage' | null>(null)
+  const [byokModalOpen, setByokModalOpen] = useState(false)
+  const [modelModalOpen, setModelModalOpen] = useState(false)
+  const [importModalOpen, setImportModalOpen] = useState(false)
+
+  // Resizable split-pane ratio (left artboard canvas % of main stage)
+  const [leftRatio, setLeftRatio] = useState<number>(() => {
+    const saved = Number(localStorage.getItem(SPLIT_STORAGE_KEY))
+    return saved >= 35 && saved <= 80 ? saved : 66
+  })
+  const splitContainerRef = useRef<HTMLDivElement | null>(null)
+  const draggingRef = useRef(false)
+  const sseUnsubRef = useRef<(() => void) | null>(null)
+
+  const [toasts, setToasts] = useState<ToastItem[]>([])
+  const toast = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
+    const id = Date.now() + Math.random()
+    setToasts((prev) => [...prev.slice(-3), { id, message, tone }])
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id))
+    }, 4200)
+  }, [])
+
+  useEffect(() => {
+    const root = document.documentElement
+    root.classList.add('pf-theme-switching')
+    root.setAttribute('data-theme', shellTheme)
+    const isDark = shellTheme === 'clinical-dark' || shellTheme === 'linear-dark'
+    root.classList.toggle('dark', isDark)
+    localStorage.setItem('protoforge_shell_theme_v2', shellTheme)
+    const raf = requestAnimationFrame(() => {
+      root.classList.remove('pf-theme-switching')
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [shellTheme])
+
+  useEffect(() => {
+    localStorage.setItem('protoforge_shell_layout_v1', shellLayout)
+  }, [shellLayout])
+
+  const archetype = getShellArchetypeMeta(shellLayout)
+
+  const handleSelectArchetype = (nextLayout: ShellLayout) => {
+    const meta = getShellArchetypeMeta(nextLayout)
+    setShellLayout(nextLayout)
+    setShellTheme(meta.defaultTheme)
+    if (!meta.showLeftRail) {
+      setActiveNav(null)
+    }
+  }
+
+  const activeProject = projects.find((p) => p.id === activeProjectId) || null
+
+  // 1. Check session on mount
+  useEffect(() => {
+    api
+      .me()
+      .then((u) => setUser(u))
+      .catch(() => setUser(null))
+      .finally(() => setAuthChecked(true))
+  }, [])
+
+  // 2. Load bootstrap data once authenticated
+  const refreshSharedElements = useCallback(async () => {
+    try {
+      const list = await api.listElements()
+      setSharedElements(list)
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  const loadWorkspaceBootstrap = useCallback(async () => {
+    try {
+      const [cfg, byok, profs, prjs, elems] = await Promise.all([
+        api.getModelConfig(),
+        api.getUserApiKey(),
+        api.listProfiles(),
+        api.listProjects(),
+        api.listElements(),
+      ])
+      setModelConfig(cfg)
+      setByokStatus(byok)
+      setProfiles(profs)
+      setProjects(prjs)
+      setSharedElements(elems)
+      if (prjs.length > 0) {
+        const lastId = localStorage.getItem(LAST_PROJECT_KEY)
+        const target = prjs.find((p) => p.id === lastId) || prjs[0]
+        setActiveProjectId(target.id)
+      } else {
+        setActiveProjectId(null)
+        setActiveNav('projects')
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setUser(null)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (user) {
+      loadWorkspaceBootstrap()
+    }
+  }, [user, loadWorkspaceBootstrap])
+
+  // 3. Load preview HTML for selected version
+  const loadVersionPreview = useCallback(
+    async (projectId: string, versionNum: number | null) => {
+      if (!versionNum || versionNum <= 0) {
+        setPreviewHtml('')
+        return
+      }
+      setLoadingPreview(true)
+      try {
+        const html = await api.getVersionPreviewHtml(projectId, versionNum)
+        setPreviewHtml(html)
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '加载预览失败', 'error')
+      } finally {
+        setLoadingPreview(false)
+      }
+    },
+    [toast],
+  )
+
+  // 4. Attach SSE stream with `afterSeq` catch-up
+  const attachToRunStream = useCallback(
+    (projectId: string, runId: string, afterSeq: number) => {
+      sseUnsubRef.current?.()
+      setSseState('connected')
+
+      sseUnsubRef.current = subscribeRunStream(runId, afterSeq, {
+        onConnectionChange: (st) => setSseState(st),
+        onTrace: (ev) => {
+          setRuns((prev) =>
+            prev.map((r) => {
+              if (r.id !== runId) return r
+              if (r.events.some((existing) => existing.seq === ev.seq)) return r
+              return { ...r, events: [...r.events, ev].sort((a, b) => a.seq - b.seq) }
+            }),
+          )
+        },
+        onDone: async (donePayload) => {
+          setSseState('idle')
+          setRuns((prev) =>
+            prev.map((r) =>
+              r.id === runId
+                ? {
+                    ...r,
+                    status: donePayload.status,
+                    result_version: donePayload.result_version,
+                    error_message_safe: donePayload.error_message_safe,
+                    finished_at: new Date().toISOString(),
+                  }
+                : r,
+            ),
+          )
+
+          try {
+            const [freshProjects, freshVersions] = await Promise.all([
+              api.listProjects(),
+              api.listVersions(projectId),
+            ])
+            setProjects(freshProjects)
+            setVersions(freshVersions)
+            if (donePayload.status === 'success' && donePayload.result_version) {
+              setSelectedVersion(donePayload.result_version)
+              await loadVersionPreview(projectId, donePayload.result_version)
+              toast(`已生成并落盘新版本 V${donePayload.result_version}`, 'success')
+            } else if (donePayload.status === 'timeout') {
+              toast('任务超过硬超时限制，已自动还原上一版', 'error')
+            } else if (donePayload.status === 'failed') {
+              toast('生成校验未通过，上一版本已自动保留完好', 'error')
+            }
+          } catch {
+            // ignore secondary refresh error
+          }
+        },
+      })
+    },
+    [loadVersionPreview, toast],
+  )
+
+  // 5. Load active project state & auto-resume running SSE
+  const loadProjectState = useCallback(
+    async (projectId: string) => {
+      sseUnsubRef.current?.()
+      sseUnsubRef.current = null
+      setSseState('idle')
+      localStorage.setItem(LAST_PROJECT_KEY, projectId)
+
+      try {
+        const [proj, vers, runList] = await Promise.all([
+          api.getProject(projectId),
+          api.listVersions(projectId),
+          api.listRuns(projectId),
+        ])
+        setProjects((prev) => prev.map((p) => (p.id === proj.id ? proj : p)))
+        setVersions(vers)
+        setRuns(runList)
+
+        const targetVer =
+          proj.baseline_version > 0
+            ? proj.baseline_version
+            : vers.length > 0
+              ? vers[0].version_num
+              : null
+        setSelectedVersion(targetVer)
+        await loadVersionPreview(projectId, targetVer)
+
+        const runningRun = runList.find((r) => r.status === 'running')
+        if (runningRun) {
+          const lastSeq = runningRun.events.reduce((mx, e) => Math.max(mx, e.seq), 0)
+          attachToRunStream(projectId, runningRun.id, lastSeq)
+        }
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '加载项目数据失败', 'error')
+      }
+    },
+    [attachToRunStream, loadVersionPreview, toast],
+  )
+
+  useEffect(() => {
+    if (activeProjectId) {
+      loadProjectState(activeProjectId)
+    } else {
+      sseUnsubRef.current?.()
+      setVersions([])
+      setRuns([])
+      setSelectedVersion(null)
+      setPreviewHtml('')
+    }
+    return () => {
+      sseUnsubRef.current?.()
+    }
+  }, [activeProjectId, loadProjectState])
+
+  // Draggable split-pane mouse handlers
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!draggingRef.current || !splitContainerRef.current) return
+      const rect = splitContainerRef.current.getBoundingClientRect()
+      const pct = ((e.clientX - rect.left) / rect.width) * 100
+      const clamped = Math.min(80, Math.max(35, pct))
+      setLeftRatio(clamped)
+      localStorage.setItem(SPLIT_STORAGE_KEY, String(Math.round(clamped)))
+    }
+    const onUp = () => {
+      draggingRef.current = false
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+  }, [])
+
+  // Clear attached elements automatically if switched to pure-text model
+  useEffect(() => {
+    if (modelConfig && !modelConfig.supports_vision && attachedElements.length > 0) {
+      setAttachedElements([])
+    }
+  }, [modelConfig, attachedElements.length])
+
+  // Actions
+  const handleCreateProject = async (name: string) => {
+    try {
+      const created = await api.createProject(name)
+      setProjects((prev) => [created, ...prev])
+      setActiveProjectId(created.id)
+      toast(`已创建项目「${created.name}」`, 'success')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '创建项目失败', 'error')
+    }
+  }
+
+  const handleRenameProject = async (id: string, name: string) => {
+    try {
+      const updated = await api.renameProject(id, name)
+      setProjects((prev) => prev.map((p) => (p.id === id ? updated : p)))
+      toast('项目已重命名', 'success')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '重命名失败', 'error')
+    }
+  }
+
+  const handleDeleteProject = async (id: string) => {
+    try {
+      await api.deleteProject(id)
+      setProjects((prev) => {
+        const rest = prev.filter((p) => p.id !== id)
+        if (activeProjectId === id) {
+          setActiveProjectId(rest[0]?.id ?? null)
+        }
+        return rest
+      })
+      toast('项目已删除', 'info')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '删除项目失败', 'error')
+    }
+  }
+
+  const handleSelectVersion = (v: number) => {
+    setSelectedVersion(v)
+    if (activeProjectId) {
+      loadVersionPreview(activeProjectId, v)
+    }
+  }
+
+  const handleSetBaseline = async (v: number) => {
+    if (!activeProjectId) return
+    try {
+      const updated = await api.setBaseline(activeProjectId, v)
+      setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
+      toast(`已将 V${v} 设为当前修改基线（保留历史对话上下文）`, 'success')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '切换基线失败', 'error')
+    }
+  }
+
+  const handleSubmitPrompt = async (
+    prompt: string,
+    elementIds: string[],
+    mode: 'auto' | 'revise' | 'create' = 'auto',
+  ) => {
+    if (!activeProjectId) return
+    try {
+      const baseVer = selectedVersion ?? activeProject?.baseline_version ?? 0
+      const newRun = await api.createRun(activeProjectId, prompt, elementIds, {
+        mode,
+        viewport_width: viewport.width,
+        viewport_height: viewport.height,
+        base_version: baseVer,
+        auto_match_elements: elementIds.length === 0,
+        profile_id: selectedProfileId,
+      })
+      setPromptDraft('')
+      setAttachedElements([])
+      setRuns((prev) => [...prev, newRun])
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === activeProjectId
+            ? { ...p, is_running: true, active_run_id: newRun.id, pending_revert_note: null }
+            : p,
+        ),
+      )
+      attachToRunStream(activeProjectId, newRun.id, 0)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 400 && err.message.includes('API_KEY_REQUIRED')) {
+        toast('请先配置您的个人 API Key 后再生成', 'error')
+        setByokModalOpen(true)
+        return
+      }
+      if (err instanceof ApiError && err.status === 429) {
+        toast('当前并发请求过多，请稍后重试', 'error')
+        return
+      }
+      toast(err instanceof Error ? err.message : '提交任务失败', 'error')
+    }
+  }
+
+  const handleCancelRun = async (runId: string) => {
+    try {
+      await api.cancelRun(runId)
+      toast('已发送停止指令，正在安全中止任务...', 'info')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '停止任务失败', 'error')
+    }
+  }
+
+  const handleRetryRun = async (run: RunItem) => {
+    if (!activeProjectId) return
+    try {
+      const newRun = await api.retryRun(run.id)
+      setRuns((prev) => [...prev, newRun])
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === activeProjectId ? { ...p, is_running: true, active_run_id: newRun.id } : p,
+        ),
+      )
+      attachToRunStream(activeProjectId, newRun.id, 0)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 400 && err.message.includes('API_KEY_REQUIRED')) {
+        toast('请先配置您的个人 API Key 后再生成', 'error')
+        setByokModalOpen(true)
+        return
+      }
+      toast(err instanceof Error ? err.message : '重试失败', 'error')
+    }
+  }
+
+  const handleExcludeElementAndRetry = async (runId: string, elementId: string) => {
+    if (!activeProjectId) return
+    try {
+      const newRun = await api.retryRun(runId, [elementId])
+      setRuns((prev) => [...prev, newRun])
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === activeProjectId ? { ...p, is_running: true, active_run_id: newRun.id } : p,
+        ),
+      )
+      toast('已剔除该图元，正在基于原基线重新生成...', 'info')
+      attachToRunStream(activeProjectId, newRun.id, 0)
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '剔除重跑失败', 'error')
+    }
+  }
+
+  const handleRepairRuntimeError = async (errMsg: string) => {
+    if (!activeProject || activeProject.is_running) return
+    setFocusMode(false)
+    await handleSubmitPrompt(
+      `当前预览版本在运行时触发了浏览器脚本异常：${errMsg}。请先读取 index.html 定位并修复该脚本错误，保持原有高保真布局、样式与交互不变。`,
+      [],
+      'revise',
+    )
+  }
+
+  const handleImportedHtml = async (res: ImportHtmlOut) => {
+    setImportModalOpen(false)
+    setProjects((prev) => prev.map((p) => (p.id === res.project.id ? res.project : p)))
+    setVersions((prev) => [res.version, ...prev.filter((v) => v.version_num !== res.version.version_num)])
+    setSelectedVersion(res.version.version_num)
+    await loadVersionPreview(res.project.id, res.version.version_num)
+    toast(`已导入为 V${res.version.version_num}，可直接预览并继续 AI 迭代`, 'success')
+  }
+
+  const handleSaveModelConfig = async (payload: {
+    engine_type: EngineType
+    protocol: ApiProtocol
+    model_name: string
+    gateway_base_url: string
+    supports_vision: boolean
+    max_tokens: number
+    timeout_seconds: number
+    temperature: string
+    api_key?: string
+  }) => {
+    const updated = await api.updateModelConfig(payload)
+    setModelConfig(updated)
+    toast(
+      updated.supports_vision
+        ? `已更新模型配置：${updated.model_name}（支持 Vision 图元）`
+        : `已切换为纯文本模型：${updated.model_name}（图元导入已禁用）`,
+      updated.supports_vision ? 'success' : 'info',
+    )
+  }
+
+  const handleToggleQuickElement = (el: SharedElement) => {
+    setAttachedElements((prev) =>
+      prev.some((x) => x.id === el.id) ? prev.filter((x) => x.id !== el.id) : [...prev, el],
+    )
+  }
+
+  const handleLogout = async () => {
+    sseUnsubRef.current?.()
+    await api.logout().catch(() => {})
+    setUser(null)
+    setProjects([])
+    setActiveProjectId(null)
+    setRuns([])
+    setVersions([])
+    setPreviewHtml('')
+  }
+
+  if (!authChecked) {
+    return (
+      <div className="pf-app h-screen w-screen flex items-center justify-center gap-2.5 text-sm">
+        <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--pf-accent)' }} />
+        正在校验会话...
+      </div>
+    )
+  }
+
+  if (!user) {
+    return <LoginPage onSuccess={(u) => setUser(u)} />
+  }
+
+  return (
+    <div
+      data-theme={shellTheme}
+      className="pf-app h-screen w-screen overflow-hidden flex flex-col"
+    >
+      {/* Precision Studio Top Bar */}
+      <TopBar
+        user={user}
+        projects={projects}
+        activeProject={activeProject}
+        modelConfig={modelConfig}
+        byokStatus={byokStatus}
+        shellLayout={shellLayout}
+        shellTheme={shellTheme}
+        focusMode={focusMode}
+        onSelectProject={(id) => setActiveProjectId(id)}
+        onCreateQuickProject={() => {
+          setFocusMode(false)
+          setActiveNav('projects')
+          setCreateFormOpen(true)
+        }}
+        onOpenImportHtml={() => setImportModalOpen(true)}
+        onOpenElements={() => setElementModalMode('manage')}
+        onOpenByokModal={() => setByokModalOpen(true)}
+        onOpenModelConfig={() => setModelModalOpen(true)}
+        onSelectArchetype={handleSelectArchetype}
+        onSelectShellTheme={(t) => setShellTheme(t)}
+        onToggleFocusMode={() => setFocusMode((f) => !f)}
+        onLogout={handleLogout}
+      />
+
+      {/* Main Studio Area — dynamically composed per Shell Archetype */}
+      <div
+        className={`flex-1 min-h-0 flex overflow-hidden ${
+          shellLayout === 'floating-figma' ? 'canvas-dot-grid' : ''
+        }`}
+      >
+        {!focusMode && (archetype.showLeftRail || activeNav !== null) && (
+          <StudioRailAndNav
+            activeNav={activeNav}
+            projects={projects}
+            activeProject={activeProject}
+            versions={versions}
+            selectedVersion={selectedVersion}
+            sharedElements={sharedElements}
+            attachedElementIds={attachedElements.map((e) => e.id)}
+            modelConfig={modelConfig}
+            createFormOpen={createFormOpen}
+            onSetCreateFormOpen={setCreateFormOpen}
+            onToggleNav={(tab) => setActiveNav((cur) => (cur === tab ? null : tab))}
+            onSelectProject={(id) => setActiveProjectId(id)}
+            onCreateProject={handleCreateProject}
+            onRenameProject={handleRenameProject}
+            onDeleteProject={handleDeleteProject}
+            onSelectVersion={handleSelectVersion}
+            onSetBaseline={handleSetBaseline}
+            onToggleQuickElement={handleToggleQuickElement}
+            onOpenFullElements={() => setElementModalMode('manage')}
+            onOpenImportHtml={() => setImportModalOpen(true)}
+            onOpenModelConfig={() => setModelModalOpen(true)}
+          />
+        )}
+
+        <main ref={splitContainerRef} className="flex-1 min-w-0 h-full flex relative overflow-hidden">
+          {archetype.chatPosition === 'left' && !focusMode && (
+            <>
+              <div style={{ width: `${Math.max(24, Math.min(50, 100 - leftRatio))}%` }} className="h-full min-w-0">
+                <ChatTracePane
+                  project={activeProject}
+                  runs={runs}
+                  selectedVersion={selectedVersion}
+                  modelConfig={modelConfig}
+                  profiles={profiles}
+                  selectedProfileId={selectedProfileId}
+                  viewport={viewport}
+                  shellLayout={shellLayout}
+                  sseState={sseState}
+                  promptDraft={promptDraft}
+                  attachedElements={attachedElements}
+                  onPromptDraftChange={setPromptDraft}
+                  onSelectProfileId={setSelectedProfileId}
+                  onRemoveAttachedElement={(id) =>
+                    setAttachedElements((prev) => prev.filter((e) => e.id !== id))
+                  }
+                  onOpenElementPicker={() => setElementModalMode('pick')}
+                  onOpenModelConfig={() => setModelModalOpen(true)}
+                  onSubmitPrompt={handleSubmitPrompt}
+                  onCancelRun={handleCancelRun}
+                  onRetryRun={handleRetryRun}
+                  onExcludeElementAndRetry={handleExcludeElementAndRetry}
+                  onJumpToVersion={handleSelectVersion}
+                  onVoiceError={(msg) => toast(msg, 'error')}
+                />
+              </div>
+
+              <div
+                onMouseDown={() => {
+                  draggingRef.current = true
+                  document.body.style.cursor = 'col-resize'
+                  document.body.style.userSelect = 'none'
+                }}
+                title="拖拽调整左右分栏比例"
+                className="w-1.5 shrink-0 transition-colors cursor-col-resize relative group z-10"
+                style={{ backgroundColor: 'var(--pf-bg-subtle)' }}
+              >
+                <div
+                  className="absolute top-1/2 -translate-y-1/2 left-1/2 -translate-x-1/2 w-0.5 h-10 rounded-full transition"
+                  style={{ backgroundColor: 'var(--pf-border-strong)' }}
+                />
+              </div>
+            </>
+          )}
+
+          <div
+            style={{
+              width: focusMode
+                ? '100%'
+                : archetype.chatPosition === 'left'
+                  ? `${100 - Math.max(24, Math.min(50, 100 - leftRatio))}%`
+                  : `${leftRatio}%`,
+            }}
+            className="h-full min-w-0"
+          >
+            <PreviewCanvas
+              project={activeProject}
+              versions={versions}
+              selectedVersion={selectedVersion}
+              previewHtml={previewHtml}
+              loadingPreview={loadingPreview}
+              isRunning={Boolean(activeProject?.is_running)}
+              viewport={viewport}
+              shellLayout={shellLayout}
+              onViewportChange={setViewport}
+              onSelectVersion={handleSelectVersion}
+              onSetBaseline={handleSetBaseline}
+              onQuickPrompt={(p) => {
+                setFocusMode(false)
+                setPromptDraft(p)
+              }}
+              onOpenImportHtml={() => setImportModalOpen(true)}
+              onRepairRuntimeError={handleRepairRuntimeError}
+            />
+          </div>
+
+          {archetype.chatPosition === 'right' && !focusMode && (
+            <>
+              {/* Draggable Split Handle */}
+              <div
+                onMouseDown={() => {
+                  draggingRef.current = true
+                  document.body.style.cursor = 'col-resize'
+                  document.body.style.userSelect = 'none'
+                }}
+                title="拖拽调整左右分栏比例"
+                className="w-1.5 shrink-0 transition-colors cursor-col-resize relative group z-10"
+                style={{
+                  backgroundColor:
+                    shellLayout === 'floating-figma' ? 'transparent' : 'var(--pf-bg-subtle)',
+                }}
+              >
+                <div
+                  className="absolute top-1/2 -translate-y-1/2 left-1/2 -translate-x-1/2 w-0.5 h-10 rounded-full transition"
+                  style={{ backgroundColor: 'var(--pf-border-strong)' }}
+                />
+              </div>
+
+              <div style={{ width: `${100 - leftRatio}%` }} className="h-full min-w-0">
+                <ChatTracePane
+                  project={activeProject}
+                  runs={runs}
+                  selectedVersion={selectedVersion}
+                  modelConfig={modelConfig}
+                  profiles={profiles}
+                  selectedProfileId={selectedProfileId}
+                  viewport={viewport}
+                  shellLayout={shellLayout}
+                  sseState={sseState}
+                  promptDraft={promptDraft}
+                  attachedElements={attachedElements}
+                  onPromptDraftChange={setPromptDraft}
+                  onSelectProfileId={setSelectedProfileId}
+                  onRemoveAttachedElement={(id) =>
+                    setAttachedElements((prev) => prev.filter((e) => e.id !== id))
+                  }
+                  onOpenElementPicker={() => setElementModalMode('pick')}
+                  onOpenModelConfig={() => setModelModalOpen(true)}
+                  onSubmitPrompt={handleSubmitPrompt}
+                  onCancelRun={handleCancelRun}
+                  onRetryRun={handleRetryRun}
+                  onExcludeElementAndRetry={handleExcludeElementAndRetry}
+                  onJumpToVersion={handleSelectVersion}
+                  onVoiceError={(msg) => toast(msg, 'error')}
+                />
+              </div>
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Modals */}
+      <ElementLibraryModal
+        open={elementModalMode !== null}
+        mode={elementModalMode || 'manage'}
+        initialSelectedIds={attachedElements.map((e) => e.id)}
+        onClose={() => {
+          setElementModalMode(null)
+          refreshSharedElements()
+        }}
+        onConfirmPick={(picked) => setAttachedElements(picked)}
+        onToast={toast}
+      />
+
+      <ApiKeyModal
+        open={byokModalOpen}
+        status={byokStatus}
+        onClose={() => setByokModalOpen(false)}
+        onUpdated={(next) => setByokStatus(next)}
+        onOpenAdminSettings={() => setModelModalOpen(true)}
+      />
+
+      <ModelConfigModal
+        open={modelModalOpen}
+        config={modelConfig}
+        onClose={() => setModelModalOpen(false)}
+        onSave={handleSaveModelConfig}
+      />
+
+      <ImportHtmlModal
+        open={importModalOpen}
+        project={activeProject}
+        onClose={() => setImportModalOpen(false)}
+        onImported={handleImportedHtml}
+      />
+
+      {/* Toast Stack */}
+      <div className="fixed bottom-5 right-5 z-[60] flex flex-col gap-2 pointer-events-none">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`px-4 py-2.5 rounded-lg text-xs shadow-lg pointer-events-auto ${
+              t.tone === 'success'
+                ? 'pf-pill-success'
+                : t.tone === 'error'
+                  ? 'pf-pill-danger'
+                  : 'pf-popover'
+            }`}
+          >
+            {t.message}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
