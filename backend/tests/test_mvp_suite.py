@@ -19,13 +19,18 @@ TEST_ROOT = Path(__file__).resolve().parent / ".pytest_runtime"
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{(TEST_ROOT / 'test.db').as_posix()}"
 os.environ["STORAGE_WORK_DIR"] = str((TEST_ROOT / "work").resolve())
 os.environ["STORAGE_NAS_DIR"] = str((TEST_ROOT / "nas").resolve())
+os.environ["CC_HOME_ROOT"] = str((TEST_ROOT / "cc_home").resolve())
+os.environ["AUTH_LDAP_ENABLED"] = "false"
 os.environ["LDAP_MODE"] = "mock"
+os.environ["REQUIRE_BYOK"] = "true"
 os.environ["RUN_TIMEOUT_SECONDS"] = "60"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app.crypto import encrypt_api_key, mask_api_key
 from app.database import init_db, async_session_factory
 from app.main import app
+from app.models import UserSetting
 from app.runners.base import AgentRunContext, BaseAgentRunner, SafeWorkspaceTools, TraceCallback
 from app.run_manager import run_manager
 from app.sanitizer import sanitize_text
@@ -83,6 +88,18 @@ async def setup_test_env():
     await run_manager.recover_orphaned_runs()
     async with async_session_factory() as db:
         await seed_preset_elements(db)
+        # Seed per-user BYOK keys for run/concurrency tests; keep admin unconfigured for BYOK tests
+        for demo_uid in ("zhangsan", "lisi", "wangwu"):
+            if not await db.get(UserSetting, demo_uid):
+                dummy_key = f"sk-test-{demo_uid}-1234567890"
+                db.add(
+                    UserSetting(
+                        user_ldap=demo_uid,
+                        api_key_encrypted=encrypt_api_key(dummy_key),
+                        api_key_masked=mask_api_key(dummy_key),
+                    )
+                )
+        await db.commit()
     yield
     shutil.rmtree(TEST_ROOT, ignore_errors=True)
 
