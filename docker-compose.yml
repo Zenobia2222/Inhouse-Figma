@@ -29,17 +29,16 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-protoforge}:${POSTGRES_PASSWORD:-protoforge_internal_2026}@postgres:5432/${POSTGRES_DB:-protoforge}
       STORAGE_WORK_DIR: /data/work
-      STORAGE_NAS_DIR: /mnt/nas/ai_prototype
+      STORAGE_NAS_DIR: /mnt/nas/req-platform
       LDAP_MODE: ${LDAP_MODE:-mock}
       LDAP_SERVER: ${LDAP_SERVER:-}
       LDAP_PORT: ${LDAP_PORT:-389}
       LDAP_USER_DN_TEMPLATE: ${LDAP_USER_DN_TEMPLATE:-uid={username},ou=users,dc=company,dc=internal}
       LLM_GATEWAY_BASE_URL: ${LLM_GATEWAY_BASE_URL:-http://localhost:3000/v1}
       LLM_API_KEY: ${LLM_API_KEY:-}
-      LLM_DEFAULT_MODEL: ${LLM_DEFAULT_MODEL:-deepseek-flash}
-      LLM_DEFAULT_ENGINE: ${LLM_DEFAULT_ENGINE:-dsh_cli}
-      LLM_DEFAULT_SUPPORTS_VISION: ${LLM_DEFAULT_SUPPORTS_VISION:-true}
-      LOCKED_MODEL_ID: ${LOCKED_MODEL_ID:-deepseek-flash}
+      LLM_DEFAULT_ENGINE: cc_cli
+      LOCKED_MODEL_ID: ${LOCKED_MODEL_ID:-claude-sonnet-4-6}
+      AGENT_ALLOWED_TOOLS: ${AGENT_ALLOWED_TOOLS:-Read,Write,Edit,Glob,Grep}
       REQUIRE_BYOK: ${REQUIRE_BYOK:-true}
       SEED_DEMO_BYOK_USER: ${SEED_DEMO_BYOK_USER:-zhangsan}
       KEY_ENCRYPTION_SECRET: ${KEY_ENCRYPTION_SECRET:-}
@@ -49,17 +48,15 @@ services:
       MAX_CONCURRENT_RUNS: ${MAX_CONCURRENT_RUNS:-10}
       JWT_SECRET: ${JWT_SECRET:-change-this-internal-jwt-secret-2026}
     volumes:
-      # Local SSD fixed workdir (guarantees CC/DSH --resume session_id hits 100%)
+      # Local SSD fixed workdir (guarantees CC --resume session_id hits 100%)
       - local_work_ssd:/data/work
       # Persistent NAS mount (immutable element PNG pool & version snapshots)
-      - nas_snapshots:/mnt/nas/ai_prototype
-      # Persistent DSH & Claude Code isolated per-user HOMES
-      - dsh_home:/data/dsh_home
+      - nas_snapshots:/mnt/nas/req-platform
+      # Persistent Claude Code isolated per-user HOME
       - cc_home:/data/cc_home
 
 volumes:
   pg_data:
   local_work_ssd:
   nas_snapshots:
-  dsh_home:
   cc_home:

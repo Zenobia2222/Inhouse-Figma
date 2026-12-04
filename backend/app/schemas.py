@@ -17,49 +17,6 @@ class UserInfo(BaseModel):
     auth_mode: str
 
 
-# --- Model Config ---
-ApiProtocol = Literal["chat-completions", "responses", "anthropic-messages"]
-
-
-class ModelConfigOut(BaseModel):
-    engine_type: Literal["dsh_gateway", "dsh_cli", "cc_cli"]
-    protocol: ApiProtocol = "chat-completions"
-    model_name: str
-    gateway_base_url: str
-    supports_vision: bool
-    max_tokens: int = 32768
-    timeout_seconds: int = 600
-    temperature: Optional[str] = "0.4"
-    api_key_configured: bool
-    updated_by: str
-    updated_at: datetime
-
-
-class ModelConfigUpdate(BaseModel):
-    engine_type: Literal["dsh_gateway", "dsh_cli", "cc_cli"]
-    protocol: ApiProtocol = "chat-completions"
-    model_name: str = Field(..., min_length=1, max_length=120)
-    gateway_base_url: str = Field(..., min_length=1, max_length=256)
-    supports_vision: bool
-    max_tokens: int = Field(default=32768, ge=1024, le=1000000)
-    timeout_seconds: int = Field(default=600, ge=15, le=3600)
-    temperature: Optional[str] = Field(default="0.4", max_length=16)
-    # Write-only optional override stored strictly server-side; NEVER echoed back
-    api_key: Optional[str] = Field(default=None, max_length=4096)
-
-
-class ModelGatewayTestRequest(BaseModel):
-    gateway_base_url: str = Field(..., min_length=1, max_length=256)
-    api_key: Optional[str] = Field(default=None, max_length=4096)
-
-
-class ModelGatewayTestOut(BaseModel):
-    ok: bool
-    latency_ms: int
-    message: str
-    models: list[str] = Field(default_factory=list)
-
-
 class ImportHtmlRequest(BaseModel):
     filename: str = Field(default="imported.html", max_length=160)
     html: str = Field(..., min_length=20, max_length=4_000_000)
@@ -164,7 +121,6 @@ class OpsMetricsOut(BaseModel):
     engine_type: str
     locked_model: str
     claude_cli_available: bool
-    dsh_cli_available: bool
     loaded_profiles: int
     per_user: list[UserOpsStat] = Field(default_factory=list)
 

@@ -1,7 +1,8 @@
-# Secrets & local env overrides
+# Secrets & local env overrides (single root .env / .env.dev / .env.prod)
 .env
 .env.*
 !.env.example
+!.env.*.example
 backend/.env
 
 # Local runtime storage & SQLite DB

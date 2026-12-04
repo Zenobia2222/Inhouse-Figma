@@ -25,7 +25,7 @@ os.environ["RUN_TIMEOUT_SECONDS"] = "60"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.database import init_db, async_session_factory
-from app.main import app, _ensure_default_model_config
+from app.main import app
 from app.runners.base import AgentRunContext, BaseAgentRunner, SafeWorkspaceTools, TraceCallback
 from app.run_manager import run_manager
 from app.sanitizer import sanitize_text
@@ -82,7 +82,6 @@ async def setup_test_env():
     await init_db()
     await run_manager.recover_orphaned_runs()
     async with async_session_factory() as db:
-        await _ensure_default_model_config(db)
         await seed_preset_elements(db)
     yield
     shutil.rmtree(TEST_ROOT, ignore_errors=True)
@@ -100,7 +99,7 @@ async def _login_client(username: str, password: str = "123456") -> httpx.AsyncC
 async def test_us01_auth_and_unauthenticated_blocking():
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as anon:
-        for path in ["/api/auth/me", "/api/projects", "/api/elements", "/api/config/model"]:
+        for path in ["/api/auth/me", "/api/projects", "/api/elements", "/api/config/runtime", "/api/user/api-key"]:
             r = await anon.get(path)
             assert r.status_code == 401
 
@@ -453,43 +452,29 @@ async def test_us05_us06_validation_gate_rollback_revert_and_timeout():
 
 
 @pytest.mark.asyncio
-async def test_us10_plain_text_model_blocks_element_attachment_and_hides_api_key():
+async def test_locked_sonnet_runtime_and_byok_masking():
     client = await _login_client("admin", "admin123")
     try:
-        cfg = (await client.get("/api/config/model")).json()
-        assert "api_key" not in cfg
-        assert cfg["api_key_configured"] is True
+        runtime = (await client.get("/api/config/runtime")).json()
+        assert runtime["engine_type"] == "cc_cli"
+        assert runtime["locked_model"]
 
-        # Switch to pure text model
-        upd = (
-            await client.put(
-                "/api/config/model",
-                json={
-                    "engine_type": "dsh_gateway",
-                    "model_name": "deepseek-flash",
-                    "gateway_base_url": "https://llm-gateway.example.internal/v1",
-                    "supports_vision": False,
-                },
-            )
-        ).json()
-        assert upd["supports_vision"] is False
+        # Verify per-user BYOK save only returns masked key and never leaks plaintext
+        put_res = await client.put("/api/user/api-key", json={"api_key": "sk-test-byok-secret-123456"})
+        assert put_res.status_code == 200
+        body = put_res.json()
+        assert body["configured"] is True
+        assert body["engine_type"] == "cc_cli"
+        assert "api_key_encrypted" not in body
+        assert "sk-test-byok-secret-123456" not in json.dumps(body)
 
-        pid = (await client.post("/api/projects", json={"name": "纯文本拦截测试"})).json()["id"]
-        el_id = (await client.get("/api/elements")).json()[0]["id"]
-        resp = await client.post(f"/api/projects/{pid}/runs", json={"prompt": "带图元", "element_ids": [el_id]})
-        assert resp.status_code == 400
-        assert "纯文本" in resp.json()["detail"]
+        get_res = (await client.get("/api/user/api-key")).json()
+        assert get_res["configured"] is True
+        assert "sk-test-byok-secret-123456" not in json.dumps(get_res)
 
-        # Restore supports_vision=True
-        await client.put(
-            "/api/config/model",
-            json={
-                "engine_type": "dsh_gateway",
-                "model_name": "deepseek-flash",
-                "gateway_base_url": "https://llm-gateway.example.internal/v1",
-                "supports_vision": True,
-            },
-        )
+        del_res = await client.delete("/api/user/api-key")
+        assert del_res.status_code == 200
+        assert (await client.get("/api/user/api-key")).json()["configured"] is False
     finally:
         await client.aclose()
 
@@ -514,7 +499,7 @@ def test_validator_and_sanitizer_unit():
 
 
 @pytest.mark.asyncio
-async def test_import_existing_html_and_extended_model_config():
+async def test_import_existing_html():
     client = await _login_client("zhangsan")
     try:
         pid = (await client.post("/api/projects", json={"name": "HTML导入测试项目"})).json()["id"]
@@ -544,26 +529,5 @@ async def test_import_existing_html_and_extended_model_config():
         prev = await client.get(f"/api/projects/{pid}/versions/1/preview")
         assert prev.status_code == 200
         assert "已导入的设备管理高保真原型" in prev.text
-
-        # Extended ModelConfig update (protocol, max_tokens, timeout_seconds, temperature) never leaks api_key
-        upd = await client.put(
-            "/api/config/model",
-            json={
-                "engine_type": "dsh_gateway",
-                "protocol": "chat-completions",
-                "model_name": "deepseek-flash",
-                "gateway_base_url": "https://llm-gateway.example.internal/v1",
-                "supports_vision": True,
-                "max_tokens": 16384,
-                "timeout_seconds": 180,
-                "temperature": "0.35",
-            },
-        )
-        assert upd.status_code == 200
-        cfg = upd.json()
-        assert cfg["protocol"] == "chat-completions"
-        assert cfg["max_tokens"] == 16384
-        assert cfg["temperature"] == "0.35"
-        assert "api_key" not in cfg
     finally:
         await client.aclose()

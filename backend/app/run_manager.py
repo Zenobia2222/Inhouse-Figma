@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.crypto import decrypt_api_key
 from app.database import async_session_factory
-from app.models import ModelConfig, Project, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
+from app.models import Project, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
 from app.profiles import get_experiment_profile
 from app.runners import AgentRunContext, get_agent_runner
 from app.runners.base import CardStatus, CardType
@@ -226,15 +226,8 @@ class ConcurrentRunManager:
                     detail=f"指定的基线版本 V{effective_baseline} 不存在",
                 )
 
-        # 4. Load model config & resolve selected or auto-matched shared elements (US-04 single-phase)
-        cfg = await db.get(ModelConfig, 1)
-        supports_vision = cfg.supports_vision if cfg else settings.llm_default_supports_vision
-        if element_ids and not supports_vision:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="当前后台配置为纯文本模型（supports_vision=false），暂不支持导入图片图元，请取消图元附件或在模型配置中开启视觉支持。",
-            )
-
+        # 4. Resolve selected or auto-matched shared elements (US-04 single-phase; Claude Sonnet supports vision natively)
+        supports_vision = True
         selected_elements: list[SharedElement] = []
         was_auto_matched = False
         if element_ids:
@@ -248,7 +241,7 @@ class ConcurrentRunManager:
             for eid in element_ids[:12]:
                 if eid in by_id:
                     selected_elements.append(by_id[eid])
-        elif auto_match_elements and supports_vision:
+        elif auto_match_elements:
             res = await db.execute(
                 select(SharedElement).where(SharedElement.is_deleted == False)  # noqa: E712
             )
@@ -319,19 +312,15 @@ class ConcurrentRunManager:
         await db.commit()
         await db.refresh(run)
 
-        # Prepare runtime snapshot parameters (respect platform-locked model if configured)
-        engine_type = cfg.engine_type if cfg else settings.llm_default_engine
-        protocol = getattr(cfg, "protocol", "chat-completions") if cfg else "chat-completions"
-        model_name = (settings.locked_model_id or "").strip() or (cfg.model_name if cfg else settings.llm_default_model)
-        gateway_url = cfg.gateway_base_url if cfg else settings.llm_gateway_base_url
-        max_tokens = getattr(cfg, "max_tokens", 32768) if cfg else 32768
-        cfg_timeout = getattr(cfg, "timeout_seconds", settings.run_timeout_seconds) if cfg else settings.run_timeout_seconds
-        timeout_seconds = min(settings.run_timeout_seconds, cfg_timeout) if settings.run_timeout_seconds < 60 else max(cfg_timeout, settings.run_timeout_seconds)
-        raw_temp = getattr(cfg, "temperature", "0.4") if cfg else "0.4"
-        try:
-            temperature: Optional[float] = float(raw_temp) if raw_temp not in (None, "") else None
-        except ValueError:
-            temperature = 0.4
+        # Prepare runtime snapshot parameters from single-source-of-truth root .env
+        engine_type = "cc_cli"
+        protocol = "anthropic-messages"
+        model_name = (settings.locked_model_id or "claude-sonnet-4-6").strip()
+        gateway_url = settings.llm_gateway_base_url
+        allowed_tools = (settings.agent_allowed_tools or "Read,Write,Edit,Glob,Grep").strip()
+        max_tokens = 32768
+        timeout_seconds = settings.run_timeout_seconds
+        temperature: Optional[float] = 0.4
 
         elem_dicts = [
             {
@@ -369,6 +358,7 @@ class ConcurrentRunManager:
                 model_name=model_name,
                 gateway_url=gateway_url,
                 api_key=resolved_api_key,
+                allowed_tools=allowed_tools,
                 supports_vision=supports_vision,
                 max_tokens=max_tokens,
                 timeout_seconds=timeout_seconds,
@@ -411,6 +401,7 @@ class ConcurrentRunManager:
         model_name: str,
         gateway_url: str,
         api_key: str,
+        allowed_tools: str,
         supports_vision: bool,
         max_tokens: int,
         timeout_seconds: int,
@@ -463,6 +454,7 @@ class ConcurrentRunManager:
                 model_name=model_name,
                 gateway_base_url=gateway_url,
                 api_key=api_key,
+                allowed_tools=allowed_tools,
                 supports_vision=supports_vision,
                 max_tokens=max_tokens,
                 temperature=temperature,

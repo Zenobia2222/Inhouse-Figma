@@ -1,11 +1,7 @@
 import type {
-  ApiProtocol,
   ElementUploadOut,
-  EngineType,
   ExperimentProfile,
   ImportHtmlOut,
-  ModelConfig,
-  ModelGatewayTestOut,
   Project,
   ProjectVersion,
   RunDonePayload,
@@ -88,29 +84,6 @@ export const api = {
       body: fd,
     })
   },
-
-  // Model Config & Gateway Test
-  getModelConfig: () => request<ModelConfig>('/api/config/model'),
-  updateModelConfig: (payload: {
-    engine_type: EngineType
-    protocol: ApiProtocol
-    model_name: string
-    gateway_base_url: string
-    supports_vision: boolean
-    max_tokens: number
-    timeout_seconds: number
-    temperature: string
-    api_key?: string
-  }) =>
-    request<ModelConfig>('/api/config/model', {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-  testModelGateway: (payload: { gateway_base_url: string; api_key?: string }) =>
-    request<ModelGatewayTestOut>('/api/config/model/test', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
 
   // Projects
   listProjects: () => request<Project[]>('/api/projects'),

@@ -3,7 +3,6 @@ import {
   Blocks,
   Check,
   ChevronDown,
-  Cpu,
   FileUp,
   FolderPlus,
   KeyRound,
@@ -17,8 +16,8 @@ import {
 } from 'lucide-react'
 import { getShellArchetypeMeta, SHELL_ARCHETYPES, SHELL_THEMES } from '../themes'
 import type {
-  ModelConfig,
   Project,
+  RuntimeConfig,
   ShellLayout,
   ShellTheme,
   UserApiKeyStatus,
@@ -29,7 +28,7 @@ interface TopBarProps {
   user: UserInfo
   projects: Project[]
   activeProject: Project | null
-  modelConfig: ModelConfig | null
+  runtimeConfig: RuntimeConfig | null
   byokStatus: UserApiKeyStatus | null
   shellLayout: ShellLayout
   shellTheme: ShellTheme
@@ -39,7 +38,6 @@ interface TopBarProps {
   onOpenImportHtml: () => void
   onOpenElements: () => void
   onOpenByokModal: () => void
-  onOpenModelConfig: () => void
   onSelectArchetype: (layout: ShellLayout) => void
   onSelectShellTheme: (theme: ShellTheme) => void
   onToggleFocusMode: () => void
@@ -50,7 +48,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   user,
   projects,
   activeProject,
-  modelConfig,
+  runtimeConfig,
   byokStatus,
   shellLayout,
   shellTheme,
@@ -60,7 +58,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenImportHtml,
   onOpenElements,
   onOpenByokModal,
-  onOpenModelConfig,
   onSelectArchetype,
   onSelectShellTheme,
   onToggleFocusMode,
@@ -85,7 +82,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, [])
 
   const keyConfigured = Boolean(byokStatus?.configured)
-  const lockedModel = byokStatus?.locked_model || modelConfig?.model_name || 'deepseek-flash'
+  const lockedModel = byokStatus?.locked_model || runtimeConfig?.locked_model || 'claude-sonnet-4-6'
   const currentArch = getShellArchetypeMeta(shellLayout)
   const isSlim = shellLayout === 'split-v0'
   const isFloating = shellLayout === 'floating-figma'
@@ -183,13 +180,13 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button
                 onClick={() => {
                   setMenuOpen(false)
-                  onOpenModelConfig()
+                  onOpenByokModal()
                 }}
                 className="pf-btn-ghost w-full px-2.5 py-2 text-left text-xs flex items-center gap-2.5 cursor-pointer"
                 style={{ color: 'var(--pf-text)' }}
               >
-                <Cpu className="w-3.5 h-3.5" style={{ color: 'var(--pf-info-text)' }} />
-                模型与 API 网关配置
+                <KeyRound className="w-3.5 h-3.5" style={{ color: 'var(--pf-info-text)' }} />
+                个人 API 密钥（BYOK）
               </button>
             </div>
           )}

@@ -36,7 +36,7 @@ from app.auth import (
 from app.config import settings
 from app.crypto import encrypt_api_key, mask_api_key
 from app.database import async_session_factory, get_db, init_db
-from app.models import ModelConfig, Project, ProjectVersion, Run, SharedElement, UserSetting, utcnow
+from app.models import Project, ProjectVersion, Run, SharedElement, UserSetting, utcnow
 from app.profiles import list_experiment_profiles
 from app.run_manager import run_manager
 from app.sanitizer import sanitize_text
@@ -50,10 +50,6 @@ from app.schemas import (
     ImportHtmlOut,
     ImportHtmlRequest,
     LoginRequest,
-    ModelConfigOut,
-    ModelConfigUpdate,
-    ModelGatewayTestOut,
-    ModelGatewayTestRequest,
     OpsMetricsOut,
     ProfileOut,
     ProjectCreate,
@@ -85,29 +81,11 @@ from app.storage import (
 from app.validator import build_offline_export_package, build_preview_html, validate_html_artifact
 
 
-async def _ensure_default_model_config(db: AsyncSession) -> ModelConfig:
-    cfg = await db.get(ModelConfig, 1)
-    if not cfg:
-        cfg = ModelConfig(
-            id=1,
-            engine_type=settings.llm_default_engine,
-            model_name=settings.llm_default_model,
-            gateway_base_url=settings.llm_gateway_base_url,
-            supports_vision=settings.llm_default_supports_vision,
-            updated_by="system",
-        )
-        db.add(cfg)
-        await db.commit()
-        await db.refresh(cfg)
-    return cfg
-
-
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await init_db()
     await run_manager.recover_orphaned_runs()
     async with async_session_factory() as db:
-        await _ensure_default_model_config(db)
         await seed_preset_elements(db)
         # Seed encrypted BYOK key for demo user (e.g. zhangsan) on first boot if configured,
         # while other users (lisi/wangwu) remain unconfigured for AC-21 testing.
@@ -256,8 +234,8 @@ async def get_me(user: UserInfo = Depends(get_current_user)):
 # ---------------------------------------------------------------------------
 # US-11: Per-User BYOK Encrypted API Key & Read-Only Runtime Config
 # ---------------------------------------------------------------------------
-def _effective_locked_model(cfg: ModelConfig) -> str:
-    return (settings.locked_model_id or "").strip() or cfg.model_name
+def _effective_locked_model() -> str:
+    return (settings.locked_model_id or "claude-sonnet-4-6").strip()
 
 
 @app.get("/api/user/api-key", response_model=UserApiKeyOut)
@@ -265,13 +243,12 @@ async def get_user_api_key(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    cfg = await _ensure_default_model_config(db)
     row = await db.get(UserSetting, user.ldap_username)
     return UserApiKeyOut(
         configured=row is not None,
         masked_key=row.api_key_masked if row else None,
-        locked_model=_effective_locked_model(cfg),
-        engine_type=cfg.engine_type,
+        locked_model=_effective_locked_model(),
+        engine_type="cc_cli",
         updated_at=_as_utc(row.updated_at) if row else None,
     )
 
@@ -282,7 +259,6 @@ async def save_user_api_key(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    cfg = await _ensure_default_model_config(db)
     raw_key = body.api_key.strip()
     enc = encrypt_api_key(raw_key)
     masked = mask_api_key(raw_key)
@@ -303,8 +279,8 @@ async def save_user_api_key(
     return UserApiKeyOut(
         configured=True,
         masked_key=row.api_key_masked,
-        locked_model=_effective_locked_model(cfg),
-        engine_type=cfg.engine_type,
+        locked_model=_effective_locked_model(),
+        engine_type="cc_cli",
         updated_at=_as_utc(row.updated_at),
     )
 
@@ -324,13 +300,11 @@ async def delete_user_api_key(
 @app.get("/api/config/runtime", response_model=RuntimeConfigOut)
 async def get_runtime_config(
     _user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
 ):
-    cfg = await _ensure_default_model_config(db)
     return RuntimeConfigOut(
-        engine_type=cfg.engine_type,
-        locked_model=_effective_locked_model(cfg),
-        task_timeout_sec=getattr(cfg, "timeout_seconds", settings.run_timeout_seconds),
+        engine_type="cc_cli",
+        locked_model=_effective_locked_model(),
+        task_timeout_sec=settings.run_timeout_seconds,
         max_concurrent_runs=settings.max_concurrent_runs,
         asr_configured=bool((settings.asr_base_url or "").strip()),
         require_byok=settings.require_byok,
@@ -364,7 +338,6 @@ async def get_ops_metrics(
 ):
     import shutil as _shutil
 
-    cfg = await _ensure_default_model_config(db)
     total_projects = int((await db.execute(select(func.count(Project.id)))).scalar_one())
     total_versions = int((await db.execute(select(func.count(ProjectVersion.id)))).scalar_one())
     runs_all = (await db.execute(select(Run))).scalars().all()
@@ -405,10 +378,9 @@ async def get_ops_metrics(
         total_versions=total_versions,
         total_runs=total_runs,
         success_rate=overall_rate,
-        engine_type=cfg.engine_type,
-        locked_model=_effective_locked_model(cfg),
+        engine_type="cc_cli",
+        locked_model=_effective_locked_model(),
         claude_cli_available=bool(_shutil.which("claude")),
-        dsh_cli_available=bool(_shutil.which("dsh")),
         loaded_profiles=len(list_experiment_profiles()),
         per_user=per_user_stats,
     )
@@ -460,109 +432,6 @@ async def transcribe_voice(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="ASR_UNAVAILABLE: 无法连接内网语音识别服务，请改用文字输入。",
-        )
-
-
-# ---------------------------------------------------------------------------
-# US-10: Model Config (Server-side API Key, supports_vision flag, Gateway Test)
-# ---------------------------------------------------------------------------
-def _serialize_model_config(cfg: ModelConfig) -> ModelConfigOut:
-    return ModelConfigOut(
-        engine_type=cfg.engine_type,  # type: ignore[arg-type]
-        protocol=getattr(cfg, "protocol", "chat-completions"),  # type: ignore[arg-type]
-        model_name=cfg.model_name,
-        gateway_base_url=cfg.gateway_base_url,
-        supports_vision=cfg.supports_vision,
-        max_tokens=getattr(cfg, "max_tokens", 16384),
-        timeout_seconds=getattr(cfg, "timeout_seconds", 180),
-        temperature=getattr(cfg, "temperature", "0.4"),
-        api_key_configured=bool(settings.llm_api_key),
-        updated_by=cfg.updated_by,
-        updated_at=_as_utc(cfg.updated_at) or cfg.updated_at,
-    )
-
-
-@app.get("/api/config/model", response_model=ModelConfigOut)
-async def get_model_config(
-    _user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    cfg = await _ensure_default_model_config(db)
-    return _serialize_model_config(cfg)
-
-
-@app.put("/api/config/model", response_model=ModelConfigOut)
-async def update_model_config(
-    body: ModelConfigUpdate,
-    user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    cfg = await _ensure_default_model_config(db)
-    cfg.engine_type = body.engine_type
-    cfg.protocol = body.protocol
-    cfg.model_name = body.model_name.strip()
-    cfg.gateway_base_url = body.gateway_base_url.strip()
-    cfg.supports_vision = body.supports_vision
-    cfg.max_tokens = body.max_tokens
-    cfg.timeout_seconds = body.timeout_seconds
-    cfg.temperature = body.temperature.strip() if body.temperature is not None else ""
-    if body.api_key and body.api_key.strip():
-        # Update strictly server-side runtime key; never echoed to browser
-        settings.llm_api_key = body.api_key.strip()
-    cfg.updated_by = user.ldap_username
-    cfg.updated_at = utcnow()
-    await db.commit()
-    await db.refresh(cfg)
-    return _serialize_model_config(cfg)
-
-
-@app.post("/api/config/model/test", response_model=ModelGatewayTestOut)
-async def test_model_gateway(
-    body: ModelGatewayTestRequest,
-    _user: UserInfo = Depends(get_current_user),
-):
-    base = body.gateway_base_url.strip().rstrip("/")
-    key = (body.api_key or "").strip() or settings.llm_api_key
-    if not key:
-        return ModelGatewayTestOut(ok=False, latency_ms=0, message="服务端尚未配置 API Key，请先填写密钥。")
-    url = base + "/models"
-    t0 = time.monotonic()
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=8.0)) as client:
-            resp = await client.get(
-                url,
-                headers={
-                    "Authorization": f"Bearer {key}",
-                    "User-Agent": "AI-Proto-Workbench/1.0",
-                },
-            )
-        latency = int((time.monotonic() - t0) * 1000)
-        if resp.status_code >= 400:
-            return ModelGatewayTestOut(
-                ok=False,
-                latency_ms=latency,
-                message=f"网关返回 HTTP {resp.status_code}：{sanitize_text(resp.text, 240)}",
-            )
-        data = resp.json()
-        models = sorted(
-            {
-                str(item.get("id"))
-                for item in (data.get("data") or [])
-                if isinstance(item, dict) and item.get("id")
-            }
-        )[:80]
-        return ModelGatewayTestOut(
-            ok=True,
-            latency_ms=latency,
-            message=f"连接成功（{latency}ms），共发现 {len(models)} 个可用模型。",
-            models=models,
-        )
-    except Exception as exc:
-        latency = int((time.monotonic() - t0) * 1000)
-        return ModelGatewayTestOut(
-            ok=False,
-            latency_ms=latency,
-            message=f"无法连通网关：{sanitize_text(f'{type(exc).__name__}: {exc}', 240)}",
         )
 
 

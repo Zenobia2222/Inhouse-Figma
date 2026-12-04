@@ -22,14 +22,15 @@ class AgentRunContext:
     baseline_version: int
     pending_revert_note: Optional[str]
     elements_manifest: dict = field(default_factory=dict)
-    protocol: str = "chat-completions"
-    model_name: str = "deepseek-flash"
+    protocol: str = "anthropic-messages"
+    model_name: str = "claude-sonnet-4-6"
     gateway_base_url: str = "http://localhost:3000/v1"
     api_key: str = ""
+    allowed_tools: str = "Read,Write,Edit,Glob,Grep"
     supports_vision: bool = True
-    max_tokens: int = 16384
+    max_tokens: int = 32768
     temperature: Optional[float] = 0.4
-    timeout_seconds: int = 180
+    timeout_seconds: int = 600
     max_steps: int = 10
     mode: str = "auto"
     viewport_width: int = 1440
@@ -120,7 +121,7 @@ class SafeWorkspaceTools:
 
 
 class BaseAgentRunner(ABC):
-    """Unified AgentRunner protocol allowing seamless switching between DSH Gateway / DSH CLI / CC CLI."""
+    """Unified AgentRunner interface for headless Claude Code CLI execution."""
 
     engine_name: str = "base"
 

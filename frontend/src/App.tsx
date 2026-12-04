@@ -6,21 +6,18 @@ import { ChatTracePane } from './components/ChatTracePane'
 import { ElementLibraryModal } from './components/ElementLibraryModal'
 import { ImportHtmlModal } from './components/ImportHtmlModal'
 import { LoginPage } from './components/LoginPage'
-import { ModelConfigModal } from './components/ModelConfigModal'
 import { PreviewCanvas } from './components/PreviewCanvas'
 import { StudioRailAndNav, type NavTab } from './components/StudioRailAndNav'
 import { TopBar } from './components/TopBar'
 import { getShellArchetypeMeta } from './themes'
 import {
   VIEWPORT_PRESETS,
-  type ApiProtocol,
-  type EngineType,
   type ExperimentProfile,
   type ImportHtmlOut,
-  type ModelConfig,
   type Project,
   type ProjectVersion,
   type RunItem,
+  type RuntimeConfig,
   type SharedElement,
   type ShellLayout,
   type ShellTheme,
@@ -41,7 +38,7 @@ const LAST_PROJECT_KEY = 'protoforge_last_project_v1'
 export default function App() {
   const [authChecked, setAuthChecked] = useState(false)
   const [user, setUser] = useState<UserInfo | null>(null)
-  const [modelConfig, setModelConfig] = useState<ModelConfig | null>(null)
+  const [runtimeConfig, setRuntimeConfig] = useState<RuntimeConfig | null>(null)
   const [byokStatus, setByokStatus] = useState<UserApiKeyStatus | null>(null)
   const [profiles, setProfiles] = useState<ExperimentProfile[]>([])
   const [selectedProfileId, setSelectedProfileId] = useState<string>('clinical-dark')
@@ -76,7 +73,6 @@ export default function App() {
   const [focusMode, setFocusMode] = useState(false)
   const [elementModalMode, setElementModalMode] = useState<'pick' | 'manage' | null>(null)
   const [byokModalOpen, setByokModalOpen] = useState(false)
-  const [modelModalOpen, setModelModalOpen] = useState(false)
   const [importModalOpen, setImportModalOpen] = useState(false)
 
   // Resizable split-pane ratio (left artboard canvas % of main stage)
@@ -149,13 +145,13 @@ export default function App() {
   const loadWorkspaceBootstrap = useCallback(async () => {
     try {
       const [cfg, byok, profs, prjs, elems] = await Promise.all([
-        api.getModelConfig(),
+        api.getRuntimeConfig(),
         api.getUserApiKey(),
         api.listProfiles(),
         api.listProjects(),
         api.listElements(),
       ])
-      setModelConfig(cfg)
+      setRuntimeConfig(cfg)
       setByokStatus(byok)
       setProfiles(profs)
       setProjects(prjs)
@@ -336,13 +332,6 @@ export default function App() {
     }
   }, [])
 
-  // Clear attached elements automatically if switched to pure-text model
-  useEffect(() => {
-    if (modelConfig && !modelConfig.supports_vision && attachedElements.length > 0) {
-      setAttachedElements([])
-    }
-  }, [modelConfig, attachedElements.length])
-
   // Actions
   const handleCreateProject = async (name: string) => {
     try {
@@ -506,27 +495,6 @@ export default function App() {
     toast(`已导入为 V${res.version.version_num}，可直接预览并继续 AI 迭代`, 'success')
   }
 
-  const handleSaveModelConfig = async (payload: {
-    engine_type: EngineType
-    protocol: ApiProtocol
-    model_name: string
-    gateway_base_url: string
-    supports_vision: boolean
-    max_tokens: number
-    timeout_seconds: number
-    temperature: string
-    api_key?: string
-  }) => {
-    const updated = await api.updateModelConfig(payload)
-    setModelConfig(updated)
-    toast(
-      updated.supports_vision
-        ? `已更新模型配置：${updated.model_name}（支持 Vision 图元）`
-        : `已切换为纯文本模型：${updated.model_name}（图元导入已禁用）`,
-      updated.supports_vision ? 'success' : 'info',
-    )
-  }
-
   const handleToggleQuickElement = (el: SharedElement) => {
     setAttachedElements((prev) =>
       prev.some((x) => x.id === el.id) ? prev.filter((x) => x.id !== el.id) : [...prev, el],
@@ -567,7 +535,7 @@ export default function App() {
         user={user}
         projects={projects}
         activeProject={activeProject}
-        modelConfig={modelConfig}
+        runtimeConfig={runtimeConfig}
         byokStatus={byokStatus}
         shellLayout={shellLayout}
         shellTheme={shellTheme}
@@ -581,7 +549,6 @@ export default function App() {
         onOpenImportHtml={() => setImportModalOpen(true)}
         onOpenElements={() => setElementModalMode('manage')}
         onOpenByokModal={() => setByokModalOpen(true)}
-        onOpenModelConfig={() => setModelModalOpen(true)}
         onSelectArchetype={handleSelectArchetype}
         onSelectShellTheme={(t) => setShellTheme(t)}
         onToggleFocusMode={() => setFocusMode((f) => !f)}
@@ -603,7 +570,6 @@ export default function App() {
             selectedVersion={selectedVersion}
             sharedElements={sharedElements}
             attachedElementIds={attachedElements.map((e) => e.id)}
-            modelConfig={modelConfig}
             createFormOpen={createFormOpen}
             onSetCreateFormOpen={setCreateFormOpen}
             onToggleNav={(tab) => setActiveNav((cur) => (cur === tab ? null : tab))}
@@ -616,7 +582,7 @@ export default function App() {
             onToggleQuickElement={handleToggleQuickElement}
             onOpenFullElements={() => setElementModalMode('manage')}
             onOpenImportHtml={() => setImportModalOpen(true)}
-            onOpenModelConfig={() => setModelModalOpen(true)}
+            onOpenByokModal={() => setByokModalOpen(true)}
           />
         )}
 
@@ -628,7 +594,7 @@ export default function App() {
                   project={activeProject}
                   runs={runs}
                   selectedVersion={selectedVersion}
-                  modelConfig={modelConfig}
+                  runtimeConfig={runtimeConfig}
                   profiles={profiles}
                   selectedProfileId={selectedProfileId}
                   viewport={viewport}
@@ -642,7 +608,7 @@ export default function App() {
                     setAttachedElements((prev) => prev.filter((e) => e.id !== id))
                   }
                   onOpenElementPicker={() => setElementModalMode('pick')}
-                  onOpenModelConfig={() => setModelModalOpen(true)}
+                  onOpenByokModal={() => setByokModalOpen(true)}
                   onSubmitPrompt={handleSubmitPrompt}
                   onCancelRun={handleCancelRun}
                   onRetryRun={handleRetryRun}
@@ -728,7 +694,7 @@ export default function App() {
                   project={activeProject}
                   runs={runs}
                   selectedVersion={selectedVersion}
-                  modelConfig={modelConfig}
+                  runtimeConfig={runtimeConfig}
                   profiles={profiles}
                   selectedProfileId={selectedProfileId}
                   viewport={viewport}
@@ -742,7 +708,7 @@ export default function App() {
                     setAttachedElements((prev) => prev.filter((e) => e.id !== id))
                   }
                   onOpenElementPicker={() => setElementModalMode('pick')}
-                  onOpenModelConfig={() => setModelModalOpen(true)}
+                  onOpenByokModal={() => setByokModalOpen(true)}
                   onSubmitPrompt={handleSubmitPrompt}
                   onCancelRun={handleCancelRun}
                   onRetryRun={handleRetryRun}
@@ -774,14 +740,6 @@ export default function App() {
         status={byokStatus}
         onClose={() => setByokModalOpen(false)}
         onUpdated={(next) => setByokStatus(next)}
-        onOpenAdminSettings={() => setModelModalOpen(true)}
-      />
-
-      <ModelConfigModal
-        open={modelModalOpen}
-        config={modelConfig}
-        onClose={() => setModelModalOpen(false)}
-        onSave={handleSaveModelConfig}
       />
 
       <ImportHtmlModal

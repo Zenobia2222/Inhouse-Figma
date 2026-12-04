@@ -17,7 +17,7 @@ if (-not (Test-Path "$Root\frontend\dist\index.html")) {
 }
 
 # Copy root deployment files
-foreach ($f in @("Dockerfile", "docker-compose.yml", ".env.example", "start.ps1", "start.sh", "README.md", "Phase1_US定稿_Frozen.md")) {
+foreach ($f in @("Dockerfile", "docker-compose.yml", ".env.example", ".env.dev.example", ".env.prod.example", "README.md")) {
     $src = Join-Path $Root $f
     if (Test-Path $src) { Copy-Item $src (Join-Path $StageDir $f) }
 }

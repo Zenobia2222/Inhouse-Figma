@@ -2,10 +2,10 @@ import React, { useState } from 'react'
 import {
   Blocks,
   Check,
-  Cpu,
   FileUp,
   FolderKanban,
   History,
+  KeyRound,
   Layers,
   Pencil,
   Plus,
@@ -13,7 +13,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react'
-import type { ModelConfig, Project, ProjectVersion, SharedElement } from '../types'
+import type { Project, ProjectVersion, SharedElement } from '../types'
 
 export type NavTab = 'projects' | 'versions' | 'elements' | null
 
@@ -25,7 +25,6 @@ interface StudioRailAndNavProps {
   selectedVersion: number | null
   sharedElements: SharedElement[]
   attachedElementIds: string[]
-  modelConfig: ModelConfig | null
   createFormOpen: boolean
   onSetCreateFormOpen: (open: boolean) => void
   onToggleNav: (tab: Exclude<NavTab, null>) => void
@@ -38,7 +37,7 @@ interface StudioRailAndNavProps {
   onToggleQuickElement: (el: SharedElement) => void
   onOpenFullElements: () => void
   onOpenImportHtml: () => void
-  onOpenModelConfig: () => void
+  onOpenByokModal: () => void
 }
 
 export const StudioRailAndNav: React.FC<StudioRailAndNavProps> = ({
@@ -49,7 +48,6 @@ export const StudioRailAndNav: React.FC<StudioRailAndNavProps> = ({
   selectedVersion,
   sharedElements,
   attachedElementIds,
-  modelConfig,
   createFormOpen,
   onSetCreateFormOpen,
   onToggleNav,
@@ -62,12 +60,12 @@ export const StudioRailAndNav: React.FC<StudioRailAndNavProps> = ({
   onToggleQuickElement,
   onOpenFullElements,
   onOpenImportHtml,
-  onOpenModelConfig,
+  onOpenByokModal,
 }) => {
   const [newName, setNewName] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameText, setRenameText] = useState('')
-  const visionEnabled = modelConfig?.supports_vision ?? true
+  const visionEnabled = true
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -135,18 +133,12 @@ export const StudioRailAndNav: React.FC<StudioRailAndNavProps> = ({
           </button>
           <button
             type="button"
-            onClick={onOpenModelConfig}
-            title="模型与 API 配置"
+            onClick={onOpenByokModal}
+            title="个人 API 密钥（BYOK）"
             className="pf-btn-ghost relative w-10 h-10 flex flex-col items-center justify-center gap-0.5 text-[10px] cursor-pointer"
           >
-            <Cpu className="w-4 h-4" />
-            <span>API</span>
-            {modelConfig && !modelConfig.supports_vision && (
-              <span
-                className="w-2 h-2 rounded-full absolute top-1.5 right-1.5"
-                style={{ backgroundColor: 'var(--pf-warn-text)' }}
-              />
-            )}
+            <KeyRound className="w-4 h-4" />
+            <span>密钥</span>
           </button>
         </div>
       </nav>

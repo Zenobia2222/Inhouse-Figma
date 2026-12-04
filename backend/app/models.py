@@ -140,26 +140,6 @@ class RunEvent(Base):
     run: Mapped["Run"] = relationship(back_populates="events")
 
 
-class ModelConfig(Base):
-    __tablename__ = "model_configs"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    engine_type: Mapped[str] = mapped_column(String(32), default="dsh_gateway", nullable=False)
-    protocol: Mapped[str] = mapped_column(String(32), default="chat-completions", nullable=False)
-    model_name: Mapped[str] = mapped_column(String(120), default="deepseek-flash", nullable=False)
-    gateway_base_url: Mapped[str] = mapped_column(
-        String(256), default="http://localhost:3000/v1", nullable=False
-    )
-    supports_vision: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    max_tokens: Mapped[int] = mapped_column(Integer, default=32768, nullable=False)
-    timeout_seconds: Mapped[int] = mapped_column(Integer, default=600, nullable=False)
-    temperature: Mapped[Optional[str]] = mapped_column(String(16), default="0.4", nullable=True)
-    updated_by: Mapped[str] = mapped_column(String(64), default="system", nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
-    )
-
-
 class UserSetting(Base):
     """Per-LDAP-user Fernet-encrypted BYOK API key storage (US-11)."""
 

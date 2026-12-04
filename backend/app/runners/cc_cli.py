@@ -87,6 +87,7 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
 
         full_prompt = _build_cc_prompt(ctx)
 
+        allowed_tools = (ctx.allowed_tools or "Read,Write,Edit,Glob,Grep").strip()
         cmd = [
             claude_bin,
             "-p",
@@ -96,9 +97,9 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
             "stream-json",
             "--verbose",
             "--tools",
-            "Read,Write,Edit,Glob,Grep",
+            allowed_tools,
             "--allowedTools",
-            "Read,Write,Edit,Glob,Grep",
+            allowed_tools,
             "--permission-mode",
             "acceptEdits",
             "--permission-prompts",
@@ -129,7 +130,7 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
             "thinking",
             "running",
             f"正在启动 Claude Code 无头进程（{ctx.model_name}）",
-            f"已禁用 Bash/联网工具，白名单：Read/Write/Edit/Glob/Grep | 独立隔离 HOME{plugin_note}",
+            f"已禁用 Bash/联网工具，白名单：{allowed_tools} | 独立隔离 HOME{plugin_note}",
             0,
         )
 

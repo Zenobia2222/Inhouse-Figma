@@ -76,12 +76,6 @@ async def init_db() -> None:
             await conn.execute(text("PRAGMA journal_mode=WAL;"))
             # Non-destructive lightweight column migrations for existing local dev DBs
             sqlite_migrations = {
-                "model_configs": [
-                    ("protocol", "VARCHAR(32) NOT NULL DEFAULT 'chat-completions'"),
-                    ("max_tokens", "INTEGER NOT NULL DEFAULT 32768"),
-                    ("timeout_seconds", "INTEGER NOT NULL DEFAULT 600"),
-                    ("temperature", "VARCHAR(16) DEFAULT '0.4'"),
-                ],
                 "project_versions": [
                     ("parent_version", "INTEGER NOT NULL DEFAULT 0"),
                 ],

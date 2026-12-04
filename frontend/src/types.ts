@@ -4,30 +4,6 @@ export interface UserInfo {
   auth_mode: string
 }
 
-export type EngineType = 'dsh_gateway' | 'dsh_cli' | 'cc_cli'
-export type ApiProtocol = 'chat-completions' | 'responses' | 'anthropic-messages'
-
-export interface ModelConfig {
-  engine_type: EngineType
-  protocol: ApiProtocol
-  model_name: string
-  gateway_base_url: string
-  supports_vision: boolean
-  max_tokens: number
-  timeout_seconds: number
-  temperature: string | null
-  api_key_configured: boolean
-  updated_by: string
-  updated_at: string
-}
-
-export interface ModelGatewayTestOut {
-  ok: boolean
-  latency_ms: number
-  message: string
-  models: string[]
-}
-
 export interface UserApiKeyStatus {
   configured: boolean
   masked_key: string | null

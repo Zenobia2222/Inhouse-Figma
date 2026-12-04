@@ -8,7 +8,6 @@ interface Props {
   status: UserApiKeyStatus | null
   onClose: () => void
   onUpdated: (next: UserApiKeyStatus) => void
-  onOpenAdminSettings?: () => void
 }
 
 export const ApiKeyModal: React.FC<Props> = ({
@@ -16,7 +15,6 @@ export const ApiKeyModal: React.FC<Props> = ({
   status,
   onClose,
   onUpdated,
-  onOpenAdminSettings,
 }) => {
   const [apiKeyInput, setApiKeyInput] = useState('')
   const [saving, setSaving] = useState(false)
@@ -111,16 +109,12 @@ export const ApiKeyModal: React.FC<Props> = ({
                   平台当前锁定主力模型（只读）
                 </div>
                 <div className="text-xs font-mono font-semibold truncate" style={{ color: 'var(--pf-text)' }}>
-                  {status?.locked_model || 'deepseek-flash'}
+                  {status?.locked_model || 'claude-sonnet-4-6'}
                 </div>
               </div>
             </div>
             <span className="pf-pill-info px-2 py-0.5 rounded text-[10px] whitespace-nowrap shrink-0">
-              {status?.engine_type === 'dsh_cli'
-                ? 'DSH CLI'
-                : status?.engine_type === 'cc_cli'
-                  ? 'Claude CLI'
-                  : 'DSH Gateway'}
+              Claude Code CLI
             </span>
           </div>
 
@@ -184,24 +178,9 @@ export const ApiKeyModal: React.FC<Props> = ({
           {successMsg && <div className="pf-pill-success text-xs rounded-lg px-3 py-2">{successMsg}</div>}
 
           <div
-            className="pt-3 flex items-center justify-between gap-2 border-t"
+            className="pt-3 flex items-center justify-end gap-2 border-t"
             style={{ borderColor: 'var(--pf-border)' }}
           >
-            {onOpenAdminSettings ? (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose()
-                  onOpenAdminSettings()
-                }}
-                className="text-[11px] transition cursor-pointer whitespace-nowrap"
-                style={{ color: 'var(--pf-text-muted)' }}
-              >
-                网关/高级参数设置
-              </button>
-            ) : (
-              <span />
-            )}
             <div className="flex items-center gap-2">
               <button type="button" onClick={onClose} className="pf-btn px-3.5 py-2 text-xs cursor-pointer whitespace-nowrap">
                 关闭

@@ -7,11 +7,21 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = BASE_DIR.parent
+
+
+def _resolve_env_file() -> str:
+    """Single source of truth at repository root (.env, or ENV_FILE=.env.dev/.env.prod)."""
+    raw = os.getenv("ENV_FILE", "").strip()
+    if raw:
+        p = Path(raw)
+        return str(p if p.is_absolute() else (REPO_ROOT / p))
+    return str(REPO_ROOT / ".env")
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=str(BASE_DIR / ".env"),
+        env_file=_resolve_env_file(),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -61,16 +71,15 @@ class Settings(BaseSettings):
     cc_home_root: str = str((BASE_DIR / "local_ssd_data" / "cc_home").resolve())
     plugins_dir: str = str((BASE_DIR.parent / "plugins").resolve())
 
-    # LLM Gateway & Harness Defaults (API Key strictly server-side, never sent to browser)
+    # Claude Code + Claude Sonnet (Single Locked Runtime Stack, configured via root .env)
     llm_gateway_base_url: str = "http://localhost:3000/v1"
     llm_api_key: str = ""
-    llm_default_model: str = "deepseek-flash"
-    llm_default_engine: Literal["dsh_gateway", "dsh_cli", "cc_cli"] = "dsh_gateway"
-    llm_default_supports_vision: bool = True
+    llm_default_engine: Literal["cc_cli"] = "cc_cli"
+    locked_model_id: str = "claude-sonnet-4-6"
+    agent_allowed_tools: str = "Read,Write,Edit,Glob,Grep"
 
-    # V2 Mentor Pivot: Per-user BYOK Fernet encryption, locked model & Intranet ASR
+    # Per-user BYOK Fernet encryption & Intranet ASR
     key_encryption_secret: str = ""
-    locked_model_id: str = ""
     require_byok: bool = True
     seed_demo_byok_user: str = "zhangsan"
     asr_base_url: str = ""

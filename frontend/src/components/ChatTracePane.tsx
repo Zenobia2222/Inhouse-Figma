@@ -21,9 +21,9 @@ import { api } from '../api'
 import { getShellArchetypeMeta } from '../themes'
 import type {
   ExperimentProfile,
-  ModelConfig,
   Project,
   RunItem,
+  RuntimeConfig,
   SharedElement,
   ShellLayout,
   ViewportSpec,
@@ -35,7 +35,7 @@ interface ChatTracePaneProps {
   project: Project | null
   runs: RunItem[]
   selectedVersion: number | null
-  modelConfig: ModelConfig | null
+  runtimeConfig: RuntimeConfig | null
   profiles: ExperimentProfile[]
   selectedProfileId: string
   viewport: ViewportSpec
@@ -47,7 +47,7 @@ interface ChatTracePaneProps {
   onSelectProfileId: (id: string) => void
   onRemoveAttachedElement: (id: string) => void
   onOpenElementPicker: () => void
-  onOpenModelConfig: () => void
+  onOpenByokModal: () => void
   onSubmitPrompt: (prompt: string, elementIds: string[], mode: 'auto' | 'revise' | 'create') => Promise<void>
   onCancelRun: (runId: string) => Promise<void>
   onRetryRun: (run: RunItem) => Promise<void>
@@ -66,7 +66,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   project,
   runs,
   selectedVersion,
-  modelConfig,
+  runtimeConfig,
   profiles,
   selectedProfileId,
   viewport,
@@ -78,7 +78,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   onSelectProfileId,
   onRemoveAttachedElement,
   onOpenElementPicker,
-  onOpenModelConfig,
+  onOpenByokModal,
   onSubmitPrompt,
   onCancelRun,
   onRetryRun,
@@ -95,7 +95,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   const archetype = getShellArchetypeMeta(shellLayout)
   const isRunning = Boolean(project?.is_running)
   const activeRun = runs.find((r) => r.status === 'running') || null
-  const visionEnabled = modelConfig?.supports_vision ?? true
+  const visionEnabled = true
   const hasExistingVersion = Boolean(project && project.current_version > 0)
 
   useEffect(() => {
@@ -315,19 +315,19 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={onOpenModelConfig}
+                  onClick={onOpenByokModal}
                   className="text-[11px] font-medium cursor-pointer"
                   style={{ color: 'var(--pf-accent-text)' }}
                 >
-                  修改配置
+                  配置个人 Key
                 </button>
               </div>
               <dl className="grid grid-cols-2 gap-2 text-[11px]">
                 {[
-                  { label: '当前模型', value: modelConfig?.model_name || '—', mono: true },
+                  { label: '锁定模型', value: runtimeConfig?.locked_model || 'claude-sonnet-4-6', mono: true },
                   { label: '画布逻辑尺寸', value: `${viewport.width}×${viewport.height}`, mono: true },
-                  { label: '工具白名单', value: 'Read / Write / Edit', mono: true, success: true },
-                  { label: '超时兜底', value: `${modelConfig?.timeout_seconds || 180}s 强杀回滚`, mono: true },
+                  { label: '工具白名单', value: 'Read / Write / Edit / Glob / Grep', mono: true, success: true },
+                  { label: '超时兜底', value: `${runtimeConfig?.task_timeout_sec || 600}s 强杀回滚`, mono: true },
                 ].map((item) => (
                   <div
                     key={item.label}
