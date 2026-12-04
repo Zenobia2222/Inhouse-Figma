@@ -700,19 +700,19 @@ ASR_MODEL=paraformer-large-asr-zh
 
 ## 6. 验证状态矩阵（已实测固化 vs 待内网收口）
 
-### 6.1 已完成实测固化（Passed）
+### 6.1 已完成实测固化（Passed · 截至 2026-12-04）
 
 | 验证项 | 验证环境与实测结论 |
 | :--- | :--- |
-| **企业 AD LDAP 两步 `Search + Bind`** | **Debian 12 裸机验收环境已实测登录成功**：服务账号 Bind + `SUBTREE` Search 真实 DN + 用户密码二次 Bind（真实域/服务账号仅存于 `.env.dev`）。 |
-| **Claude Code CLI 流式与工具白名单** | 容器内 `claude 2.1.334` 跑通 `-p --output-format stream-json --verbose --tools Read,Write,Edit,Glob,Grep --allowedTools ...`，工具严格限制为 5 项，零 Bash/联网。 |
-| **CC Plugin (`--plugin-dir`) 加载** | 实测成功加载 `/app/plugins/clinical-dark`（`protoforge-clinical-dark@inline`），3 套 Profile 均就绪。 |
-| **双账号 BYOK 物理隔离 + `--resume`** | 并发验证错 Key 与对 Key：错 Key 干净报错零明文泄漏；对 Key 完成 V1 + `--resume` 增量 V2；`/data/cc_home/{uid}/.claude` 物理隔离。 |
-| **容器重启持久化 & PostgreSQL / CIFS NAS** | `docker restart` 后加密 Key、项目、版本、图元 100% 保留；Debian 12 本机 PG 建表及 CIFS 共享 NAS 路径隔离已就绪。 |
+| **前端构建与后端单测全绿** | Debian 12 实测：`frontend` `npm run build`（`tsc -b && vite build`）0 报错；`backend` `pytest -v` **10/10 全绿通过**（含并发 CAS 锁优先抢占、BYOK 隔离与统一离线 ZIP 断言）。 |
+| **企业 AD LDAP 两步 `Search + Bind`** | Debian 12 裸机验收环境实测登录成功：服务账号 Bind + `SUBTREE` Search 真实 DN + 用户密码二次 Bind（真实域/服务账号仅存于 `.env.dev`）。 |
+| **内网网关端到端生成 + 血缘 + ZIP 导出** | Debian 12 + 内网网关（Anthropic `/v1/messages` + `claude 2.1.335`）实测全通：自动匹配图元 + `Read` 读图 + `industrial-light` 产出 `V1` → `--resume` 迭代 `V2 ← V1` → Focus 分叉 `V3 ← V1`（切换 `clinical-dark`）+ 离线 ZIP 导出可用。 |
+| **多人并发隔离与图元自愈** | 4 名真实 AD 同事并发实战，独立 `work/`、`cc_home/` 与 CIFS NAS `workspaces/` 物理隔离零串号；6 个预置图元 NAS 缺失自愈补写通过（`200 OK`）。 |
+| **Claude Code CLI 工具白名单与插件加载** | 容器及裸机均跑通 `--tools/--allowedTools Read,Write,Edit,Glob,Grep`（零 Bash/联网）与只读 `--plugin-dir`（3 套 Profile 就绪）。 |
 | **前端 4 架构 + 5 色板浏览器实测** | `1440x900` 全量验收 0 控制台报错、0 网络错误、深浅切换零闪烁。 |
 
-### 6.2 待内网环境收口验收（Pending Intranet）
+### 6.2 待收口项（Pending）
 
-1. **内网网关 + `claude-sonnet-4-6` 联调与终版盲评**：在 Debian 12 验收环境补齐 `.env.dev` 内网网关 `base_url` 与测试 API Key，验证锁定 Sonnet 的 Vision 图元还原度与 3 套 Profile 5 维盲评定档，同时定档前端 4 套外壳架构中的主推版。
-2. **内网 ASR 联调**：实测 `{ASR_BASE_URL}/ready` 与 `/v1/audio/transcriptions`（`paraformer-large-asr-zh`）16kHz WAV 语音转写。
+1. **前端边界手工抽验**：补充点验 `AC-15`（生成中 F5 刷新 SSE 断线补推）、`AC-23`（点击气泡图元 `×` 一键剔除重跑）、`AC-17`（对抗越权 Prompt 拦截）及 `AC-10` 仅点 Focus 后 F5 刷新回归。
+2. **内网 ASR 联调**：接入 `{ASR_BASE_URL}` 后实测 `/ready` 与 `/v1/audio/transcriptions`（`paraformer-large-asr-zh`）16kHz WAV 语音转写。
 3. **生产机 Docker Compose 上线与 10 并发压测**：使用 `.env.prod` + [docker-compose.prod.yml](file:///E:/GHK/Code/RequirementPlatform/deploy/docker-compose.prod.yml) 拉起全栈，运行 [stress_test_concurrent.py](file:///E:/GHK/Code/RequirementPlatform/ops/stress_test_concurrent.py) 记录 CPU/内存峰值与零僵尸进程，挂载 `/mnt/nas/req-platform` 并将 [backup_pg.sh](file:///E:/GHK/Code/RequirementPlatform/ops/backup_pg.sh)、[cleanup_stale_workdirs.sh](file:///E:/GHK/Code/RequirementPlatform/ops/cleanup_stale_workdirs.sh) 接入 `crontab`。
