@@ -20,6 +20,7 @@ import {
 import { api } from '../api'
 import { getShellArchetypeMeta } from '../themes'
 import type {
+  CroppedAssetOut,
   ExperimentProfile,
   Project,
   RunItem,
@@ -43,10 +44,15 @@ interface ChatTracePaneProps {
   sseState: 'idle' | 'connected' | 'reconnecting'
   promptDraft: string
   attachedElements: SharedElement[]
+  attachedPrivateAssets: CroppedAssetOut[]
+  referenceImageUrl?: string | null
   onPromptDraftChange: (val: string) => void
   onSelectProfileId: (id: string) => void
   onRemoveAttachedElement: (id: string) => void
+  onRemovePrivateAsset: (cropHash: string) => void
+  onClearReferenceImage?: () => void
   onOpenElementPicker: () => void
+  onOpenDeconstructModal: () => void
   onOpenByokModal: () => void
   onSubmitPrompt: (prompt: string, elementIds: string[], mode: 'auto' | 'revise' | 'create') => Promise<void>
   onCancelRun: (runId: string) => Promise<void>
@@ -74,10 +80,15 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   sseState,
   promptDraft,
   attachedElements,
+  attachedPrivateAssets,
+  referenceImageUrl,
   onPromptDraftChange,
   onSelectProfileId,
   onRemoveAttachedElement,
+  onRemovePrivateAsset,
+  onClearReferenceImage,
   onOpenElementPicker,
+  onOpenDeconstructModal,
   onOpenByokModal,
   onSubmitPrompt,
   onCancelRun,
@@ -630,8 +641,23 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
             </div>
           )}
 
-          {attachedElements.length > 0 && (
+          {(attachedElements.length > 0 || attachedPrivateAssets.length > 0 || referenceImageUrl) && (
             <div className="flex flex-wrap gap-1.5">
+              {referenceImageUrl && (
+                <div className="pf-btn-accent-soft flex items-center gap-1.5 pl-1 pr-2 py-0.5 text-[11px]">
+                  <img src={referenceImageUrl} alt="设计稿参考" className="w-5 h-5 rounded object-cover" />
+                  <span className="max-w-[110px] truncate">设计稿原图</span>
+                  {onClearReferenceImage && (
+                    <button
+                      type="button"
+                      onClick={onClearReferenceImage}
+                      className="p-0.5 rounded cursor-pointer hover:opacity-80"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              )}
               {attachedElements.map((el) => (
                 <div
                   key={el.id}
@@ -642,6 +668,24 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   <button
                     type="button"
                     onClick={() => onRemoveAttachedElement(el.id)}
+                    className="p-0.5 rounded cursor-pointer hover:opacity-80"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+              {attachedPrivateAssets.map((pa) => (
+                <div
+                  key={pa.crop_hash}
+                  title={`私有裁片 · ${pa.width}×${pa.height}px`}
+                  className="pf-btn-accent-soft flex items-center gap-1.5 pl-1 pr-2 py-0.5 text-[11px]"
+                >
+                  <img src={pa.image_url} alt={pa.name} className="w-5 h-5 rounded object-cover" />
+                  <span className="max-w-[120px] truncate">{pa.name}</span>
+                  <span className="text-[9px] opacity-75">私有</span>
+                  <button
+                    type="button"
+                    onClick={() => onRemovePrivateAsset(pa.crop_hash)}
                     className="p-0.5 rounded cursor-pointer hover:opacity-80"
                   >
                     <X className="w-3 h-3" />
@@ -709,6 +753,17 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                     <Blocks className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
                   )}
                   <span>图元</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onOpenDeconstructModal}
+                  disabled={!project || isRunning}
+                  title="上传设计稿并精准拆解图元带入本轮对话"
+                  className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
+                >
+                  <Sparkles className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+                  <span>拆图元</span>
                 </button>
 
                 {profiles.length > 0 && (

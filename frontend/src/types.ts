@@ -97,6 +97,11 @@ export interface SharedElement {
   category: string
   purpose?: string
   behavior?: string
+  appearance_desc?: string | null
+  effect_desc?: string | null
+  interaction_desc?: string | null
+  base_width?: number | null
+  base_height?: number | null
   description: string
   image_hash: string
   image_url: string
@@ -130,14 +135,100 @@ export interface StandardTraceEvent {
   timestamp: string
 }
 
+export interface BBoxRel {
+  x_pct: number
+  y_pct: number
+  w_pct: number
+  h_pct: number
+}
+
+export interface CropRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export interface DeconstructImageOut {
+  raw_hash: string
+  source_hash: string
+  width: number
+  height: number
+  image_url: string
+  size_bytes: number
+}
+
+export interface DeconstructItem {
+  temp_id: string
+  name: string
+  category: string
+  rect: CropRect
+  appearance_desc: string
+  effect_desc: string
+  interaction_desc: string
+  base_width: number
+  base_height: number
+}
+
+export interface DeconstructExtractOut {
+  source_hash: string
+  width: number
+  height: number
+  items: DeconstructItem[]
+  model: string
+  latency_ms: number
+  repaired: boolean
+  warnings: string[]
+}
+
+export interface CroppedAssetOut {
+  temp_id: string
+  crop_hash: string
+  image_url: string
+  name: string
+  category: string
+  appearance_desc: string
+  effect_desc: string
+  interaction_desc: string
+  base_width: number
+  base_height: number
+  width: number
+  height: number
+  bbox_rel: BBoxRel
+}
+
+export interface DeconstructCropOut {
+  source_hash: string
+  crops: CroppedAssetOut[]
+}
+
+export interface PrivateAssetIn {
+  crop_hash: string
+  name: string
+  category: string
+  appearance_desc: string
+  effect_desc: string
+  interaction_desc: string
+  base_width?: number
+  base_height?: number
+  bbox_rel?: BBoxRel
+}
+
 export interface AttachedElementSnapshot {
   element_id: string
+  source?: 'shared' | 'private_crop'
   name: string
   category: string
   description: string
   image_hash: string
   image_url: string
   auto_matched?: boolean
+  appearance_desc?: string | null
+  effect_desc?: string | null
+  interaction_desc?: string | null
+  base_width?: number | null
+  base_height?: number | null
+  bbox_rel?: BBoxRel | null
 }
 
 export type RunStatus = 'running' | 'success' | 'failed' | 'timeout' | 'cancelled'

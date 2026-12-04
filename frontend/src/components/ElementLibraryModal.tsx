@@ -21,6 +21,7 @@ interface ElementLibraryModalProps {
   initialSelectedIds: string[]
   onClose: () => void
   onConfirmPick: (elements: SharedElement[]) => void
+  onOpenDeconstruct?: () => void
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }
 
@@ -32,6 +33,7 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
   initialSelectedIds,
   onClose,
   onConfirmPick,
+  onOpenDeconstruct,
   onToast,
 }) => {
   const [elements, setElements] = useState<SharedElement[]>([])
@@ -46,6 +48,11 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
   const [formName, setFormName] = useState('')
   const [formCategory, setFormCategory] = useState('通用控件')
   const [formDesc, setFormDesc] = useState('')
+  const [formAppearance, setFormAppearance] = useState('')
+  const [formEffect, setFormEffect] = useState('')
+  const [formInteraction, setFormInteraction] = useState('')
+  const [formBaseWidth, setFormBaseWidth] = useState('')
+  const [formBaseHeight, setFormBaseHeight] = useState('')
   const [formHash, setFormHash] = useState('')
   const [formPreviewUrl, setFormPreviewUrl] = useState('')
   const [uploading, setUploading] = useState(false)
@@ -89,6 +96,11 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
     setFormName('')
     setFormCategory('通用控件')
     setFormDesc('')
+    setFormAppearance('')
+    setFormEffect('')
+    setFormInteraction('')
+    setFormBaseWidth('')
+    setFormBaseHeight('')
     setFormHash('')
     setFormPreviewUrl('')
   }
@@ -99,6 +111,11 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
     setFormName(el.name)
     setFormCategory(el.category)
     setFormDesc(el.description)
+    setFormAppearance(el.appearance_desc || '')
+    setFormEffect(el.effect_desc || '')
+    setFormInteraction(el.interaction_desc || '')
+    setFormBaseWidth(el.base_width ? String(el.base_width) : '')
+    setFormBaseHeight(el.base_height ? String(el.base_height) : '')
     setFormHash(el.image_hash)
     setFormPreviewUrl(el.image_url)
   }
@@ -130,12 +147,20 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
     }
     setSaving(true)
     try {
+      const optPayload = {
+        appearance_desc: formAppearance.trim() || undefined,
+        effect_desc: formEffect.trim() || undefined,
+        interaction_desc: formInteraction.trim() || undefined,
+        base_width: formBaseWidth ? Math.max(1, Math.round(Number(formBaseWidth))) : null,
+        base_height: formBaseHeight ? Math.max(1, Math.round(Number(formBaseHeight))) : null,
+      }
       if (editing) {
         await api.updateElement(editing.id, {
           name: formName.trim(),
           category: formCategory,
           description: formDesc.trim(),
           image_hash: formHash,
+          ...optPayload,
         })
         onToast('图元更新成功（历史 Demo 不受影响）', 'success')
       } else {
@@ -144,6 +169,7 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
           category: formCategory,
           description: formDesc.trim(),
           image_hash: formHash,
+          ...optPayload,
         })
         onToast('新图元已发布至全员共享库', 'success')
       }
@@ -196,6 +222,16 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {!showForm && onOpenDeconstruct && (
+              <button
+                type="button"
+                onClick={onOpenDeconstruct}
+                className="px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] border border-white/15 text-slate-100 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                从设计稿拆图元
+              </button>
+            )}
             {!showForm && (
               <button
                 onClick={openCreateForm}
@@ -316,6 +352,65 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
                   placeholder="详细描述控件的视觉结构、交互状态、联动反馈与业务规则，AI 将结合示意图与本段说明双轨理解..."
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[#090c14] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-400 leading-relaxed"
                 />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-slate-400">长相 / 外观描述（可选）</label>
+                  <input
+                    value={formAppearance}
+                    onChange={(e) => setFormAppearance(e.target.value)}
+                    placeholder="视觉配色、边框圆角与结构..."
+                    maxLength={600}
+                    className="w-full px-3 py-2 rounded-xl bg-[#090c14] border border-white/10 text-xs text-white focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-slate-400">效果 / 交互补充（可选）</label>
+                  <input
+                    value={formEffect}
+                    onChange={(e) => setFormEffect(e.target.value)}
+                    placeholder="悬停高亮、点击反馈状态..."
+                    maxLength={600}
+                    className="w-full px-3 py-2 rounded-xl bg-[#090c14] border border-white/10 text-xs text-white focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-slate-400">交互触发方式（可选）</label>
+                  <input
+                    value={formInteraction}
+                    onChange={(e) => setFormInteraction(e.target.value)}
+                    placeholder="点击弹窗 / 输入过滤 / 拖拽..."
+                    maxLength={600}
+                    className="w-full px-3 py-2 rounded-xl bg-[#090c14] border border-white/10 text-xs text-white focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-slate-400">基础宽 px</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={4096}
+                      value={formBaseWidth}
+                      onChange={(e) => setFormBaseWidth(e.target.value)}
+                      placeholder="如 320"
+                      className="w-full px-3 py-2 rounded-xl bg-[#090c14] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-slate-400">基础高 px</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={4096}
+                      value={formBaseHeight}
+                      onChange={(e) => setFormBaseHeight(e.target.value)}
+                      placeholder="如 44"
+                      className="w-full px-3 py-2 rounded-xl bg-[#090c14] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2.5 pt-2">
@@ -441,7 +536,10 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
                           </div>
 
                           <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between text-[11px] text-slate-500">
-                            <span className="font-mono">创建人: {el.creator_ldap}</span>
+                            <span className="font-mono">
+                              创建人: {el.creator_ldap}
+                              {el.base_width && el.base_height ? ` · ${el.base_width}×${el.base_height}` : ''}
+                            </span>
                             {el.can_edit && (
                               <div
                                 className="flex items-center gap-1"

@@ -8,7 +8,7 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Literal, Optional
 
 from PIL import Image
 
@@ -168,14 +168,58 @@ def restore_workdir_from_version(user_ldap: str, project_id: str, version_num: i
     sync_baseline_to_workdir(user_ldap, project_id, version_num)
 
 
+def get_nas_deconstruct_dir(
+    user_ldap: str,
+    project_id: str,
+    kind: Literal["sources", "crops"],
+) -> Path:
+    if kind not in ("sources", "crops"):
+        raise ValueError("非法的拆解资源目录类型")
+    u = _assert_safe_segment(user_ldap, "user_ldap")
+    p = _assert_safe_segment(project_id, "project_id")
+    d = _assert_within(
+        settings.nas_path,
+        settings.nas_path / "workspaces" / u / p / "deconstruct" / kind,
+    )
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def get_nas_deconstruct_asset_path(
+    user_ldap: str,
+    project_id: str,
+    kind: Literal["sources", "crops"],
+    image_hash: str,
+) -> Path:
+    if not _SAFE_HASH_RE.match(image_hash):
+        raise ValueError("非法的拆解图片 Hash")
+    base = get_nas_deconstruct_dir(user_ldap, project_id, kind)
+    return _assert_within(base, base / f"{image_hash}.png")
+
+
+def resolve_project_asset_image_path(
+    user_ldap: str,
+    project_id: str,
+    image_hash: str,
+) -> Path:
+    """Resolve ./assets/<hash>.png from project-private crops first, then shared elements."""
+    if not _SAFE_HASH_RE.match(image_hash):
+        raise ValueError("非法的图元图片 Hash")
+    crop_path = get_nas_deconstruct_asset_path(user_ldap, project_id, "crops", image_hash)
+    if crop_path.exists():
+        return crop_path
+    return get_nas_element_image_path(image_hash)
+
+
 def prepare_run_element_snapshot(
     user_ldap: str,
     project_id: str,
     run_id: str,
     elements: Iterable[dict],
+    reference_image_hash: Optional[str] = None,
 ) -> tuple[Path, dict]:
     """
-    Snapshot selected elements (image + description) into:
+    Snapshot selected elements (shared or project-private crops) into:
       <workdir>/.context/elements/manifest.json
       <workdir>/.context/elements/<hash>.png
     Isolated from subsequent edits or soft-deletes in the shared library.
@@ -189,23 +233,37 @@ def prepare_run_element_snapshot(
     manifest_items = []
     for item in elements:
         img_hash = item["image_hash"]
-        src_png = get_nas_element_image_path(img_hash)
+        src_png = resolve_project_asset_image_path(user_ldap, project_id, img_hash)
         dst_png = ctx_dir / f"{img_hash}.png"
         if src_png.exists():
             shutil.copy2(src_png, dst_png)
-        manifest_items.append(
-            {
-                "element_id": item["element_id"],
-                "name": item["name"],
-                "category": item.get("category", "通用控件"),
-                "description": item["description"],
-                "image_hash": img_hash,
-                "local_image_path": f".context/elements/{img_hash}.png",
-                "export_asset_path": f"./assets/{img_hash}.png",
-            }
-        )
+        local_rel = f".context/elements/{img_hash}.png"
+        entry = {
+            "element_id": item["element_id"],
+            "source": item.get("source", "shared"),
+            "name": item["name"],
+            "category": item.get("category", "通用控件"),
+            "description": item["description"],
+            "appearance_desc": item.get("appearance_desc") or "",
+            "effect_desc": item.get("effect_desc") or "",
+            "interaction_desc": item.get("interaction_desc") or "",
+            "base_width": item.get("base_width"),
+            "base_height": item.get("base_height"),
+            "bbox_rel": item.get("bbox_rel"),
+            "image_hash": img_hash,
+            "local_path": local_rel,
+            "local_image_path": local_rel,
+            "export_asset_path": f"./assets/{img_hash}.png",
+        }
+        manifest_items.append(entry)
 
-    manifest = {"run_id": run_id, "elements": manifest_items}
+    manifest: dict = {"run_id": run_id, "elements": manifest_items}
+    if reference_image_hash and _SAFE_HASH_RE.match(reference_image_hash):
+        src_ref = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", reference_image_hash)
+        if src_ref.exists():
+            shutil.copy2(src_ref, ctx_dir / "reference_design.png")
+            manifest["reference_image_path"] = ".context/elements/reference_design.png"
+
     manifest_path = ctx_dir / "manifest.json"
     atomic_write_text(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2))
     return manifest_path, manifest

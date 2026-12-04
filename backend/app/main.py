@@ -6,7 +6,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import quote
 
 # Ensure strict ES module MIME types work reliably on Windows registries & minimal Linux images
@@ -34,8 +34,9 @@ from app.auth import (
     set_session_cookie,
 )
 from app.config import settings
-from app.crypto import encrypt_api_key, mask_api_key
+from app.crypto import decrypt_api_key, encrypt_api_key, mask_api_key
 from app.database import async_session_factory, get_db, init_db
+from app.deconstruct import crop_design_regions, extract_components_via_vision, normalize_design_image
 from app.models import Project, ProjectVersion, Run, SharedElement, UserSetting, utcnow
 from app.profiles import list_experiment_profiles
 from app.run_manager import run_manager
@@ -43,6 +44,14 @@ from app.sanitizer import sanitize_text
 from app.schemas import (
     AsrTranscribeOut,
     AttachedElementSnapshot,
+    CroppedAssetOut,
+    DeconstructCropOut,
+    DeconstructCropRequest,
+    DeconstructExtractOut,
+    DeconstructExtractRequest,
+    DeconstructImageOut,
+    DeconstructItemOut,
+    DeconstructPromoteRequest,
     ElementCreate,
     ElementOut,
     ElementUpdate,
@@ -69,12 +78,15 @@ from app.schemas import (
 )
 from app.seed_elements import seed_preset_elements
 from app.storage import (
+    atomic_write_bytes,
     atomic_write_text,
     commit_html_to_nas_version,
     delete_project_storage,
+    get_nas_deconstruct_asset_path,
     get_nas_element_image_path,
     get_project_workdir,
     read_nas_version_html,
+    resolve_project_asset_image_path,
     restore_workdir_from_version,
     save_immutable_element_image,
 )
@@ -148,6 +160,11 @@ def _serialize_element(e: SharedElement, current_user_ldap: str) -> ElementOut:
         category=e.category,
         purpose=getattr(e, "purpose", "") or e.description,
         behavior=getattr(e, "behavior", "") or "",
+        appearance_desc=getattr(e, "appearance_desc", None),
+        effect_desc=getattr(e, "effect_desc", None),
+        interaction_desc=getattr(e, "interaction_desc", None),
+        base_width=getattr(e, "base_width", None),
+        base_height=getattr(e, "base_height", None),
         description=e.description,
         image_hash=e.image_hash,
         image_url=f"/api/elements/assets/{e.image_hash}.png",
@@ -617,6 +634,11 @@ async def create_element(
         category=body.category.strip() or "通用控件",
         purpose=purpose_txt,
         behavior=behavior_txt,
+        appearance_desc=(body.appearance_desc.strip() if body.appearance_desc is not None else None),
+        effect_desc=(body.effect_desc.strip() if body.effect_desc is not None else None),
+        interaction_desc=(body.interaction_desc.strip() if body.interaction_desc is not None else None),
+        base_width=body.base_width,
+        base_height=body.base_height,
         description=desc_txt,
         image_hash=body.image_hash,
         nas_image_path=str(img_path),
@@ -652,6 +674,16 @@ async def update_element(
         el.purpose = body.purpose.strip()
     if body.behavior is not None:
         el.behavior = body.behavior.strip()
+    if body.appearance_desc is not None:
+        el.appearance_desc = body.appearance_desc.strip()
+    if body.effect_desc is not None:
+        el.effect_desc = body.effect_desc.strip()
+    if body.interaction_desc is not None:
+        el.interaction_desc = body.interaction_desc.strip()
+    if body.base_width is not None:
+        el.base_width = body.base_width
+    if body.base_height is not None:
+        el.base_height = body.base_height
     if body.description is not None:
         el.description = body.description.strip()
     elif body.purpose is not None or body.behavior is not None:
@@ -690,6 +722,205 @@ async def soft_delete_element(
     el.updated_at = utcnow()
     await db.commit()
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Phase 2.0: Design Draft Element Deconstruction (Minimal Set)
+# ---------------------------------------------------------------------------
+async def _require_owned_project(db: AsyncSession, project_id: str, user: UserInfo) -> Project:
+    proj = await db.get(Project, project_id)
+    if not proj or proj.owner_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+    return proj
+
+
+@app.post("/api/projects/{project_id}/deconstruct/image", response_model=DeconstructImageOut)
+async def upload_deconstruct_image(
+    project_id: str,
+    file: UploadFile = File(...),
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    raw = await file.read()
+    if len(raw) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="设计稿图片不能超过 5MB")
+    try:
+        raw_hash, source_hash, png_bytes, width, height = normalize_design_image(raw)
+        target = get_nas_deconstruct_asset_path(user.ldap_username, project_id, "sources", source_hash)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    if not target.exists():
+        atomic_write_bytes(target, png_bytes)
+
+    return DeconstructImageOut(
+        raw_hash=raw_hash,
+        source_hash=source_hash,
+        width=width,
+        height=height,
+        image_url=f"/api/projects/{project_id}/deconstruct/assets/sources/{source_hash}.png",
+        size_bytes=len(png_bytes),
+    )
+
+
+@app.get("/api/projects/{project_id}/deconstruct/assets/{kind}/{image_hash}.png")
+async def get_deconstruct_asset(
+    project_id: str,
+    kind: Literal["sources", "crops"],
+    image_hash: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    try:
+        path = get_nas_deconstruct_asset_path(user.ldap_username, project_id, kind, image_hash)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法的拆解图片标识")
+    if not path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="拆解图片不存在")
+    return FileResponse(
+        path,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
+
+
+@app.post("/api/projects/{project_id}/deconstruct/extract", response_model=DeconstructExtractOut)
+async def extract_deconstruct_components(
+    project_id: str,
+    body: DeconstructExtractRequest,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    try:
+        source_path = get_nas_deconstruct_asset_path(user.ldap_username, project_id, "sources", body.source_hash)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if not source_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿原图不存在，请重新上传")
+
+    # Resolve user BYOK key
+    user_setting = await db.get(UserSetting, user.ldap_username)
+    if user_setting:
+        try:
+            resolved_key = decrypt_api_key(user_setting.api_key_encrypted)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"API_KEY_REQUIRED: {exc}")
+    elif settings.require_byok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="API_KEY_REQUIRED: 请先在右上角配置您的个人 API Key 后再调用 AI 识别图元",
+        )
+    else:
+        resolved_key = settings.llm_api_key
+
+    png_bytes = source_path.read_bytes()
+    from PIL import Image as _PilImage
+    with _PilImage.open(source_path) as im:
+        width, height = im.size
+
+    model_id = (settings.locked_model_id or "claude-sonnet-4-6").strip()
+    try:
+        raw_items, latency_ms, repaired, warnings = await extract_components_via_vision(
+            png_bytes=png_bytes,
+            width=width,
+            height=height,
+            api_key=resolved_key,
+            gateway_base_url=settings.llm_gateway_base_url,
+            model_id=model_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    items = [DeconstructItemOut(**row) for row in raw_items]
+    return DeconstructExtractOut(
+        source_hash=body.source_hash,
+        width=width,
+        height=height,
+        items=items,
+        model=model_id,
+        latency_ms=latency_ms,
+        repaired=repaired,
+        warnings=warnings,
+    )
+
+
+@app.post("/api/projects/{project_id}/deconstruct/crop", response_model=DeconstructCropOut)
+async def crop_deconstruct_regions(
+    project_id: str,
+    body: DeconstructCropRequest,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    try:
+        source_path = get_nas_deconstruct_asset_path(user.ldap_username, project_id, "sources", body.source_hash)
+        crops_raw = crop_design_regions(source_path, body.items, user.ldap_username, project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    return DeconstructCropOut(
+        source_hash=body.source_hash,
+        crops=[CroppedAssetOut(**c) for c in crops_raw],
+    )
+
+
+@app.post("/api/projects/{project_id}/deconstruct/promote", response_model=ElementOut, status_code=status.HTTP_201_CREATED)
+async def promote_deconstruct_crop_to_shared(
+    project_id: str,
+    body: DeconstructPromoteRequest,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    try:
+        crop_path = get_nas_deconstruct_asset_path(user.ldap_username, project_id, "crops", body.crop_hash)
+        shared_path = get_nas_element_image_path(body.crop_hash)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    if not crop_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="私有裁片文件不存在，请先执行裁切")
+
+    if not shared_path.exists():
+        atomic_write_bytes(shared_path, crop_path.read_bytes())
+
+    app_txt = (body.appearance_desc or "").strip()
+    eff_txt = (body.effect_desc or "").strip()
+    int_txt = (body.interaction_desc or "").strip()
+    purpose_txt = (body.purpose or "").strip() or app_txt or body.name.strip()
+    behavior_parts = [p for p in [eff_txt, int_txt] if p]
+    behavior_txt = (body.behavior or "").strip() or "；".join(behavior_parts)
+    desc_txt = (body.description or "").strip() or (
+        f"{purpose_txt}；{behavior_txt}".strip("；") if (purpose_txt or behavior_txt) else body.name.strip()
+    )
+
+    el = SharedElement(
+        name=body.name.strip(),
+        category=body.category.strip() or "通用控件",
+        purpose=purpose_txt,
+        behavior=behavior_txt,
+        appearance_desc=app_txt or None,
+        effect_desc=eff_txt or None,
+        interaction_desc=int_txt or None,
+        base_width=body.base_width,
+        base_height=body.base_height,
+        description=desc_txt,
+        image_hash=body.crop_hash,
+        nas_image_path=str(shared_path),
+        creator_ldap=user.ldap_username,
+        version=1,
+        is_deleted=False,
+        is_preset=False,
+    )
+    db.add(el)
+    await db.commit()
+    await db.refresh(el)
+    return _serialize_element(el, user.ldap_username)
 
 
 # ---------------------------------------------------------------------------
@@ -733,6 +964,8 @@ async def create_run(
         base_version=body.base_version,
         auto_match_elements=body.auto_match_elements,
         profile_id=body.profile_id,
+        private_assets=[item.model_dump() for item in body.private_assets] if body.private_assets else None,
+        reference_image_hash=body.reference_image_hash,
     )
     res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == run.id))
     return _serialize_run(res.scalar_one())
@@ -986,7 +1219,11 @@ async def preview_version(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
 
     hashes = json.loads(ver.referenced_hashes or "[]")
-    inlined_html = build_preview_html(html, hashes)
+    inlined_html = build_preview_html(
+        html,
+        hashes,
+        asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, project_id, h),
+    )
     return HTMLResponse(content=inlined_html)
 
 
@@ -1056,7 +1293,13 @@ async def export_version_offline(
 
     html = read_nas_version_html(user.ldap_username, project_id, version_num)
     hashes = json.loads(ver.referenced_hashes or "[]")
-    data, media_type, filename = build_offline_export_package(html, proj.name, version_num, hashes)
+    data, media_type, filename = build_offline_export_package(
+        html,
+        proj.name,
+        version_num,
+        hashes,
+        asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, project_id, h),
+    )
     encoded = quote(filename)
     return Response(
         content=data,

@@ -82,6 +82,11 @@ async def init_db() -> None:
                 "elements": [
                     ("purpose", "TEXT NOT NULL DEFAULT ''"),
                     ("behavior", "TEXT NOT NULL DEFAULT ''"),
+                    ("appearance_desc", "TEXT"),
+                    ("effect_desc", "TEXT"),
+                    ("interaction_desc", "TEXT"),
+                    ("base_width", "INTEGER"),
+                    ("base_height", "INTEGER"),
                 ],
                 "runs": [
                     ("error_code", "VARCHAR(64)"),
@@ -99,6 +104,11 @@ async def init_db() -> None:
                 "ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS parent_version INTEGER NOT NULL DEFAULT 0;",
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT '';",
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS behavior TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE elements ADD COLUMN IF NOT EXISTS appearance_desc TEXT;",
+                "ALTER TABLE elements ADD COLUMN IF NOT EXISTS effect_desc TEXT;",
+                "ALTER TABLE elements ADD COLUMN IF NOT EXISTS interaction_desc TEXT;",
+                "ALTER TABLE elements ADD COLUMN IF NOT EXISTS base_width INTEGER;",
+                "ALTER TABLE elements ADD COLUMN IF NOT EXISTS base_height INTEGER;",
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS error_code VARCHAR(64);",
             ]
             for ddl in pg_ddls:

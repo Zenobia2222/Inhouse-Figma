@@ -1,0 +1,394 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import zipfile
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+import pytest_asyncio
+from PIL import Image
+
+TEST_ROOT = Path(__file__).resolve().parent / ".pytest_runtime"
+os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{(TEST_ROOT / 'test.db').as_posix()}")
+os.environ.setdefault("STORAGE_WORK_DIR", str((TEST_ROOT / "work").resolve()))
+os.environ.setdefault("STORAGE_NAS_DIR", str((TEST_ROOT / "nas").resolve()))
+os.environ.setdefault("CC_HOME_ROOT", str((TEST_ROOT / "cc_home").resolve()))
+os.environ.setdefault("AUTH_LDAP_ENABLED", "false")
+os.environ.setdefault("LDAP_MODE", "mock")
+os.environ.setdefault("REQUIRE_BYOK", "true")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.crypto import encrypt_api_key, mask_api_key
+from app.database import async_session_factory, engine, init_db
+from app.deconstruct import normalize_design_image
+from app.main import app
+from app.models import UserSetting
+from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
+from app.run_manager import run_manager
+from app.seed_elements import seed_preset_elements
+from app.storage import resolve_project_asset_image_path
+from app.validator import build_offline_export_package, build_preview_html, validate_html_artifact
+
+
+def _make_sample_png(width: int = 800, height: int = 600, color=(30, 64, 175, 255)) -> bytes:
+    img = Image.new("RGBA", (width, height), color)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_exif_rotated_jpeg(width: int = 400, height: int = 200) -> bytes:
+    # Create a 400x200 JPEG with EXIF orientation=6 (90 deg CW -> normalized should become 200x400)
+    img = Image.new("RGB", (width, height), (20, 120, 90))
+    exif = img.getexif()
+    exif[0x0112] = 6
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", exif=exif)
+    return buf.getvalue()
+
+
+def _make_animated_webp() -> bytes:
+    f1 = Image.new("RGBA", (64, 64), (255, 0, 0, 255))
+    f2 = Image.new("RGBA", (64, 64), (0, 255, 0, 255))
+    buf = io.BytesIO()
+    f1.save(buf, format="WEBP", save_all=True, append_images=[f2], duration=100, loop=0)
+    return buf.getvalue()
+
+
+@pytest_asyncio.fixture(scope="module", autouse=True)
+async def setup_deconstruct_env():
+    TEST_ROOT.mkdir(parents=True, exist_ok=True)
+    await init_db()
+    async with async_session_factory() as db:
+        await seed_preset_elements(db)
+        for uid, dummy_key in [
+            ("zhangsan", "sk-ant-test-zhangsan-123456"),
+            ("lisi", "sk-ant-test-lisi-123456"),
+        ]:
+            if not await db.get(UserSetting, uid):
+                db.add(
+                    UserSetting(
+                        user_ldap=uid,
+                        api_key_encrypted=encrypt_api_key(dummy_key),
+                        api_key_masked=mask_api_key(dummy_key),
+                    )
+                )
+        await db.commit()
+    yield
+    await engine.dispose()
+
+
+async def _login_client(username: str) -> httpx.AsyncClient:
+    transport = httpx.ASGITransport(app=app)
+    client = httpx.AsyncClient(transport=transport, base_url="http://testserver")
+    resp = await client.post("/api/auth/login", json={"username": username, "password": "123456"})
+    assert resp.status_code == 200
+    return client
+
+
+def test_image_normalization_security_checks():
+    # 1. Fake PNG header rejected
+    with pytest.raises(ValueError, match="文件头校验失败"):
+        normalize_design_image(b"not a real png file content at all!!")
+
+    # 2. Animated WebP rejected
+    with pytest.raises(ValueError, match="动态 WebP"):
+        normalize_design_image(_make_animated_webp())
+
+    # 3. Extreme long screenshot (> 5:1) rejected
+    with pytest.raises(ValueError, match="超长滚动截图"):
+        normalize_design_image(_make_sample_png(width=400, height=2500))
+
+    # 4. EXIF rotated JPEG normalized to transposed dimensions
+    raw_sha, norm_sha, png_bytes, w, h = normalize_design_image(_make_exif_rotated_jpeg(400, 200))
+    assert (w, h) == (200, 400)
+    assert raw_sha != norm_sha
+    assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+@pytest.mark.asyncio
+async def test_deconstruct_end_to_end_crop_isolation_promote_and_offline_zip():
+    zhangsan = await _login_client("zhangsan")
+    lisi = await _login_client("lisi")
+    try:
+        # 1. Create project
+        prj_resp = await zhangsan.post("/api/projects", json={"name": "Deconstruct E2E"})
+        assert prj_resp.status_code == 201
+        pid = prj_resp.json()["id"]
+
+        # 2. Record initial shared element count
+        before_elems = (await zhangsan.get("/api/elements")).json()
+        initial_count = len(before_elems)
+
+        # 3. Upload valid design PNG
+        design_png = _make_sample_png(800, 600)
+        up = await zhangsan.post(
+            f"/api/projects/{pid}/deconstruct/image",
+            files={"file": ("design.png", design_png, "image/png")},
+        )
+        assert up.status_code == 200
+        up_data = up.json()
+        source_hash = up_data["source_hash"]
+        assert up_data["width"] == 800 and up_data["height"] == 600
+
+        # 4. IDOR protection: lisi cannot access zhangsan's project assets or crop
+        idor_get = await lisi.get(f"/api/projects/{pid}/deconstruct/assets/sources/{source_hash}.png")
+        assert idor_get.status_code == 404
+
+        # 5. Mock AI extract with malformed first output + controlled 1-shot JSON repair
+        first_bad = httpx.Response(200, json={"content": [{"type": "text", "text": "not valid json {"}]})
+        repaired_ok = httpx.Response(
+            200,
+            json={
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "items": [
+                                    {
+                                        "name": "主筛选栏",
+                                        "category": "状态筛选",
+                                        "rect": {"x": 20, "y": 40, "w": 300, "h": 80},
+                                        "appearance_desc": "白色圆角条形栏",
+                                        "effect_desc": "按钮高亮",
+                                        "interaction_desc": "点击切换筛选状态",
+                                    }
+                                ]
+                            },
+                            ensure_ascii=False,
+                        ),
+                    }
+                ]
+            },
+        )
+        with patch("app.deconstruct._post_gateway_messages", new=AsyncMock(side_effect=[first_bad, repaired_ok])):
+            ext = await zhangsan.post(
+                f"/api/projects/{pid}/deconstruct/extract",
+                json={"source_hash": source_hash},
+            )
+        assert ext.status_code == 200
+        ext_data = ext.json()
+        assert ext_data["repaired"] is True
+        assert len(ext_data["items"]) == 1
+        assert ext_data["items"][0]["name"] == "主筛选栏"
+
+        # 6. Crop valid region -> must NOT pollute shared elements table
+        crop_resp = await zhangsan.post(
+            f"/api/projects/{pid}/deconstruct/crop",
+            json={
+                "source_hash": source_hash,
+                "items": [
+                    {
+                        "temp_id": "cmp_1",
+                        "name": "主筛选栏",
+                        "category": "状态筛选",
+                        "rect": {"x": 20, "y": 40, "w": 300, "h": 80},
+                        "appearance_desc": "白色圆角条形栏",
+                        "effect_desc": "按钮高亮",
+                        "interaction_desc": "点击切换筛选状态",
+                        "base_width": 300,
+                        "base_height": 80,
+                    }
+                ],
+            },
+        )
+        assert crop_resp.status_code == 200
+        crops = crop_resp.json()["crops"]
+        assert len(crops) == 1
+        crop_hash = crops[0]["crop_hash"]
+        assert crops[0]["width"] == 300 and crops[0]["height"] == 80
+        assert crops[0]["bbox_rel"]["x_pct"] == 2.5
+
+        # Shared elements table MUST remain untouched!
+        after_crop_elems = (await zhangsan.get("/api/elements")).json()
+        assert len(after_crop_elems) == initial_count
+
+        # 7. Out-of-bounds crop rejected cleanly
+        bad_crop = await zhangsan.post(
+            f"/api/projects/{pid}/deconstruct/crop",
+            json={
+                "source_hash": source_hash,
+                "items": [
+                    {
+                        "temp_id": "bad",
+                        "name": "越界框",
+                        "category": "通用控件",
+                        "rect": {"x": 700, "y": 40, "w": 200, "h": 80},
+                        "base_width": 200,
+                        "base_height": 80,
+                    }
+                ],
+            },
+        )
+        assert bad_crop.status_code == 400
+
+        # 8. Private crop PNG accessible only to owner
+        get_crop = await zhangsan.get(f"/api/projects/{pid}/deconstruct/assets/crops/{crop_hash}.png")
+        assert get_crop.status_code == 200
+        assert get_crop.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+        # 9. Validator + Preview + Offline ZIP seamlessly resolve project-private crop hash
+        sample_html = (
+            "<!DOCTYPE html><html><head><title>Crop Test</title></head>"
+            f"<body><main><h1>设计稿拆解高清裁片测试工作台</h1><img src=\"./assets/{crop_hash}.png\" alt=\"filter\"></main>"
+            "<script>window.__ok = true;</script></body></html>"
+        )
+        resolver = lambda h: resolve_project_asset_image_path("zhangsan", pid, h)
+        val = validate_html_artifact(sample_html, asset_resolver=resolver)
+        assert val.ok
+        assert crop_hash in val.referenced_hashes
+
+        preview = build_preview_html(val.normalized_html, val.referenced_hashes, asset_resolver=resolver)
+        assert "data:image/png;base64," in preview
+
+        zip_bytes, media_type, _ = build_offline_export_package(
+            val.normalized_html, "Deconstruct E2E", 1, val.referenced_hashes, asset_resolver=resolver
+        )
+        assert media_type == "application/zip"
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            assert "index.html" in zf.namelist()
+            assert f"assets/{crop_hash}.png" in zf.namelist()
+
+        # 10. Explicit promote copies to shared elements pool & creates SharedElement
+        promo = await zhangsan.post(
+            f"/api/projects/{pid}/deconstruct/promote",
+            json={
+                "crop_hash": crop_hash,
+                "name": "标准主筛选栏",
+                "category": "状态筛选",
+                "appearance_desc": "白色圆角条形栏",
+                "effect_desc": "按钮高亮",
+                "interaction_desc": "点击切换筛选状态",
+                "base_width": 300,
+                "base_height": 80,
+            },
+        )
+        assert promo.status_code == 201
+        promo_data = promo.json()
+        assert promo_data["name"] == "标准主筛选栏"
+        assert promo_data["base_width"] == 300
+        after_promote_elems = (await zhangsan.get("/api/elements")).json()
+        assert len(after_promote_elems) == initial_count + 1
+    finally:
+        await zhangsan.aclose()
+        await lisi.aclose()
+
+
+@pytest.mark.asyncio
+async def test_run_with_private_assets_injects_manifest_and_exports_zip():
+    zhangsan = await _login_client("zhangsan")
+    try:
+        prj = (await zhangsan.post("/api/projects", json={"name": "Private Asset Run"})).json()
+        pid = prj["id"]
+        design_png = _make_sample_png(640, 480)
+        up = (
+            await zhangsan.post(
+                f"/api/projects/{pid}/deconstruct/image",
+                files={"file": ("panel.png", design_png, "image/png")},
+            )
+        ).json()
+        source_hash = up["source_hash"]
+
+        crop_res = (
+            await zhangsan.post(
+                f"/api/projects/{pid}/deconstruct/crop",
+                json={
+                    "source_hash": source_hash,
+                    "items": [
+                        {
+                            "temp_id": "c1",
+                            "name": "患者扫描面板",
+                            "category": "数据展示",
+                            "rect": {"x": 10, "y": 10, "w": 200, "h": 150},
+                            "appearance_desc": "深色扫描卡片",
+                            "effect_desc": "边框高亮",
+                            "interaction_desc": "点击选择扫描序列",
+                            "base_width": 200,
+                            "base_height": 150,
+                        }
+                    ],
+                },
+            )
+        ).json()
+        crop = crop_res["crops"][0]
+        crop_hash = crop["crop_hash"]
+
+        seen_manifests: list[dict] = []
+
+        class CapturePrivateRunner(BaseAgentRunner):
+            engine_name = "capture_private"
+
+            async def run(self, ctx: AgentRunContext, emit: TraceCallback) -> str:
+                seen_manifests.append(ctx.elements_manifest)
+                await emit("thinking", "running", "读取私有图元清单", "", 10)
+                (ctx.project_dir / "index.html").write_text(
+                    "<!DOCTYPE html><html><head><title>P2 Run</title></head>"
+                    f"<body><main><h1>患者扫描面板高保真交互原型工作台</h1><img src=\"./assets/{crop_hash}.png\"></main>"
+                    "<script>document.body.dataset.ready='1';</script></body></html>",
+                    encoding="utf-8",
+                )
+                return "mock-session-p2"
+
+        runner = CapturePrivateRunner()
+        with patch("app.run_manager.get_agent_runner", return_value=runner):
+            run_resp = await zhangsan.post(
+                f"/api/projects/{pid}/runs",
+                json={
+                    "prompt": "按拆解的患者扫描面板生成原型",
+                    "element_ids": [],
+                    "private_assets": [
+                        {
+                            "crop_hash": crop_hash,
+                            "name": "患者扫描面板",
+                            "category": "数据展示",
+                            "appearance_desc": "深色扫描卡片",
+                            "effect_desc": "边框高亮",
+                            "interaction_desc": "点击选择扫描序列",
+                            "base_width": 200,
+                            "base_height": 150,
+                            "bbox_rel": crop["bbox_rel"],
+                        }
+                    ],
+                    "reference_image_hash": source_hash,
+                    "auto_match_elements": True,
+                },
+            )
+            assert run_resp.status_code == 202
+            run_id = run_resp.json()["id"]
+            # Wait for background task to finish
+            for _ in range(40):
+                detail = (await zhangsan.get(f"/api/projects/{pid}/runs")).json()[-1]
+                if detail["status"] != "running":
+                    break
+                import asyncio
+                await asyncio.sleep(0.05)
+            assert detail["status"] == "success"
+            assert detail["result_version"] == 1
+            assert len(detail["attached_elements"]) == 1
+            assert detail["attached_elements"][0]["source"] == "private_crop"
+
+        # Verify manifest had both the cropped element + global reference image
+        assert len(seen_manifests) == 1
+        assert seen_manifests[0]["reference_image_path"] == ".context/elements/reference_design.png"
+        assert seen_manifests[0]["elements"][0]["source"] == "private_crop"
+        assert seen_manifests[0]["elements"][0]["interaction_desc"] == "点击选择扫描序列"
+
+        # Verify online preview & offline export both work for private crop V1
+        prev_resp = await zhangsan.get(f"/api/projects/{pid}/versions/1/preview")
+        assert prev_resp.status_code == 200
+        assert "data:image/png;base64," in prev_resp.text
+
+        exp_resp = await zhangsan.get(f"/api/projects/{pid}/versions/1/export")
+        assert exp_resp.status_code == 200
+        assert exp_resp.headers["content-type"].startswith("application/zip")
+        with zipfile.ZipFile(io.BytesIO(exp_resp.content), "r") as zf:
+            assert f"assets/{crop_hash}.png" in zf.namelist()
+    finally:
+        await zhangsan.aclose()

@@ -21,7 +21,9 @@ from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
 from app.storage import (
     commit_html_to_nas_version,
+    get_nas_deconstruct_asset_path,
     prepare_run_element_snapshot,
+    resolve_project_asset_image_path,
     restore_workdir_from_version,
     sync_baseline_to_workdir,
 )
@@ -190,6 +192,8 @@ class ConcurrentRunManager:
         base_version: Optional[int] = None,
         auto_match_elements: bool = True,
         profile_id: Optional[str] = "clinical-dark",
+        private_assets: Optional[list[dict]] = None,
+        reference_image_hash: Optional[str] = None,
     ) -> Run:
         # 1. Verify project ownership
         proj = await db.get(Project, project_id)
@@ -226,8 +230,47 @@ class ConcurrentRunManager:
                     detail=f"指定的基线版本 V{effective_baseline} 不存在",
                 )
 
-        # 4. Resolve selected or auto-matched shared elements (US-04 single-phase; Claude Sonnet supports vision natively)
+        # 4. Resolve selected / auto-matched shared elements + project-private deconstructed assets
         supports_vision = True
+        raw_private = list(private_assets or [])
+        if len(element_ids) + len(raw_private) > 12:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="单轮最多挂载 12 个图元（共享图元与设计稿私有裁片合计）",
+            )
+
+        validated_private: list[dict] = []
+        for idx, pa in enumerate(raw_private):
+            crop_hash = str(pa.get("crop_hash") or "").strip().lower()
+            try:
+                crop_path = get_nas_deconstruct_asset_path(user_ldap, project_id, "crops", crop_hash)
+            except ValueError:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法的私有图元裁片 Hash")
+            if not crop_path.exists():
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="部分私有图元裁片文件不存在，请重新裁切")
+            app_desc = str(pa.get("appearance_desc") or "").strip()
+            eff_desc = str(pa.get("effect_desc") or "").strip()
+            int_desc = str(pa.get("interaction_desc") or "").strip()
+            desc_parts = [p for p in [app_desc, eff_desc, int_desc] if p]
+            validated_private.append(
+                {
+                    "element_id": f"crop_{crop_hash[:12]}_{idx}",
+                    "source": "private_crop",
+                    "name": str(pa.get("name") or "拆解图元").strip()[:60],
+                    "category": str(pa.get("category") or "设计稿拆解").strip()[:48],
+                    "description": "；".join(desc_parts) if desc_parts else str(pa.get("name") or "拆解图元"),
+                    "appearance_desc": app_desc,
+                    "effect_desc": eff_desc,
+                    "interaction_desc": int_desc,
+                    "base_width": pa.get("base_width"),
+                    "base_height": pa.get("base_height"),
+                    "bbox_rel": pa.get("bbox_rel"),
+                    "image_hash": crop_hash,
+                    "image_url": f"/api/projects/{project_id}/deconstruct/assets/crops/{crop_hash}.png",
+                    "auto_matched": False,
+                }
+            )
+
         selected_elements: list[SharedElement] = []
         was_auto_matched = False
         if element_ids:
@@ -241,7 +284,7 @@ class ConcurrentRunManager:
             for eid in element_ids[:12]:
                 if eid in by_id:
                     selected_elements.append(by_id[eid])
-        elif auto_match_elements:
+        elif auto_match_elements and not validated_private:
             res = await db.execute(
                 select(SharedElement).where(SharedElement.is_deleted == False)  # noqa: E712
             )
@@ -250,27 +293,33 @@ class ConcurrentRunManager:
                 selected_elements = matched
                 was_auto_matched = True
 
+        shared_snapshots = [
+            {
+                "element_id": e.id,
+                "source": "shared",
+                "name": e.name,
+                "category": e.category,
+                "description": e.purpose or e.description,
+                "appearance_desc": getattr(e, "appearance_desc", None),
+                "effect_desc": getattr(e, "effect_desc", None),
+                "interaction_desc": getattr(e, "interaction_desc", None),
+                "base_width": getattr(e, "base_width", None),
+                "base_height": getattr(e, "base_height", None),
+                "image_hash": e.image_hash,
+                "image_url": f"/api/elements/assets/{e.image_hash}.png",
+                "auto_matched": was_auto_matched,
+            }
+            for e in selected_elements
+        ]
+        all_snapshots = shared_snapshots + validated_private
+
         # 5. ATOMIC compare-and-swap project mutex lock FIRST so duplicate clicks never burn global slots
         run = Run(
             project_id=project_id,
             user_ldap=user_ldap,
             prompt=prompt.strip(),
             element_ids=json.dumps([e.id for e in selected_elements], ensure_ascii=False),
-            element_snapshots_json=json.dumps(
-                [
-                    {
-                        "element_id": e.id,
-                        "name": e.name,
-                        "category": e.category,
-                        "description": e.purpose or e.description,
-                        "image_hash": e.image_hash,
-                        "image_url": f"/api/elements/assets/{e.image_hash}.png",
-                        "auto_matched": was_auto_matched,
-                    }
-                    for e in selected_elements
-                ],
-                ensure_ascii=False,
-            ),
+            element_snapshots_json=json.dumps(all_snapshots, ensure_ascii=False),
             baseline_version=effective_baseline,
             status="running",
         )
@@ -329,13 +378,20 @@ class ConcurrentRunManager:
 
         elem_dicts = [
             {
-                "element_id": e.id,
-                "name": e.name,
-                "category": e.category,
-                "description": (f"{e.purpose}；{e.behavior}".strip("；") if (e.purpose or e.behavior) else e.description),
-                "image_hash": e.image_hash,
+                "element_id": item["element_id"],
+                "source": item.get("source", "shared"),
+                "name": item["name"],
+                "category": item.get("category", "通用控件"),
+                "description": item.get("description", ""),
+                "appearance_desc": item.get("appearance_desc"),
+                "effect_desc": item.get("effect_desc"),
+                "interaction_desc": item.get("interaction_desc"),
+                "base_width": item.get("base_width"),
+                "base_height": item.get("base_height"),
+                "bbox_rel": item.get("bbox_rel"),
+                "image_hash": item["image_hash"],
             }
-            for e in selected_elements
+            for item in all_snapshots
         ]
 
         # Focus revert note when branching from an older version Vk < current_version
@@ -358,6 +414,7 @@ class ConcurrentRunManager:
                 session_id=proj.session_id,
                 pending_revert_note=revert_note,
                 elem_dicts=elem_dicts,
+                reference_image_hash=reference_image_hash,
                 engine_type=engine_type,
                 protocol=protocol,
                 model_name=model_name,
@@ -417,6 +474,7 @@ class ConcurrentRunManager:
         profile_id: str = "clinical-dark",
         plugin_dir=None,
         profile_skill_prompt: str = "",
+        reference_image_hash: Optional[str] = None,
     ) -> None:
         self._seq_counters[run_id] = 0
         self._seq_locks[run_id] = asyncio.Lock()
@@ -440,7 +498,13 @@ class ConcurrentRunManager:
         try:
             # Step 1: Sync baseline from NAS to fixed local SSD workdir + snapshot elements
             workdir = sync_baseline_to_workdir(user_ldap, project_id, baseline_version)
-            _, manifest = prepare_run_element_snapshot(user_ldap, project_id, run_id, elem_dicts)
+            _, manifest = prepare_run_element_snapshot(
+                user_ldap,
+                project_id,
+                run_id,
+                elem_dicts,
+                reference_image_hash=reference_image_hash,
+            )
             from pathlib import Path as _Path
             user_home_dir = _Path(settings.cc_home_root) / user_ldap
             user_home_dir.mkdir(parents=True, exist_ok=True)
@@ -491,7 +555,10 @@ class ConcurrentRunManager:
 
             raw_html = index_file.read_text(encoding="utf-8", errors="replace")
             bundled_html, bundled_files = bundle_local_workspace_html(raw_html, workdir)
-            validation = validate_html_artifact(bundled_html)
+            validation = validate_html_artifact(
+                bundled_html,
+                asset_resolver=lambda h: resolve_project_asset_image_path(user_ldap, project_id, h),
+            )
             val_ms = int((time.monotonic() - val_start) * 1000)
 
             if not validation.ok:
