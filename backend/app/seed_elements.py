@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import SharedElement
-from app.storage import save_immutable_element_image
+from app.storage import get_nas_element_image_path, save_immutable_element_image
 
 
 def _draw_rounded_rect(draw: ImageDraw.ImageDraw, xy, radius, fill=None, outline=None, width=1):
@@ -204,13 +204,28 @@ PRESET_ELEMENTS = [
 
 
 async def seed_preset_elements(session: AsyncSession) -> None:
-    existing = await session.execute(
+    res = await session.execute(
         select(SharedElement).where(SharedElement.is_preset == True)  # noqa: E712
     )
-    if existing.scalars().first() is not None:
-        return
+    by_name = {el.name: el for el in res.scalars().all()}
+    dirty = False
 
     for spec in PRESET_ELEMENTS:
+        existing_el = by_name.get(spec["name"])
+        if existing_el is not None:
+            needs_heal = False
+            try:
+                needs_heal = not get_nas_element_image_path(existing_el.image_hash).exists()
+            except ValueError:
+                needs_heal = True
+            if needs_heal:
+                png_bytes = _render_schematic(spec["kind"])
+                img_hash, nas_path, _, _, _ = save_immutable_element_image(png_bytes)
+                existing_el.image_hash = img_hash
+                existing_el.nas_image_path = str(nas_path)
+                dirty = True
+            continue
+
         png_bytes = _render_schematic(spec["kind"])
         img_hash, nas_path, _, _, _ = save_immutable_element_image(png_bytes)
         el = SharedElement(
@@ -225,4 +240,7 @@ async def seed_preset_elements(session: AsyncSession) -> None:
             is_preset=True,
         )
         session.add(el)
-    await session.commit()
+        dirty = True
+
+    if dirty:
+        await session.commit()
