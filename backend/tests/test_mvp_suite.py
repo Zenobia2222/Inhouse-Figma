@@ -397,10 +397,15 @@ async def test_us05_us06_validation_gate_rollback_revert_and_timeout():
         orig_session = p1["session_id"]
         assert orig_session
 
-        # Single HTML export check
+        # Unified offline ZIP export check (even without image assets -> index.html inside ZIP)
         exp_v1 = await client.get(f"/api/projects/{pid}/versions/1/export")
-        assert "text/html" in exp_v1.headers["content-type"]
-        assert "Content-Security-Policy" in exp_v1.text
+        assert exp_v1.status_code == 200
+        assert "application/zip" in exp_v1.headers["content-type"]
+        with zipfile.ZipFile(io.BytesIO(exp_v1.content)) as zf:
+            assert "index.html" in zf.namelist()
+            exported_html = zf.read("index.html").decode("utf-8")
+            assert "Content-Security-Policy" in exported_html
+            assert "VERSION_ONE" in exported_html
 
         # 2. Invalid external CDN HTML -> validation FAILS -> auto rollback to V1!
         bad_html = "<!DOCTYPE html><html><head><script src='https://cdn.evil.com/x.js'></script></head><body>BAD</body></html>"

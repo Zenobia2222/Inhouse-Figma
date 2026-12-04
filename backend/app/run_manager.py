@@ -250,16 +250,7 @@ class ConcurrentRunManager:
                 selected_elements = matched
                 was_auto_matched = True
 
-        # 5. Non-blocking global concurrency slot check (AC-22: fast 429 TOO_MANY_REQUESTS)
-        async with self._slot_lock:
-            if self._active_slots >= settings.max_concurrent_runs:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail=f"TOO_MANY_REQUESTS: 当前并发请求已达上限（{settings.max_concurrent_runs}），请稍后重试",
-                )
-            self._active_slots += 1
-
-        # 6. ATOMIC compare-and-swap project mutex lock (multi-tab / concurrent-safe!)
+        # 5. ATOMIC compare-and-swap project mutex lock FIRST so duplicate clicks never burn global slots
         run = Run(
             project_id=project_id,
             user_ldap=user_ldap,
@@ -284,7 +275,7 @@ class ConcurrentRunManager:
             status="running",
         )
 
-        # Acquire lock atomically in DB before inserting run
+        # Acquire project lock atomically in DB before taking a global concurrency slot
         lock_stmt = (
             update(Project)
             .where(
@@ -301,16 +292,30 @@ class ConcurrentRunManager:
         lock_result = await db.execute(lock_stmt)
         if lock_result.rowcount == 0:
             await db.rollback()
-            async with self._slot_lock:
-                self._active_slots = max(0, self._active_slots - 1)
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="该项目已有 AI 任务正在运行中，禁止重复提交，请等待当前任务完成或手动停止。",
             )
 
-        db.add(run)
-        await db.commit()
-        await db.refresh(run)
+        # 6. Non-blocking global concurrency slot check (AC-22: fast 429 TOO_MANY_REQUESTS)
+        async with self._slot_lock:
+            if self._active_slots >= settings.max_concurrent_runs:
+                await db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=f"TOO_MANY_REQUESTS: 当前并发请求已达上限（{settings.max_concurrent_runs}），请稍后重试",
+                )
+            self._active_slots += 1
+
+        try:
+            db.add(run)
+            await db.commit()
+            await db.refresh(run)
+        except Exception:
+            await db.rollback()
+            async with self._slot_lock:
+                self._active_slots = max(0, self._active_slots - 1)
+            raise
 
         # Prepare runtime snapshot parameters from single-source-of-truth root .env
         engine_type = "cc_cli"
