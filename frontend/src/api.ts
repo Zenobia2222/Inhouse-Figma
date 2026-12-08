@@ -1,7 +1,13 @@
 import type {
+  CroppedAssetOut,
+  DeconstructCropOut,
+  DeconstructExtractOut,
+  DeconstructImageOut,
+  DeconstructItem,
   ElementUploadOut,
   ExperimentProfile,
   ImportHtmlOut,
+  PrivateAssetIn,
   Project,
   ProjectVersion,
   RunDonePayload,
@@ -127,6 +133,11 @@ export const api = {
     category: string
     description: string
     image_hash: string
+    appearance_desc?: string
+    effect_desc?: string
+    interaction_desc?: string
+    base_width?: number | null
+    base_height?: number | null
   }) =>
     request<SharedElement>('/api/elements', {
       method: 'POST',
@@ -139,6 +150,11 @@ export const api = {
       category?: string
       description?: string
       image_hash?: string
+      appearance_desc?: string
+      effect_desc?: string
+      interaction_desc?: string
+      base_width?: number | null
+      base_height?: number | null
     },
   ) =>
     request<SharedElement>(`/api/elements/${id}`, {
@@ -147,6 +163,44 @@ export const api = {
     }),
   deleteElement: (id: string) =>
     request<{ ok: boolean }>(`/api/elements/${id}`, { method: 'DELETE' }),
+
+  // Phase 2.0: Design Draft Element Deconstruction
+  uploadDeconstructImage: (projectId: string, file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<DeconstructImageOut>(`/api/projects/${projectId}/deconstruct/image`, {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  extractDeconstructItems: (projectId: string, sourceHash: string, signal?: AbortSignal) =>
+    request<DeconstructExtractOut>(`/api/projects/${projectId}/deconstruct/extract`, {
+      method: 'POST',
+      body: JSON.stringify({ source_hash: sourceHash }),
+      signal,
+    }),
+  cropDeconstructItems: (projectId: string, sourceHash: string, items: DeconstructItem[]) =>
+    request<DeconstructCropOut>(`/api/projects/${projectId}/deconstruct/crop`, {
+      method: 'POST',
+      body: JSON.stringify({ source_hash: sourceHash, items }),
+    }),
+  promoteDeconstructCrop: (
+    projectId: string,
+    payload: {
+      crop_hash: string
+      name: string
+      category: string
+      appearance_desc: string
+      effect_desc: string
+      interaction_desc: string
+      base_width?: number
+      base_height?: number
+    },
+  ) =>
+    request<SharedElement>(`/api/projects/${projectId}/deconstruct/promote`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   // Runs
   listRuns: (projectId: string) => request<RunItem[]>(`/api/projects/${projectId}/runs`),
@@ -161,6 +215,8 @@ export const api = {
       base_version?: number
       auto_match_elements?: boolean
       profile_id?: string
+      private_assets?: PrivateAssetIn[]
+      reference_image_hash?: string | null
     },
   ) =>
     request<RunItem>(`/api/projects/${projectId}/runs`, {
@@ -168,6 +224,8 @@ export const api = {
       body: JSON.stringify({
         prompt,
         element_ids,
+        private_assets: opts?.private_assets ?? [],
+        reference_image_hash: opts?.reference_image_hash ?? null,
         base_version: opts?.base_version,
         auto_match_elements: opts?.auto_match_elements ?? true,
         profile_id: opts?.profile_id ?? 'clinical-dark',

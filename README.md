@@ -12,6 +12,8 @@
   - 开发/Linux 裸机验收模板：[`.env.dev.example`](./.env.dev.example)
   - 生产 Docker Compose 模板：[`.env.prod.example`](./.env.prod.example)
 - **企业 AD 认证与空间隔离**：支持 AD LDAP 两步 `Search + Bind`（本地调试支持 `AUTH_LDAP_ENABLED=false` Mock 模式），`HttpOnly` JWT Cookie 鉴权，个人项目数据与 SSD `/data/work/{uid}/{pid}`、`/data/cc_home/{uid}` 物理隔离。
+- **Agent 工具白名单**：`AGENT_ALLOWED_TOOLS`（默认 `Read,Write,Edit,Glob,Grep`）控制 `cc_cli` 可调用的工具集合，由 `run_manager.py` 在每次调用时读取；无 Bash/Web，禁止越权执行或联网。
+- **内网 ASR（可选）**：`ASR_BASE_URL` 留空时语音输入接口返回 `ASR_UNAVAILABLE` 并提示改用文字输入，不影响其余功能；配置后走 OpenAI 兼容 `/v1/audio/transcriptions`。
 - **个人 BYOK 加密托管**：员工自助配置个人 API Key（Fernet 对称加密存 `user_settings`，全程掩码脱敏零明文回显）。
 - **共享图元库与单段自动直用**：图元按 SHA-256 落盘 NAS 共享池，支持手动点选或单段自动匹配直出、对话留痕及一键剔除重跑。
 - **双维风格与离线导出**：4 套前端外壳 × 5 套语义配色 + 3 套只读 CC Plugin（`clinical-dark` / `industrial-light` / `standard-balanced`）；导出统一输出 `{project}_V{n}_offline.zip`（含断网 CSP 与 `assets/`）。
@@ -47,6 +49,14 @@ ENV_FILE=.env.dev uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reloa
 
 ---
 
+## 常见坑排查
+
+- **`claude` 命令解析到错误版本**：若本机已用其他方式（如个人工作用的 Claude Code CLI）安装过 `claude`，`PATH` 顺序不对会导致后端 `cc_cli` runner 调到错误的二进制（`shutil.which("claude")` 按 `PATH` 顺序取第一个匹配）。启动前务必执行 `export PATH="$(dirname "$(nvm which 22)")":$PATH`，确保 nvm 安装的那份排在最前，并用 `which claude` 确认路径。
+- **改了 `.env.dev` 后接口没生效**：后端进程不会自动重新读取环境变量文件，需重启进程（`--reload` 只监听 Python 代码变化，不含 `.env.dev`）。
+- **`ModelConfig` / `/api/config/model` 已不存在**：锁定架构下模型完全由 `LOCKED_MODEL_ID` + `LLM_GATEWAY_BASE_URL` 决定，无需、也无法通过数据库或管理接口切换模型。
+
+---
+
 ## 默认演示账号（Mock LDAP 模式）
 
 > 仅当 `AUTH_LDAP_ENABLED=false` 时生效，生产开启企业 AD LDAP 后自动禁用（定义见 `backend/app/config.py`）。
@@ -70,4 +80,5 @@ ENV_FILE=.env.dev uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reloa
 | [04-Phase1-DesignSpec.md](./docs/04-Phase1-DesignSpec.md) | 三环境矩阵、L1/L2/L3 配置分层、6 表 ER 图与完整字段字典、CLI 固化参数与 API 契约（`v1.0`） |
 | [05-Phase1-验收标准与测试清单.md](./docs/05-Phase1-验收标准与测试清单.md) | Phase 1 准出门禁、`AC-01 ~ AC-23` 验收用例与 10 分钟演示脚本 |
 | [06-Phase1-Milestones与开发排期.md](./docs/06-Phase1-Milestones与开发排期.md) | M0 ~ M4 里程碑任务拆解与 Exit Gate |
+| [10-架构与部署Handoff.md](./docs/10-架构与部署Handoff.md) | 部署架构图、代码模块图、核心生成流程图、从零部署检查清单与环境变量速查，面向接手同事 |
 | [ProtoForge-Milestone规划.md](./docs/ProtoForge-Milestone规划.md) | v0.1 ~ v1.0 演进规划、已锁定架构决策与内网迁移解耦红线 |

@@ -33,7 +33,7 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
         (
             "【抗截断模块化写入规范（务必遵守）】\n"
             "1. 新建原型时拆分为 4 个精炼小文件分别用 `Write` 落盘：`styles.css`、`data.js`、`app.js`、`index.html`（通过 `<link rel=\"stylesheet\" href=\"styles.css\">` 和 `<script src=\"data.js\"></script><script src=\"app.js\"></script>` 引入，宿主系统会自动内联打包为 100% 离线单文件 HTML）。\n"
-            "2. 医疗影像（MRI/CT 定位像、断层图、窗宽窗位）与复杂图表优先使用 `<canvas>` 2D API 在 `app.js` 中程序化渲染，禁止手写超长原始 SVG 路径。\n"
+            "2. 【素材优先】若本轮挂载了真实视觉图元（医疗影像、头像、插画、吉祥物、图标、复杂图形等），**必须直接用 `<img src=\"./assets/<hash>.png\">` 嵌入对应高清裁片，严禁用 `<canvas>`、简笔 SVG 或 CSS 重画替代**；仅当没有对应图片素材时，医疗影像与复杂图表才用 `<canvas>` 2D API 在 `app.js` 中程序化渲染，禁止手写超长原始 SVG 路径。首屏默认展示信息饱满、可直接点击的核心活跃交互态，不要首屏只留空框。\n"
             "3. 严格离线零外链：禁止任何 `http://`、`https://` 或 `//` 外部脚本、样式、字体或图片链接；禁止留下占位符。\n"
             f"4. 目标视口 `{ctx.viewport_width}x{ctx.viewport_height}`，使用真实中文业务数据与完整可点击交互，无 JS 运行时报错。\n"
             "5. **落盘即结束（严禁循环微调）**：写完 `styles.css`、`data.js`、`app.js`、`index.html` 后，**必须立刻输出 2 句简短中文总结并结束本轮**，严禁反复 `Read`/`Edit` 润色同一文件。"
@@ -53,10 +53,31 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
 
     if ctx.elements_manifest and ctx.elements_manifest.get("elements"):
         elem_lines = []
-        for item in ctx.elements_manifest["elements"]:
+        if ctx.elements_manifest.get("reference_image_path"):
             elem_lines.append(
-                f"- 图元「{item.get('name')}」({item.get('category')}): {item.get('description')} "
-                f"| 本地快照: `{item.get('local_path')}` | 若直接展示图片请用 `<img src=\"./assets/{item.get('image_hash')}.png\">`"
+                f"- 设计稿整图参考: `{ctx.elements_manifest['reference_image_path']}` (请结合以下精确图元还原整体排版与交互)"
+            )
+        for item in ctx.elements_manifest["elements"]:
+            local_rel = item.get("local_image_path") or item.get("local_path") or f".context/elements/{item.get('image_hash')}.png"
+            extra_bits: list[str] = []
+            if item.get("appearance_desc"):
+                extra_bits.append(f"外观: {item['appearance_desc']}")
+            if item.get("effect_desc"):
+                extra_bits.append(f"效果: {item['effect_desc']}")
+            if item.get("interaction_desc"):
+                extra_bits.append(f"交互: {item['interaction_desc']}")
+            if item.get("base_width") and item.get("base_height"):
+                extra_bits.append(f"基准Size: {item['base_width']}×{item['base_height']}px")
+            bbox_rel = item.get("bbox_rel")
+            if isinstance(bbox_rel, dict):
+                extra_bits.append(
+                    f"原图相对位置: left {bbox_rel.get('x_pct')}%, top {bbox_rel.get('y_pct')}%, "
+                    f"w {bbox_rel.get('w_pct')}%, h {bbox_rel.get('h_pct')}%"
+                )
+            extra_text = f" | {' ; '.join(extra_bits)}" if extra_bits else ""
+            elem_lines.append(
+                f"- 图元「{item.get('name')}」({item.get('category')}, {item.get('source', 'shared')}): {item.get('description')}{extra_text} "
+                f"| 本地快照: `{local_rel}` | 若直接展示图片请用 `<img src=\"./assets/{item.get('image_hash')}.png\">`"
             )
         parts.append(
             "【本轮挂载的团队共享图元】\n请先使用 `Read` 查看 `.context/elements/manifest.json` 及对应示意图 PNG：\n"

@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 from PIL import Image, ImageDraw
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import SharedElement
-from app.storage import get_nas_element_image_path, save_immutable_element_image
+from app.storage import (
+    get_nas_element_image_path,
+    get_nas_element_image_variant_path,
+    save_immutable_element_image,
+)
+
+CLINICAL_PRESET_ASSETS_DIR = Path(__file__).resolve().parent / "preset_assets" / "clinical"
 
 
 def _draw_rounded_rect(draw: ImageDraw.ImageDraw, xy, radius, fill=None, outline=None, width=1):
@@ -202,36 +209,153 @@ PRESET_ELEMENTS = [
     },
 ]
 
+CLINICAL_PRESET_ELEMENTS = [
+    {
+        "asset_file": "protocol_done.png",
+        "name": "协议卡片（完成）",
+        "category": "临床场景",
+        "description": "MRI 扫描协议队列中的已完成状态卡片，包含已完成绿色标识、序列名称与采集完成信息。",
+        "appearance_desc": "深色磨砂圆角协议卡片，顶部/右侧带有已完成状态标识、序列标题与关键扫描参数信息。",
+        "effect_desc": "悬停边框微亮，点击呈现选中高亮态。",
+        "interaction_desc": "点击选中该已完成序列并在主视窗查看重建图像，支持右键/菜单操作复扫或查看参数。",
+    },
+    {
+        "asset_file": "protocol_done_qc_error.png",
+        "name": "协议卡片（完成·质控异常）",
+        "category": "临床场景",
+        "description": "MRI 扫描协议队列中的已完成但存在图像质控异常的告警卡片，高亮提示运动伪影或质控未通过。",
+        "appearance_desc": "深色圆角协议卡片，带有醒目橙红/黄色质控异常警示徽标与告警边框高亮。",
+        "effect_desc": "告警边框与徽标常亮提示，悬停增强告警阴影反馈。",
+        "interaction_desc": "点击展开质控异常原因说明，提供「一键复扫」或「忽略继续」等临床决策入口。",
+    },
+    {
+        "asset_file": "protocol_pending.png",
+        "name": "协议卡片（待扫描）",
+        "category": "临床场景",
+        "description": "MRI 扫描协议队列中的待执行状态卡片，展示尚未开始的序列名称与预计扫描时长。",
+        "appearance_desc": "深灰低对比度圆角协议卡片，呈待执行静默态，展示序列名与预计耗时。",
+        "effect_desc": "悬停卡片底色微亮并显示可拖拽/可点击反馈。",
+        "interaction_desc": "点击可预设该序列扫描参数，支持拖动调整队列执行顺序或单独跳过。",
+    },
+    {
+        "asset_file": "protocol_scanning.png",
+        "name": "协议卡片（扫描中）",
+        "category": "临床场景",
+        "description": "MRI 扫描协议队列中的当前正在采集状态卡片，带高亮运行边框与实时扫描进度条。",
+        "appearance_desc": "青蓝色高亮边框的激活态协议卡片，内部包含实时扫描进度条、剩余倒计时与序列参数。",
+        "effect_desc": "边框带微弱呼吸发光或进度条动态推进效果，明确区分当前活跃采集任务。",
+        "interaction_desc": "点击聚焦当前采集序列参数，联动顶部/底部扫描控制栏支持暂停或中止采集。",
+    },
+    {
+        "asset_file": "mascot_normal.png",
+        "name": "AI助手形象（正常）",
+        "category": "临床场景",
+        "description": "影像扫描工作台内置的 AI 智能助手常态 3D 器灵视觉形象，用于常态陪伴、流程引导与智能推荐提示。",
+        "appearance_desc": "蓝色/青色光泽感的 3D 器灵悬浮形象，整体神态柔和、呈正常运行与待命状态。",
+        "effect_desc": "轻微悬浮呼吸微动效，悬停时浮现快捷提问气泡。",
+        "interaction_desc": "点击展开 AI 智能扫描助手对话或快捷建议浮层，协助技师优化协议与摆位。",
+    },
+    {
+        "asset_file": "mascot_alert.png",
+        "name": "AI助手形象（异常告警）",
+        "category": "临床场景",
+        "description": "影像扫描工作台 AI 智能助手的异常告警态 3D 器灵形象，当检测到患者移动、质控异常或安全风险时触发。",
+        "appearance_desc": "橙红色/警示色调的 3D 器灵形象，伴随醒目告警光晕与紧急提示姿态。",
+        "effect_desc": "告警光环脉冲闪烁，吸引技师立即注意异常状态。",
+        "interaction_desc": "点击立即展开异常排查建议与一键处理动作（如提醒患者静止、触发复扫或呼叫对讲）。",
+    },
+    {
+        "asset_file": "patient_portrait.png",
+        "name": "患者画像",
+        "category": "临床场景",
+        "description": "扫描控制台的患者三维/立绘画像模块，直观呈现患者体位、扫描部位定位与线圈覆盖状态。",
+        "appearance_desc": "深色科技感背景下的患者轮廓/立体画像视图，清晰标识头颅/躯干方向与当前检查部位。",
+        "effect_desc": "目标检查部位可呈柔和发光高亮，支持鼠标悬停显示体位与线圈信息。",
+        "interaction_desc": "点击切换/确认扫描部位与进床方向（头先进/足先进），联动右侧协议列表筛选。",
+    },
+    {
+        "asset_file": "bore_monitor.png",
+        "name": "检查舱监控画面",
+        "category": "临床场景",
+        "description": "MRI 检查舱内部实时监控视频视窗，用于技师在操作间实时观察患者在舱状态与安全情况。",
+        "appearance_desc": "宽幅暗色监控视频卡片，呈现检查舱内实时画面及录制/状态角标。",
+        "effect_desc": "悬停底部浮现半透明视频控制栏（放大、对讲、抓拍）。",
+        "interaction_desc": "点击可放大全屏查看舱内细节，配合语音对讲按钮安抚患者或监测异常体动。",
+    },
+]
+
+
+def _load_preset_png_bytes(spec: dict) -> bytes:
+    asset_file = spec.get("asset_file")
+    if asset_file:
+        path = CLINICAL_PRESET_ASSETS_DIR / asset_file
+        return path.read_bytes()
+    return _render_schematic(spec["kind"])
+
 
 async def seed_preset_elements(session: AsyncSession) -> None:
     res = await session.execute(
         select(SharedElement).where(SharedElement.is_preset == True)  # noqa: E712
     )
-    by_name = {el.name: el for el in res.scalars().all()}
+    active_specs = CLINICAL_PRESET_ELEMENTS
+    active_names = {spec["name"] for spec in active_specs}
+    by_name: dict[str, SharedElement] = {}
     dirty = False
 
-    for spec in PRESET_ELEMENTS:
+    for el in res.scalars().all():
+        if el.name not in active_names:
+            # Retire legacy schematic presets cleanly so only the 8 clinical presets remain active
+            if not el.is_deleted:
+                el.is_deleted = True
+                dirty = True
+            continue
+        by_name[el.name] = el
+
+    for spec in active_specs:
         existing_el = by_name.get(spec["name"])
         if existing_el is not None:
+            if existing_el.is_deleted:
+                existing_el.is_deleted = False
+                dirty = True
             needs_heal = False
             try:
-                needs_heal = not get_nas_element_image_path(existing_el.image_hash).exists()
+                orig_path = get_nas_element_image_path(existing_el.image_hash)
+                needs_heal = not orig_path.exists()
             except ValueError:
                 needs_heal = True
             if needs_heal:
-                png_bytes = _render_schematic(spec["kind"])
-                img_hash, nas_path, _, _, _ = save_immutable_element_image(png_bytes)
+                png_bytes = _load_preset_png_bytes(spec)
+                img_hash, nas_path, w, h, _ = save_immutable_element_image(png_bytes)
                 existing_el.image_hash = img_hash
                 existing_el.nas_image_path = str(nas_path)
+                if not existing_el.base_width:
+                    existing_el.base_width = w
+                if not existing_el.base_height:
+                    existing_el.base_height = h
                 dirty = True
+            else:
+                # Ensure display & thumb variants exist for already-seeded presets
+                get_nas_element_image_variant_path(existing_el.image_hash, "display")
+                get_nas_element_image_variant_path(existing_el.image_hash, "thumb")
+
+            # Backfill newly added structured fields if empty
+            for field in ("appearance_desc", "effect_desc", "interaction_desc"):
+                if spec.get(field) and not getattr(existing_el, field, None):
+                    setattr(existing_el, field, spec[field])
+                    dirty = True
             continue
 
-        png_bytes = _render_schematic(spec["kind"])
-        img_hash, nas_path, _, _, _ = save_immutable_element_image(png_bytes)
+        png_bytes = _load_preset_png_bytes(spec)
+        img_hash, nas_path, w, h, _ = save_immutable_element_image(png_bytes)
         el = SharedElement(
             name=spec["name"],
             category=spec["category"],
             description=spec["description"],
+            appearance_desc=spec.get("appearance_desc"),
+            effect_desc=spec.get("effect_desc"),
+            interaction_desc=spec.get("interaction_desc"),
+            base_width=w,
+            base_height=h,
             image_hash=img_hash,
             nas_image_path=str(nas_path),
             creator_ldap="system",

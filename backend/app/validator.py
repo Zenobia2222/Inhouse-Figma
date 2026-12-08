@@ -6,6 +6,7 @@ import re
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 import html5lib
 
@@ -136,7 +137,10 @@ def bundle_local_workspace_html(raw_html: str, project_dir: Path) -> tuple[str, 
     return out, bundled_files
 
 
-def validate_html_artifact(html: str) -> ValidationResult:
+def validate_html_artifact(
+    html: str,
+    asset_resolver: Callable[[str], Path] = get_nas_element_image_path,
+) -> ValidationResult:
     """
     PF-003 Lightweight Artifact Validation Gate:
     1. Non-empty & valid HTML5 structural syntax via html5lib.
@@ -201,7 +205,7 @@ def validate_html_artifact(html: str) -> ValidationResult:
     valid_hashes: list[str] = []
     for h in hashes:
         try:
-            p = get_nas_element_image_path(h)
+            p = asset_resolver(h)
             if p.exists():
                 valid_hashes.append(h)
             else:
@@ -218,7 +222,11 @@ def validate_html_artifact(html: str) -> ValidationResult:
     )
 
 
-def build_preview_html(html: str, referenced_hashes: list[str] | None = None) -> str:
+def build_preview_html(
+    html: str,
+    referenced_hashes: list[str] | None = None,
+    asset_resolver: Callable[[str], Path] = get_nas_element_image_path,
+) -> str:
     """
     Prepare HTML for left sandboxed <iframe sandbox="allow-scripts" srcdoc="...">:
     Inline any referenced ./assets/<hash>.png as data:image/png;base64,... to prevent broken images.
@@ -228,7 +236,7 @@ def build_preview_html(html: str, referenced_hashes: list[str] | None = None) ->
     result = normalized
     for h in all_hashes:
         try:
-            png_path = get_nas_element_image_path(h)
+            png_path = asset_resolver(h)
             if png_path.exists():
                 b64 = base64.b64encode(png_path.read_bytes()).decode("ascii")
                 data_uri = f"data:image/png;base64,{b64}"
@@ -257,6 +265,7 @@ def build_offline_export_package(
     project_name: str,
     version_num: int,
     referenced_hashes: list[str] | None = None,
+    asset_resolver: Callable[[str], Path] = get_nas_element_image_path,
 ) -> tuple[bytes, str, str]:
     """
     US-08 / AC-14 Unified Offline ZIP Export:
@@ -268,7 +277,7 @@ def build_offline_export_package(
     all_hashes = [
         h
         for h in dict.fromkeys((referenced_hashes or []) + detected)
-        if get_nas_element_image_path(h).exists()
+        if asset_resolver(h).exists()
     ]
     export_html = inject_offline_csp(normalized)
     safe_name = re.sub(r"[^a-zA-Z0-9\u4e00-\u9fa5_-]+", "_", project_name).strip("_") or "prototype"
@@ -277,7 +286,7 @@ def build_offline_export_package(
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("index.html", export_html.encode("utf-8"))
         for h in all_hashes:
-            png_path = get_nas_element_image_path(h)
+            png_path = asset_resolver(h)
             if png_path.exists():
                 zf.write(png_path, arcname=f"assets/{h}.png")
     return (

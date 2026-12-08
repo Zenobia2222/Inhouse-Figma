@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react'
 import { api, ApiError, subscribeRunStream } from './api'
 import { ApiKeyModal } from './components/ApiKeyModal'
 import { ChatTracePane } from './components/ChatTracePane'
+import { DesignDeconstructModal } from './components/DesignDeconstructModal'
 import { ElementLibraryModal } from './components/ElementLibraryModal'
 import { ImportHtmlModal } from './components/ImportHtmlModal'
 import { LoginPage } from './components/LoginPage'
@@ -12,6 +13,7 @@ import { TopBar } from './components/TopBar'
 import { getShellArchetypeMeta } from './themes'
 import {
   VIEWPORT_PRESETS,
+  type CroppedAssetOut,
   type ExperimentProfile,
   type ImportHtmlOut,
   type Project,
@@ -65,6 +67,8 @@ export default function App() {
   const [viewport, setViewport] = useState<ViewportSpec>(VIEWPORT_PRESETS[0])
   const [promptDraft, setPromptDraft] = useState('')
   const [attachedElements, setAttachedElements] = useState<SharedElement[]>([])
+  const [attachedPrivateAssets, setAttachedPrivateAssets] = useState<CroppedAssetOut[]>([])
+  const [referenceImage, setReferenceImage] = useState<{ hash: string; url: string } | null>(null)
   const [sseState, setSseState] = useState<'idle' | 'connected' | 'reconnecting'>('idle')
 
   // Figma/Linear Studio Chrome state
@@ -72,6 +76,7 @@ export default function App() {
   const [createFormOpen, setCreateFormOpen] = useState(false)
   const [focusMode, setFocusMode] = useState(false)
   const [elementModalMode, setElementModalMode] = useState<'pick' | 'manage' | null>(null)
+  const [deconstructModalOpen, setDeconstructModalOpen] = useState(false)
   const [byokModalOpen, setByokModalOpen] = useState(false)
   const [importModalOpen, setImportModalOpen] = useState(false)
 
@@ -396,16 +401,31 @@ export default function App() {
     if (!activeProjectId) return
     try {
       const baseVer = selectedVersion ?? activeProject?.baseline_version ?? 0
+      const hasExplicitAssets = elementIds.length > 0 || attachedPrivateAssets.length > 0
       const newRun = await api.createRun(activeProjectId, prompt, elementIds, {
         mode,
         viewport_width: viewport.width,
         viewport_height: viewport.height,
         base_version: baseVer,
-        auto_match_elements: elementIds.length === 0,
+        auto_match_elements: !hasExplicitAssets,
         profile_id: selectedProfileId,
+        private_assets: attachedPrivateAssets.map((pa) => ({
+          crop_hash: pa.crop_hash,
+          name: pa.name,
+          category: pa.category,
+          appearance_desc: pa.appearance_desc,
+          effect_desc: pa.effect_desc,
+          interaction_desc: pa.interaction_desc,
+          base_width: pa.base_width,
+          base_height: pa.base_height,
+          bbox_rel: pa.bbox_rel,
+        })),
+        reference_image_hash: referenceImage?.hash ?? null,
       })
       setPromptDraft('')
       setAttachedElements([])
+      setAttachedPrivateAssets([])
+      setReferenceImage(null)
       setRuns((prev) => [...prev, newRun])
       setProjects((prev) =>
         prev.map((p) =>
@@ -602,12 +622,19 @@ export default function App() {
                   sseState={sseState}
                   promptDraft={promptDraft}
                   attachedElements={attachedElements}
+                  attachedPrivateAssets={attachedPrivateAssets}
+                  referenceImageUrl={referenceImage?.url ?? null}
                   onPromptDraftChange={setPromptDraft}
                   onSelectProfileId={setSelectedProfileId}
                   onRemoveAttachedElement={(id) =>
                     setAttachedElements((prev) => prev.filter((e) => e.id !== id))
                   }
+                  onRemovePrivateAsset={(cropHash) =>
+                    setAttachedPrivateAssets((prev) => prev.filter((x) => x.crop_hash !== cropHash))
+                  }
+                  onClearReferenceImage={() => setReferenceImage(null)}
                   onOpenElementPicker={() => setElementModalMode('pick')}
+                  onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
                   onOpenByokModal={() => setByokModalOpen(true)}
                   onSubmitPrompt={handleSubmitPrompt}
                   onCancelRun={handleCancelRun}
@@ -702,12 +729,19 @@ export default function App() {
                   sseState={sseState}
                   promptDraft={promptDraft}
                   attachedElements={attachedElements}
+                  attachedPrivateAssets={attachedPrivateAssets}
+                  referenceImageUrl={referenceImage?.url ?? null}
                   onPromptDraftChange={setPromptDraft}
                   onSelectProfileId={setSelectedProfileId}
                   onRemoveAttachedElement={(id) =>
                     setAttachedElements((prev) => prev.filter((e) => e.id !== id))
                   }
+                  onRemovePrivateAsset={(cropHash) =>
+                    setAttachedPrivateAssets((prev) => prev.filter((x) => x.crop_hash !== cropHash))
+                  }
+                  onClearReferenceImage={() => setReferenceImage(null)}
                   onOpenElementPicker={() => setElementModalMode('pick')}
+                  onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
                   onOpenByokModal={() => setByokModalOpen(true)}
                   onSubmitPrompt={handleSubmitPrompt}
                   onCancelRun={handleCancelRun}
@@ -732,6 +766,31 @@ export default function App() {
           refreshSharedElements()
         }}
         onConfirmPick={(picked) => setAttachedElements(picked)}
+        onOpenDeconstruct={() => {
+          setElementModalMode(null)
+          setDeconstructModalOpen(true)
+        }}
+        onToast={toast}
+      />
+
+      <DesignDeconstructModal
+        open={deconstructModalOpen}
+        projectId={activeProjectId}
+        sharedElements={sharedElements}
+        onClose={() => setDeconstructModalOpen(false)}
+        onBringToChat={({ privateAssets, sharedElements: linked, referenceImageHash, referenceImageUrl }) => {
+          setAttachedPrivateAssets(privateAssets)
+          if (linked.length > 0) {
+            setAttachedElements((prev) => {
+              const map = new Map(prev.map((x) => [x.id, x]))
+              for (const s of linked) map.set(s.id, s)
+              return Array.from(map.values())
+            })
+          }
+          setReferenceImage({ hash: referenceImageHash, url: referenceImageUrl })
+        }}
+        onSharedElementsUpdated={refreshSharedElements}
+        onOpenByokModal={() => setByokModalOpen(true)}
         onToast={toast}
       />
 

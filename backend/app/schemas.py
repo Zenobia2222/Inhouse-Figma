@@ -139,6 +139,11 @@ class ElementCreate(BaseModel):
     category: str = Field(default="通用控件", max_length=48)
     purpose: str = Field(default="", max_length=600)
     behavior: str = Field(default="", max_length=600)
+    appearance_desc: Optional[str] = Field(default=None, max_length=600)
+    effect_desc: Optional[str] = Field(default=None, max_length=600)
+    interaction_desc: Optional[str] = Field(default=None, max_length=600)
+    base_width: Optional[int] = Field(default=None, ge=1, le=4096)
+    base_height: Optional[int] = Field(default=None, ge=1, le=4096)
     description: str = Field(default="", max_length=2000)
     image_hash: str = Field(..., min_length=32, max_length=64)
 
@@ -148,6 +153,11 @@ class ElementUpdate(BaseModel):
     category: Optional[str] = Field(default=None, max_length=48)
     purpose: Optional[str] = Field(default=None, max_length=600)
     behavior: Optional[str] = Field(default=None, max_length=600)
+    appearance_desc: Optional[str] = Field(default=None, max_length=600)
+    effect_desc: Optional[str] = Field(default=None, max_length=600)
+    interaction_desc: Optional[str] = Field(default=None, max_length=600)
+    base_width: Optional[int] = Field(default=None, ge=1, le=4096)
+    base_height: Optional[int] = Field(default=None, ge=1, le=4096)
     description: Optional[str] = Field(default=None, max_length=2000)
     image_hash: Optional[str] = Field(default=None, min_length=32, max_length=64)
 
@@ -158,6 +168,11 @@ class ElementOut(BaseModel):
     category: str
     purpose: str = ""
     behavior: str = ""
+    appearance_desc: Optional[str] = None
+    effect_desc: Optional[str] = None
+    interaction_desc: Optional[str] = None
+    base_width: Optional[int] = None
+    base_height: Optional[int] = None
     description: str
     image_hash: str
     image_url: str
@@ -169,10 +184,130 @@ class ElementOut(BaseModel):
     updated_at: datetime
 
 
+# --- Phase 2.0: Design Draft Element Deconstruction ---
+class CropRect(BaseModel):
+    x: int = Field(..., ge=0, le=8192)
+    y: int = Field(..., ge=0, le=8192)
+    w: int = Field(..., ge=4, le=8192)
+    h: int = Field(..., ge=4, le=8192)
+
+
+class BBoxRel(BaseModel):
+    x_pct: float = Field(..., ge=0.0, le=100.0)
+    y_pct: float = Field(..., ge=0.0, le=100.0)
+    w_pct: float = Field(..., gt=0.0, le=100.0)
+    h_pct: float = Field(..., gt=0.0, le=100.0)
+
+
+class DeconstructImageOut(BaseModel):
+    raw_hash: str
+    source_hash: str
+    width: int
+    height: int
+    image_url: str
+    size_bytes: int
+
+
+class DeconstructExtractRequest(BaseModel):
+    source_hash: str = Field(..., min_length=64, max_length=64)
+
+
+class DeconstructItemOut(BaseModel):
+    temp_id: str
+    name: str
+    category: str
+    rect: CropRect
+    appearance_desc: str = ""
+    effect_desc: str = ""
+    interaction_desc: str = ""
+    base_width: int
+    base_height: int
+    matched_element_id: Optional[str] = None
+    match_confidence: Optional[Literal["high", "medium"]] = None
+    match_reason: Optional[str] = None
+
+
+class DeconstructExtractOut(BaseModel):
+    source_hash: str
+    width: int
+    height: int
+    items: list[DeconstructItemOut]
+    model: str
+    latency_ms: int
+    repaired: bool = False
+    warnings: list[str] = Field(default_factory=list)
+
+
+class DeconstructCropItemIn(BaseModel):
+    temp_id: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=60)
+    category: str = Field(default="设计稿拆解", max_length=48)
+    rect: CropRect
+    appearance_desc: str = Field(default="", max_length=600)
+    effect_desc: str = Field(default="", max_length=600)
+    interaction_desc: str = Field(default="", max_length=600)
+    base_width: int = Field(..., ge=1, le=8192)
+    base_height: int = Field(..., ge=1, le=8192)
+
+
+class DeconstructCropRequest(BaseModel):
+    source_hash: str = Field(..., min_length=64, max_length=64)
+    items: list[DeconstructCropItemIn] = Field(..., min_length=1, max_length=100)
+
+
+class CroppedAssetOut(BaseModel):
+    temp_id: str
+    crop_hash: str
+    image_url: str
+    name: str
+    category: str
+    appearance_desc: str = ""
+    effect_desc: str = ""
+    interaction_desc: str = ""
+    base_width: int
+    base_height: int
+    width: int
+    height: int
+    bbox_rel: BBoxRel
+
+
+class DeconstructCropOut(BaseModel):
+    source_hash: str
+    crops: list[CroppedAssetOut]
+
+
+class DeconstructPromoteRequest(BaseModel):
+    crop_hash: str = Field(..., min_length=64, max_length=64)
+    name: str = Field(..., min_length=1, max_length=60)
+    category: str = Field(default="通用控件", max_length=48)
+    appearance_desc: str = Field(default="", max_length=600)
+    effect_desc: str = Field(default="", max_length=600)
+    interaction_desc: str = Field(default="", max_length=600)
+    base_width: Optional[int] = Field(default=None, ge=1, le=4096)
+    base_height: Optional[int] = Field(default=None, ge=1, le=4096)
+    purpose: str = Field(default="", max_length=600)
+    behavior: str = Field(default="", max_length=600)
+    description: str = Field(default="", max_length=2000)
+
+
+class PrivateAssetIn(BaseModel):
+    crop_hash: str = Field(..., min_length=64, max_length=64)
+    name: str = Field(..., min_length=1, max_length=60)
+    category: str = Field(default="设计稿拆解", max_length=48)
+    appearance_desc: str = Field(default="", max_length=600)
+    effect_desc: str = Field(default="", max_length=600)
+    interaction_desc: str = Field(default="", max_length=600)
+    base_width: Optional[int] = Field(default=None, ge=1, le=8192)
+    base_height: Optional[int] = Field(default=None, ge=1, le=8192)
+    bbox_rel: Optional[BBoxRel] = None
+
+
 # --- Runs & StandardTraceEvent ---
 class RunCreate(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=5000)
-    element_ids: list[str] = Field(default_factory=list, max_length=12)
+    element_ids: list[str] = Field(default_factory=list, max_length=100)
+    private_assets: list[PrivateAssetIn] = Field(default_factory=list, max_length=100)
+    reference_image_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
     base_version: Optional[int] = Field(default=None, ge=0)
     auto_match_elements: bool = True
     profile_id: Optional[str] = Field(default="clinical-dark", max_length=64)
@@ -198,12 +333,19 @@ class StandardTraceEvent(BaseModel):
 
 class AttachedElementSnapshot(BaseModel):
     element_id: str
+    source: Literal["shared", "private_crop"] = "shared"
     name: str
     category: str = ""
     description: str = ""
     image_hash: str
     image_url: str
     auto_matched: bool = False
+    appearance_desc: Optional[str] = None
+    effect_desc: Optional[str] = None
+    interaction_desc: Optional[str] = None
+    base_width: Optional[int] = None
+    base_height: Optional[int] = None
+    bbox_rel: Optional[BBoxRel] = None
 
 
 class RunOut(BaseModel):

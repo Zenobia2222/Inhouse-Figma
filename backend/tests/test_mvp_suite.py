@@ -28,7 +28,7 @@ os.environ["RUN_TIMEOUT_SECONDS"] = "60"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.crypto import encrypt_api_key, mask_api_key
-from app.database import init_db, async_session_factory
+from app.database import init_db, async_session_factory, engine
 from app.main import app
 from app.models import UserSetting
 from app.runners.base import AgentRunContext, BaseAgentRunner, SafeWorkspaceTools, TraceCallback
@@ -81,6 +81,7 @@ class SlowMockRunner(BaseAgentRunner):
 async def setup_test_env():
     import shutil
 
+    await engine.dispose()
     if TEST_ROOT.exists():
         shutil.rmtree(TEST_ROOT, ignore_errors=True)
     TEST_ROOT.mkdir(parents=True, exist_ok=True)
@@ -101,6 +102,7 @@ async def setup_test_env():
                 )
         await db.commit()
     yield
+    await engine.dispose()
     shutil.rmtree(TEST_ROOT, ignore_errors=True)
 
 
