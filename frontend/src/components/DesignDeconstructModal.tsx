@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Blocks,
   Check,
-  CheckSquare,
+  ChevronDown,
+  ChevronRight,
   Info,
   Link2,
   Loader2,
@@ -32,6 +33,7 @@ interface EditableDeconstructNode extends DeconstructItem {
   checked: boolean
   origin: 'ai' | 'manual'
   linkedElementId: string | null
+  autoMatched: boolean
 }
 
 interface DesignDeconstructModalProps {
@@ -50,7 +52,7 @@ interface DesignDeconstructModalProps {
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }
 
-const CATEGORIES = ['检索控件', '状态筛选', '数据展示', '详情交互', '表单输入', '操作反馈', '导航布局', '设计稿拆解', '通用控件']
+const CATEGORIES = ['临床场景', '检索控件', '状态筛选', '数据展示', '详情交互', '表单输入', '操作反馈', '导航布局', '设计稿拆解', '通用控件']
 
 type DragState =
   | {
@@ -98,6 +100,7 @@ function makeManualNode(rect: CropRect, index: number): EditableDeconstructNode 
     checked: true,
     origin: 'manual',
     linkedElementId: null,
+    autoMatched: false,
   }
 }
 
@@ -126,6 +129,9 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
   const [submittingAction, setSubmittingAction] = useState<'chat' | 'promote' | null>(null)
 
   const [sharedQuery, setSharedQuery] = useState('')
+  const [showGreenDesc, setShowGreenDesc] = useState(false)
+  const [showLinkPicker, setShowLinkPicker] = useState(false)
+  const [showMoreProps, setShowMoreProps] = useState(false)
   const [dragState, setDragState] = useState<DragState | null>(null)
   const [draftDrawRect, setDraftDrawRect] = useState<CropRect | null>(null)
 
@@ -143,6 +149,12 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
     }, 500)
     return () => window.clearInterval(timer)
   }, [extracting])
+
+  useEffect(() => {
+    setShowGreenDesc(false)
+    setShowLinkPicker(false)
+    setShowMoreProps(false)
+  }, [selectedId])
 
   useEffect(() => {
     if (!open) {
@@ -321,17 +333,27 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
     setExtractWarnings([])
     try {
       const res = await api.extractDeconstructItems(projectId, imageInfo.source_hash, ctrl.signal)
-      const mapped: EditableDeconstructNode[] = res.items.map((item, i) => ({
-        ...item,
-        checked: i < 10,
-        origin: 'ai',
-        linkedElementId: null,
-      }))
+      const sharedIdSet = new Set(sharedElements.map((s) => s.id))
+      let autoHitCount = 0
+      const mapped: EditableDeconstructNode[] = res.items.map((item) => {
+        const hitId =
+          item.matched_element_id && sharedIdSet.has(item.matched_element_id)
+            ? item.matched_element_id
+            : null
+        if (hitId) autoHitCount += 1
+        return {
+          ...item,
+          checked: Boolean(hitId),
+          origin: 'ai',
+          linkedElementId: hitId,
+          autoMatched: Boolean(hitId),
+        }
+      })
       commitNodes(mapped, nodes.length > 0)
       setSelectedId(mapped[0]?.temp_id ?? null)
       setExtractWarnings(res.warnings || [])
       onToast(
-        `识别出 ${mapped.length} 个组件 (${(res.latency_ms / 1000).toFixed(1)}s${res.repaired ? ' · 含结构修复' : ''})`,
+        `识别出 ${mapped.length} 个组件${autoHitCount ? `（自动命中 ${autoHitCount} 个库内图元）` : ''} (${(res.latency_ms / 1000).toFixed(1)}s${res.repaired ? ' · 含结构修复' : ''})`,
         'success',
       )
     } catch (err) {
@@ -382,10 +404,6 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       onToast('请至少勾选 1 个图元', 'error')
       return
     }
-    if (checked.length > 12) {
-      onToast('单轮对话最多带入 12 个图元，请先精简勾选数量', 'error')
-      return
-    }
 
     const linkedShared: SharedElement[] = []
     const toCrop: EditableDeconstructNode[] = []
@@ -407,7 +425,18 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
         const res = await api.cropDeconstructItems(
           projectId,
           imageInfo.source_hash,
-          toCrop.map(({ checked: _c, origin: _o, linkedElementId: _l, ...rest }) => rest),
+          toCrop.map(
+            ({
+              checked: _c,
+              origin: _o,
+              linkedElementId: _l,
+              autoMatched: _a,
+              matched_element_id: _mi,
+              match_confidence: _mc,
+              match_reason: _mr,
+              ...rest
+            }) => rest,
+          ),
         )
         cropped = res.crops
       }
@@ -429,57 +458,52 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
     }
   }
 
-  const handlePromoteSelected = async () => {
-    if (!projectId || !imageInfo) return
-    const toPromote = nodes.filter((n) => n.checked && !n.linkedElementId)
-    if (toPromote.length === 0) {
-      onToast('请勾选尚未关联共享库的新拆解图元后再存入共享图元库', 'error')
-      return
-    }
-    if (
-      !window.confirm(
-        `确定将勾中的 ${toPromote.length} 个标准组件精选存入全员共享图元库吗？（建议只沉淀可跨项目复用的通用组件）`,
-      )
-    ) {
-      return
-    }
+  const handlePromoteSingleNode = async (node: EditableDeconstructNode) => {
+    if (!projectId || !imageInfo || node.linkedElementId) return
     setSubmittingAction('promote')
     try {
-      const cropRes = await api.cropDeconstructItems(
-        projectId,
-        imageInfo.source_hash,
-        toPromote.map(({ checked: _c, origin: _o, linkedElementId: _l, ...rest }) => rest),
-      )
-      const createdMap = new Map<string, SharedElement>()
-      for (const crop of cropRes.crops) {
-        const promo = await api.promoteDeconstructCrop(projectId, {
-          crop_hash: crop.crop_hash,
-          name: crop.name,
-          category: crop.category,
-          appearance_desc: crop.appearance_desc,
-          effect_desc: crop.effect_desc,
-          interaction_desc: crop.interaction_desc,
-          base_width: crop.base_width,
-          base_height: crop.base_height,
-        })
-        createdMap.set(crop.temp_id, promo)
-      }
+      const {
+        checked: _c,
+        origin: _o,
+        linkedElementId: _l,
+        autoMatched: _a,
+        matched_element_id: _mi,
+        match_confidence: _mc,
+        match_reason: _mr,
+        ...rest
+      } = node
+      const cropRes = await api.cropDeconstructItems(projectId, imageInfo.source_hash, [rest])
+      const crop = cropRes.crops[0]
+      if (!crop) throw new Error('裁切图元失败')
+      const promo = await api.promoteDeconstructCrop(projectId, {
+        crop_hash: crop.crop_hash,
+        name: crop.name,
+        category: crop.category,
+        appearance_desc: crop.appearance_desc,
+        effect_desc: crop.effect_desc,
+        interaction_desc: crop.interaction_desc,
+        base_width: crop.base_width,
+        base_height: crop.base_height,
+      })
       await onSharedElementsUpdated()
       setNodes((prev) =>
-        prev.map((n) => {
-          const hit = createdMap.get(n.temp_id)
-          return hit ? { ...n, linkedElementId: hit.id } : n
-        }),
+        prev.map((n) =>
+          n.temp_id === node.temp_id
+            ? { ...n, linkedElementId: promo.id, autoMatched: false, checked: true }
+            : n,
+        ),
       )
-      onToast(`已将 ${createdMap.size} 个精选图元写入团队共享库并自动关联`, 'success')
+      onToast(`「${promo.name}」已加入共享图元库`, 'success')
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '存入共享图元库失败', 'error')
+      onToast(err instanceof Error ? err.message : '加入共享图元库失败', 'error')
     } finally {
       setSubmittingAction(null)
     }
   }
 
   const checkedCount = nodes.filter((n) => n.checked).length
+  const checkedGreenCount = nodes.filter((n) => n.checked && Boolean(n.linkedElementId)).length
+  const checkedPurpleCount = checkedCount - checkedGreenCount
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 lg:p-5">
@@ -504,10 +528,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
               <Sparkles className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold truncate">从设计稿拆图元 · 精准 Asset 准备区</h2>
-              <p className="text-[11px] truncate" style={{ color: 'var(--pf-text-muted)' }}>
-                AI 粗拆 + 叠框微调 + 高清无损裁剪，为 Phase 1 生成提供精准组件（带入对话零污染共享库）
-              </p>
+              <h2 className="text-sm font-semibold truncate">拆解图元</h2>
             </div>
           </div>
 
@@ -572,11 +593,15 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
           style={{ borderColor: 'var(--pf-divider)', color: 'var(--pf-text-muted)' }}
         >
           <div className="flex items-center gap-2 min-w-0">
-            <Info className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
-            <span className="truncate">
-              {imageInfo
-                ? `当前正像: ${imageInfo.width}×${imageInfo.height}px · 识别时图片将发往个人密钥对应的模型网关`
-                : '支持 PNG / JPG / WebP (≤ 5MB)；仅作为当前项目私有识别与无损裁切使用'}
+            <span
+              title="设计稿仅用于当前项目识别与裁切；点击 AI 识别时图像将发往个人密钥对应的模型网关"
+              className="inline-flex items-center cursor-help"
+              style={{ color: 'var(--pf-accent)' }}
+            >
+              <Info className="w-3.5 h-3.5 shrink-0" />
+            </span>
+            <span className="truncate font-mono">
+              {imageInfo ? `${imageInfo.width}×${imageInfo.height}` : 'PNG / JPG / WebP ≤ 5MB'}
             </span>
           </div>
 
@@ -681,16 +706,19 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
               ) : (
                 nodes.map((node, idx) => {
                   const active = node.temp_id === selectedId
+                  const isLinked = Boolean(node.linkedElementId)
+                  const stateColor = isLinked ? '#10b981' : '#a855f7'
                   return (
                     <div
                       key={node.temp_id}
                       onClick={() => setSelectedId(node.temp_id)}
-                      className={`p-2 rounded-lg border text-xs flex items-start gap-2 cursor-pointer transition ${
-                        active ? 'ring-1' : ''
-                      }`}
+                      className={`group p-2 rounded-lg text-xs flex items-center gap-2 cursor-pointer transition ${
+                        isLinked ? 'border border-solid' : 'border border-dashed'
+                      } ${active ? 'ring-1' : ''}`}
                       style={{
                         backgroundColor: active ? 'var(--pf-accent-soft)' : 'var(--pf-bg-panel)',
-                        borderColor: active ? 'var(--pf-accent)' : 'var(--pf-border)',
+                        borderColor: stateColor,
+                        opacity: node.checked || active ? 1 : 0.72,
                       }}
                     >
                       <input
@@ -705,34 +733,23 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                             false,
                           )
                         }
-                        className="mt-0.5 cursor-pointer"
+                        className="cursor-pointer shrink-0"
                       />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="font-medium truncate">
-                            {idx + 1}. {node.name}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              deleteNode(node.temp_id)
-                            }}
-                            className="p-0.5 rounded hover:opacity-75 shrink-0 cursor-pointer"
-                            title="删除"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                        <div className="flex items-center gap-1.5 mt-1 text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>
-                          <span className="font-mono">
-                            {node.rect.w}×{node.rect.h}
-                          </span>
-                          <span>·</span>
-                          <span>
-                            {node.linkedElementId ? '已关联共享图元' : node.origin === 'ai' ? 'AI' : '手工'}
-                          </span>
-                        </div>
+                      <div className="min-w-0 flex-1 flex items-center justify-between gap-1">
+                        <span className="font-medium truncate">
+                          {idx + 1}. {node.name}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            deleteNode(node.temp_id)
+                          }}
+                          className="p-0.5 rounded opacity-0 group-hover:opacity-100 hover:text-red-400 shrink-0 cursor-pointer transition"
+                          title="删除"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
                       </div>
                     </div>
                   )
@@ -801,13 +818,16 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
 
                   {nodes.map((node, idx) => {
                     const isSel = node.temp_id === selectedId
-                    const strokeColor = node.linkedElementId
-                      ? '#10b981'
+                    // Plan A color semantics: Green solid = linked to shared library; Purple dashed = new private crop
+                    const isLinked = Boolean(node.linkedElementId)
+                    const strokeColor = isLinked ? '#10b981' : '#a855f7'
+                    const fillColor = isLinked
+                      ? isSel
+                        ? 'rgba(16,185,129,0.18)'
+                        : 'rgba(16,185,129,0.07)'
                       : isSel
-                        ? '#6366f1'
-                        : node.checked
-                          ? '#0ea5e9'
-                          : '#94a3b8'
+                        ? 'rgba(168,85,247,0.18)'
+                        : 'rgba(168,85,247,0.07)'
                     const { x, y, w, h } = node.rect
                     const handleSize = Math.max(8, Math.round(Math.min(imageInfo.width, imageInfo.height) * 0.009))
                     const handles: Array<{
@@ -832,10 +852,11 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                           y={y}
                           width={w}
                           height={h}
-                          fill={isSel ? 'rgba(99,102,241,0.14)' : 'rgba(14,165,233,0.06)'}
+                          fill={fillColor}
                           stroke={strokeColor}
-                          strokeWidth={isSel ? 2.5 : 1.5}
-                          strokeDasharray={node.checked ? undefined : '5 4'}
+                          strokeWidth={isSel ? 3 : 1.75}
+                          strokeDasharray={isLinked ? undefined : '6 4'}
+                          opacity={node.checked || isSel ? 1 : 0.45}
                           vectorEffect="non-scaling-stroke"
                           className={drawMode ? 'pointer-events-none' : 'cursor-move'}
                           onPointerDown={(e) => {
@@ -929,93 +950,265 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
 
             {!selectedNode || !imageInfo ? (
               <div className="p-5 text-xs leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>
-                点击画布中的框或左侧列表项，即可编辑「名字 / 外观 / 效果 / 交互 / Size」，或关联替换成共享库已有图元。
+                点选画布框或左侧条目编辑。
               </div>
-            ) : (
-              <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
-                {/* Preview & Coordinates */}
-                <div
-                  className="p-2.5 rounded-xl border space-y-2"
-                  style={{ borderColor: 'var(--pf-border)', backgroundColor: 'var(--pf-bg-subtle)' }}
-                >
-                  <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--pf-text-muted)' }}>
-                    <span>原图定位与基础 Size (px)</span>
-                    <span className="font-mono">
-                      ({selectedNode.rect.x}, {selectedNode.rect.y})
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {(['x', 'y', 'w', 'h'] as const).map((k) => (
-                      <label key={k} className="space-y-0.5 text-[10px]">
-                        <span className="uppercase" style={{ color: 'var(--pf-text-muted)' }}>
-                          {k}
+            ) : selectedNode.linkedElementId ? (
+              (() => {
+                const linked = sharedElements.find((s) => s.id === selectedNode.linkedElementId)
+                return (
+                  <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
+                    {/* Matched Shared Element Card (Done / Green) */}
+                    <div className="p-2.5 rounded-xl border space-y-2.5" style={{ borderColor: '#10b981' }}>
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium flex items-center gap-1 text-[11px]" style={{ color: '#10b981' }}>
+                          <Link2 className="w-3.5 h-3.5" />
+                          {selectedNode.autoMatched ? '已命中图元库' : '已关联图元库'}
                         </span>
-                        <input
-                          type="number"
-                          value={selectedNode.rect[k]}
-                          onChange={(e) => {
-                            const val = Number(e.target.value)
-                            if (!Number.isFinite(val)) return
-                            const nextRect = { ...selectedNode.rect, [k]: val }
-                            updateSelectedNode(
-                              {
-                                rect: nextRect,
-                                base_width: k === 'w' ? Math.max(4, Math.round(val)) : selectedNode.base_width,
-                                base_height: k === 'h' ? Math.max(4, Math.round(val)) : selectedNode.base_height,
-                              },
-                              true,
-                            )
-                          }}
-                          className="pf-input w-full px-1.5 py-1 text-[11px] font-mono rounded"
-                        />
-                      </label>
-                    ))}
-                  </div>
-                </div>
+                        {selectedNode.match_confidence && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded pf-pill-success">
+                            {selectedNode.match_confidence === 'high' ? '高置信' : '中置信'}
+                          </span>
+                        )}
+                      </div>
 
-                {/* Linked Shared Element */}
-                <div
-                  className="p-2.5 rounded-xl border space-y-2"
-                  style={{ borderColor: 'var(--pf-border)' }}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium flex items-center gap-1 text-[11px]">
-                      <Link2 className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-                      显式关联共享图元
-                    </span>
-                    {selectedNode.linkedElementId && (
+                      {linked && (
+                        <>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <div
+                              className="rounded-lg border p-1.5 space-y-1"
+                              style={{ borderColor: 'var(--pf-divider)', backgroundColor: 'var(--pf-bg-subtle)' }}
+                            >
+                              <div className="text-[10px] text-center" style={{ color: 'var(--pf-text-muted)' }}>
+                                原图
+                              </div>
+                              <div className="h-14 w-full flex items-center justify-center overflow-hidden rounded bg-black/30">
+                                <svg
+                                  viewBox={`${selectedNode.rect.x} ${selectedNode.rect.y} ${Math.max(4, selectedNode.rect.w)} ${Math.max(4, selectedNode.rect.h)}`}
+                                  className="max-h-full max-w-full"
+                                  preserveAspectRatio="xMidYMid meet"
+                                >
+                                  <image
+                                    href={imageInfo.image_url}
+                                    x={0}
+                                    y={0}
+                                    width={imageInfo.width}
+                                    height={imageInfo.height}
+                                  />
+                                </svg>
+                              </div>
+                            </div>
+                            <div
+                              className="rounded-lg border p-1.5 space-y-1"
+                              style={{ borderColor: 'rgba(16,185,129,0.4)', backgroundColor: 'rgba(16,185,129,0.06)' }}
+                            >
+                              <div className="text-[10px] text-center font-medium" style={{ color: '#10b981' }}>
+                                图元库
+                              </div>
+                              <div className="h-14 w-full flex items-center justify-center overflow-hidden rounded bg-black/30">
+                                <img
+                                  src={`${linked.image_url}?variant=thumb`}
+                                  alt={linked.name}
+                                  className="max-h-full max-w-full object-contain"
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          {selectedNode.match_reason && (
+                            <div className="text-[10px] leading-snug" style={{ color: 'var(--pf-text-muted)' }}>
+                              {selectedNode.match_reason}
+                            </div>
+                          )}
+                        </>
+                      )}
+
                       <button
                         type="button"
-                        onClick={() => updateSelectedNode({ linkedElementId: null }, true)}
-                        className="text-[11px] hover:underline cursor-pointer"
-                        style={{ color: 'var(--pf-danger-text)' }}
+                        onClick={() =>
+                          updateSelectedNode(
+                            {
+                              linkedElementId: null,
+                              autoMatched: false,
+                              matched_element_id: null,
+                              match_confidence: null,
+                              match_reason: null,
+                            },
+                            true,
+                          )
+                        }
+                        className="w-full py-1.5 px-2 rounded-lg border text-[11px] font-medium hover:opacity-85 cursor-pointer"
+                        style={{
+                          borderColor: 'var(--pf-danger-text)',
+                          color: 'var(--pf-danger-text)',
+                        }}
                       >
-                        取消关联
+                        取消匹配
                       </button>
-                    )}
-                  </div>
+                    </div>
 
-                  {selectedNode.linkedElementId ? (
-                    (() => {
-                      const linked = sharedElements.find((s) => s.id === selectedNode.linkedElementId)
-                      return linked ? (
-                        <div className="flex items-center gap-2 p-2 rounded-lg pf-pill-success">
-                          <img src={linked.image_url} alt={linked.name} className="w-10 h-10 rounded object-cover shrink-0" />
-                          <div className="min-w-0">
-                            <div className="font-medium truncate">{linked.name}</div>
-                            <div className="text-[10px] opacity-80 truncate">{linked.category} · 复用共享库定义</div>
-                          </div>
+                    {/* Read-only grayed name from library */}
+                    <label className="block space-y-1">
+                      <span className="text-[11px]" style={{ color: 'var(--pf-text-muted)' }}>
+                        图元名称
+                      </span>
+                      <input
+                        value={linked?.name || selectedNode.name}
+                        disabled
+                        className="pf-input w-full px-2.5 py-1.5 text-xs rounded-lg opacity-65 cursor-not-allowed"
+                      />
+                    </label>
+
+                    {/* Collapsible read-only description */}
+                    <div className="border-t pt-2" style={{ borderColor: 'var(--pf-divider)' }}>
+                      <button
+                        type="button"
+                        onClick={() => setShowGreenDesc((v) => !v)}
+                        className="w-full flex items-center justify-between text-[11px] py-1 cursor-pointer"
+                        style={{ color: 'var(--pf-text-muted)' }}
+                      >
+                        <span>图元描述</span>
+                        {showGreenDesc ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      </button>
+                      {showGreenDesc && (
+                        <div className="space-y-2 pt-1.5 opacity-65">
+                          <textarea
+                            rows={2}
+                            disabled
+                            value={linked?.appearance_desc || linked?.description || selectedNode.appearance_desc}
+                            className="pf-input w-full px-2.5 py-1.5 text-xs rounded-lg resize-none cursor-not-allowed"
+                          />
+                          <textarea
+                            rows={2}
+                            disabled
+                            value={linked?.interaction_desc || linked?.behavior || selectedNode.interaction_desc}
+                            className="pf-input w-full px-2.5 py-1.5 text-xs rounded-lg resize-none cursor-not-allowed"
+                          />
                         </div>
-                      ) : null
-                    })()
+                      )}
+                    </div>
+
+                    {/* Collapsible coordinates & size at bottom */}
+                    <div className="border-t pt-2" style={{ borderColor: 'var(--pf-divider)' }}>
+                      <button
+                        type="button"
+                        onClick={() => setShowMoreProps((v) => !v)}
+                        className="w-full flex items-center justify-between text-[11px] py-1 cursor-pointer"
+                        style={{ color: 'var(--pf-text-muted)' }}
+                      >
+                        <span>坐标与尺寸</span>
+                        {showMoreProps ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      </button>
+                      {showMoreProps && (
+                        <div className="grid grid-cols-4 gap-1.5 pt-1.5">
+                          {(['x', 'y', 'w', 'h'] as const).map((k) => (
+                            <label key={k} className="space-y-0.5 text-[10px]">
+                              <span className="uppercase" style={{ color: 'var(--pf-text-muted)' }}>
+                                {k}
+                              </span>
+                              <input
+                                type="number"
+                                value={selectedNode.rect[k]}
+                                onChange={(e) => {
+                                  const val = Number(e.target.value)
+                                  if (!Number.isFinite(val)) return
+                                  const nextRect = { ...selectedNode.rect, [k]: val }
+                                  updateSelectedNode(
+                                    {
+                                      rect: nextRect,
+                                      base_width: k === 'w' ? Math.max(4, Math.round(val)) : selectedNode.base_width,
+                                      base_height: k === 'h' ? Math.max(4, Math.round(val)) : selectedNode.base_height,
+                                    },
+                                    true,
+                                  )
+                                }}
+                                className="pf-input w-full px-1.5 py-1 text-[11px] font-mono rounded"
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )
+              })()
+            ) : (
+              <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
+                {/* Purple / Todo box: Name + Appearance + Interaction + Promote */}
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium">组件名称</span>
+                  <input
+                    value={selectedNode.name}
+                    maxLength={60}
+                    onChange={(e) => updateSelectedNode({ name: e.target.value })}
+                    className="pf-input w-full px-2.5 py-1.5 text-xs rounded-lg"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium">外观描述</span>
+                  <textarea
+                    rows={2}
+                    maxLength={600}
+                    value={selectedNode.appearance_desc}
+                    onChange={(e) => updateSelectedNode({ appearance_desc: e.target.value })}
+                    placeholder="底色、边框、圆角、内部排版..."
+                    className="pf-input w-full px-2.5 py-1.5 text-xs rounded-lg resize-none"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium">交互描述</span>
+                  <textarea
+                    rows={2}
+                    maxLength={600}
+                    value={selectedNode.interaction_desc}
+                    onChange={(e) => updateSelectedNode({ interaction_desc: e.target.value })}
+                    placeholder="点击、输入、状态切换等交互..."
+                    className="pf-input w-full px-2.5 py-1.5 text-xs rounded-lg resize-none"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  disabled={submittingAction !== null}
+                  onClick={() => handlePromoteSingleNode(selectedNode)}
+                  className="w-full py-2 px-3 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 hover:opacity-90 cursor-pointer disabled:opacity-45"
+                  style={{
+                    borderColor: '#10b981',
+                    backgroundColor: 'rgba(16,185,129,0.1)',
+                    color: '#10b981',
+                  }}
+                >
+                  {submittingAction === 'promote' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <>
+                    <Blocks className="w-3.5 h-3.5" />
+                  )}
+                  <span>加入图元库</span>
+                </button>
+
+                {/* Collapsible: Link existing shared element (manual remap / gap fill) */}
+                <div className="border-t pt-2" style={{ borderColor: 'var(--pf-divider)' }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowLinkPicker((v) => !v)}
+                    className="w-full flex items-center justify-between text-[11px] py-1 cursor-pointer"
+                    style={{ color: 'var(--pf-text-muted)' }}
+                  >
+                    <span className="flex items-center gap-1">
+                      <Link2 className="w-3 h-3" style={{ color: 'var(--pf-accent)' }} />
+                      关联已有图元
+                    </span>
+                    {showLinkPicker ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                  </button>
+                  {showLinkPicker && (
+                    <div className="space-y-2 pt-1.5">
                       <div className="relative">
                         <Search className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 opacity-50" />
                         <input
                           value={sharedQuery}
                           onChange={(e) => setSharedQuery(e.target.value)}
-                          placeholder="搜现有图元直接替换该块..."
+                          placeholder="搜索并替换为已有图元..."
                           className="pf-input w-full pl-6 pr-2 py-1 text-[11px] rounded"
                         />
                       </div>
@@ -1028,6 +1221,10 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                               updateSelectedNode(
                                 {
                                   linkedElementId: el.id,
+                                  autoMatched: false,
+                                  checked: true,
+                                  match_confidence: null,
+                                  match_reason: null,
                                   name: el.name,
                                   category: el.category,
                                   appearance_desc: el.appearance_desc || el.purpose || el.description,
@@ -1040,7 +1237,11 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                             className="w-full p-1.5 rounded border text-left flex items-center gap-2 hover:opacity-85 cursor-pointer"
                             style={{ borderColor: 'var(--pf-divider)' }}
                           >
-                            <img src={el.image_url} alt={el.name} className="w-7 h-7 rounded object-cover shrink-0" />
+                            <img
+                              src={`${el.image_url}?variant=thumb`}
+                              alt={el.name}
+                              className="w-7 h-7 rounded object-contain bg-black/25 shrink-0"
+                            />
                             <div className="min-w-0 flex-1">
                               <div className="text-[11px] font-medium truncate">{el.name}</div>
                               <div className="text-[10px] truncate" style={{ color: 'var(--pf-text-muted)' }}>
@@ -1051,146 +1252,156 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                           </button>
                         ))}
                       </div>
-                    </>
+                    </div>
                   )}
                 </div>
 
-                {/* 5 Standardized Attributes */}
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-medium">1. 组件名字 *</span>
-                  <input
-                    value={selectedNode.name}
-                    maxLength={60}
-                    onChange={(e) => updateSelectedNode({ name: e.target.value })}
-                    className="pf-input w-full px-2.5 py-1.5 text-xs rounded-lg"
-                  />
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-medium">控件分类</span>
-                  <select
-                    value={selectedNode.category}
-                    onChange={(e) => updateSelectedNode({ category: e.target.value })}
-                    className="pf-input w-full px-2.5 py-1.5 text-xs rounded-lg"
+                {/* Collapsible: Category, Visual Effect, Coordinates & Size at bottom */}
+                <div className="border-t pt-2" style={{ borderColor: 'var(--pf-divider)' }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowMoreProps((v) => !v)}
+                    className="w-full flex items-center justify-between text-[11px] py-1 cursor-pointer"
+                    style={{ color: 'var(--pf-text-muted)' }}
                   >
-                    {CATEGORIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    <span>更多属性与坐标</span>
+                    {showMoreProps ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                  </button>
+                  {showMoreProps && (
+                    <div className="space-y-2.5 pt-2">
+                      <label className="block space-y-1">
+                        <span className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>
+                          分类
+                        </span>
+                        <select
+                          value={selectedNode.category}
+                          onChange={(e) => updateSelectedNode({ category: e.target.value })}
+                          className="pf-input w-full px-2 py-1 text-xs rounded-lg"
+                        >
+                          {CATEGORIES.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
 
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-medium">2. 长相 / 外观描述</span>
-                  <textarea
-                    rows={2}
-                    maxLength={600}
-                    value={selectedNode.appearance_desc}
-                    onChange={(e) => updateSelectedNode({ appearance_desc: e.target.value })}
-                    placeholder="描述底色、边框、圆角、排版结构..."
-                    className="pf-input w-full px-2.5 py-1.5 text-xs rounded-lg resize-none"
-                  />
-                </label>
+                      <label className="block space-y-1">
+                        <span className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>
+                          视觉效果
+                        </span>
+                        <textarea
+                          rows={2}
+                          maxLength={600}
+                          value={selectedNode.effect_desc}
+                          onChange={(e) => updateSelectedNode({ effect_desc: e.target.value })}
+                          placeholder="悬停高亮、选中态等..."
+                          className="pf-input w-full px-2 py-1 text-xs rounded-lg resize-none"
+                        />
+                      </label>
 
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-medium">3. 视觉效果（悬停/选中/阴影等）</span>
-                  <textarea
-                    rows={2}
-                    maxLength={600}
-                    value={selectedNode.effect_desc}
-                    onChange={(e) => updateSelectedNode({ effect_desc: e.target.value })}
-                    placeholder="例如：悬停高亮边框、激活态浅蓝底..."
-                    className="pf-input w-full px-2.5 py-1.5 text-xs rounded-lg resize-none"
-                  />
-                </label>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {(['x', 'y', 'w', 'h'] as const).map((k) => (
+                          <label key={k} className="space-y-0.5 text-[10px]">
+                            <span className="uppercase" style={{ color: 'var(--pf-text-muted)' }}>
+                              {k}
+                            </span>
+                            <input
+                              type="number"
+                              value={selectedNode.rect[k]}
+                              onChange={(e) => {
+                                const val = Number(e.target.value)
+                                if (!Number.isFinite(val)) return
+                                const nextRect = { ...selectedNode.rect, [k]: val }
+                                updateSelectedNode(
+                                  {
+                                    rect: nextRect,
+                                    base_width: k === 'w' ? Math.max(4, Math.round(val)) : selectedNode.base_width,
+                                    base_height: k === 'h' ? Math.max(4, Math.round(val)) : selectedNode.base_height,
+                                  },
+                                  true,
+                                )
+                              }}
+                              className="pf-input w-full px-1.5 py-1 text-[11px] font-mono rounded"
+                            />
+                          </label>
+                        ))}
+                      </div>
 
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-medium">4. 交互方式（点击/筛选/弹窗等）</span>
-                  <textarea
-                    rows={2}
-                    maxLength={600}
-                    value={selectedNode.interaction_desc}
-                    onChange={(e) => updateSelectedNode({ interaction_desc: e.target.value })}
-                    placeholder="例如：点击展开详情抽屉、输入关键词实时过滤..."
-                    className="pf-input w-full px-2.5 py-1.5 text-xs rounded-lg resize-none"
-                  />
-                </label>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-medium">5. 基础宽 (px)</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={8192}
-                      value={selectedNode.base_width}
-                      onChange={(e) =>
-                        updateSelectedNode({ base_width: Math.max(1, Math.round(Number(e.target.value) || 1)) })
-                      }
-                      className="pf-input w-full px-2 py-1 text-xs font-mono rounded-lg"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-medium">基础高 (px)</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={8192}
-                      value={selectedNode.base_height}
-                      onChange={(e) =>
-                        updateSelectedNode({ base_height: Math.max(1, Math.round(Number(e.target.value) || 1)) })
-                      }
-                      className="pf-input w-full px-2 py-1 text-xs font-mono rounded-lg"
-                    />
-                  </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>
+                            基础宽 (px)
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={8192}
+                            value={selectedNode.base_width}
+                            onChange={(e) =>
+                              updateSelectedNode({ base_width: Math.max(1, Math.round(Number(e.target.value) || 1)) })
+                            }
+                            className="pf-input w-full px-2 py-1 text-xs font-mono rounded-lg"
+                          />
+                        </label>
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>
+                            基础高 (px)
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={8192}
+                            value={selectedNode.base_height}
+                            onChange={(e) =>
+                              updateSelectedNode({ base_height: Math.max(1, Math.round(Number(e.target.value) || 1)) })
+                            }
+                            className="pf-input w-full px-2 py-1 text-xs font-mono rounded-lg"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
           </aside>
         </div>
 
-        {/* Footer: Dual Isolated Exits */}
+        {/* Footer: Single Primary Exit */}
         <div
           className="px-5 py-3 border-t flex flex-wrap items-center justify-between gap-3 shrink-0"
           style={{ borderColor: 'var(--pf-border)', backgroundColor: 'var(--pf-bg-subtle)' }}
         >
-          <div className="text-xs flex items-center gap-2" style={{ color: 'var(--pf-text-muted)' }}>
-            <CheckSquare className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-            <span>
-              已勾选 <strong style={{ color: checkedCount > 12 ? 'var(--pf-danger-text)' : undefined }}>{checkedCount}</strong> / 12 个图元（带入对话只作为本项目私有 Asset，不会污染团队共享库）
-            </span>
+          <div className="text-xs flex items-center gap-3" style={{ color: 'var(--pf-text-muted)' }}>
+            <span>已选 {checkedCount}</span>
+            {checkedGreenCount > 0 && (
+              <span className="inline-flex items-center gap-1" style={{ color: '#10b981' }}>
+                <span className="w-2 h-2 rounded-full bg-[#10b981]" />
+                {checkedGreenCount}
+              </span>
+            )}
+            {checkedPurpleCount > 0 && (
+              <span className="inline-flex items-center gap-1" style={{ color: '#a855f7' }}>
+                <span className="w-2 h-2 rounded-full bg-[#a855f7]" />
+                {checkedPurpleCount}
+              </span>
+            )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handlePromoteSelected}
-              disabled={!imageInfo || checkedCount === 0 || submittingAction !== null}
-              className="pf-btn px-3.5 py-2 text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
-            >
-              {submittingAction === 'promote' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Blocks className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-              )}
-              <span>精选存入共享图元库</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleBringToChat}
-              disabled={!imageInfo || checkedCount === 0 || submittingAction !== null}
-              className="pf-btn-primary px-4 py-2 text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
-            >
-              {submittingAction === 'chat' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5" />
-              )}
-              <span>带入本次对话生成 ({checkedCount})</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleBringToChat}
+            disabled={!imageInfo || checkedCount === 0 || submittingAction !== null}
+            className="pf-btn-primary px-4 py-2 text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+          >
+            {submittingAction === 'chat' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            <span>进入 Demo 制作 ({checkedCount})</span>
+          </button>
         </div>
       </div>
     </div>

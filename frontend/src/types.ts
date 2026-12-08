@@ -168,6 +168,9 @@ export interface DeconstructItem {
   interaction_desc: string
   base_width: number
   base_height: number
+  matched_element_id?: string | null
+  match_confidence?: 'high' | 'medium' | null
+  match_reason?: string | null
 }
 
 export interface DeconstructExtractOut {

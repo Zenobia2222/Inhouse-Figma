@@ -233,11 +233,6 @@ class ConcurrentRunManager:
         # 4. Resolve selected / auto-matched shared elements + project-private deconstructed assets
         supports_vision = True
         raw_private = list(private_assets or [])
-        if len(element_ids) + len(raw_private) > 12:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="单轮最多挂载 12 个图元（共享图元与设计稿私有裁片合计）",
-            )
 
         validated_private: list[dict] = []
         for idx, pa in enumerate(raw_private):
@@ -281,7 +276,7 @@ class ConcurrentRunManager:
                 )
             )
             by_id = {e.id: e for e in res.scalars().all()}
-            for eid in element_ids[:12]:
+            for eid in element_ids:
                 if eid in by_id:
                     selected_elements.append(by_id[eid])
         elif auto_match_elements and not validated_private:

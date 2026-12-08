@@ -1,6 +1,6 @@
-# 智能交互需求管理平台 — Phase 2.0 Design Specification（v1.0）
+# 智能交互需求管理平台 — Phase 2.0 / 2.1 Design Specification（v1.1）
 
-> **版本与状态**：v1.0（2026-12-04 · 对应 [07-Phase2-详细UserStory.md](file:///E:/GHK/Code/RequirementPlatform/docs/07-Phase2-详细UserStory.md) v2.0 最小集与 [08-Phase2-SFS软件功能规格说明书.md](file:///E:/GHK/Code/RequirementPlatform/docs/08-Phase2-SFS软件功能规格说明书.md) v1.0）  
+> **版本与状态**：v1.1（2026-12-06 · 对应 [07-Phase2-详细UserStory.md](file:///E:/GHK/Code/RequirementPlatform/docs/07-Phase2-详细UserStory.md) v2.1 与 [08-Phase2-SFS软件功能规格说明书.md](file:///E:/GHK/Code/RequirementPlatform/docs/08-Phase2-SFS软件功能规格说明书.md) v1.1，新增 Phase 2.1 `F2.4` / `F2.5` 技术设计）  
 > **工程基线**：基于现有 [04-Phase1-DesignSpec.md](file:///E:/GHK/Code/RequirementPlatform/docs/04-Phase1-DesignSpec.md)（v1.0）极简增量演进，遵循单仓 Monorepo、单根 `.env`、单一锁定栈（`Claude Code CLI` + `Claude Sonnet`）与严格脱敏规范。
 
 ---
@@ -216,11 +216,108 @@ flowchart LR
 
 ---
 
-## 7. 测试策略与回归门禁
+## 7. Phase 2.1 增量设计：`F2.4` 临床图元预置管线与 `F2.5` 拆解自动匹配（自动 Link）
+
+> **核心设计原则**：零新表、零新弹窗/栏位、零额外模型调用轮次；向后 100% 兼容既有 `elements` 表结构、SHA-256 寻址与 Phase 1/2.0 所有 API。
+
+### 7.1 `F2.4`：入口三档图片管线与 8 个临床预置图元
+
+#### 1. 问题与工程目标
+同事交付的 8 个临床场景 PNG 原始分辨率高达 `2796×2796 ~ 3588×2312`、单张体积 `3.3 ~ 4.2 MB`。若原样用于图元库列表渲染或直接 Base64 内联进单文件 HTML，会造成列表加载卡顿与单页 HTML 膨胀至 20MB+。借鉴 Figma 在入口层（Ingest）设硬上限（`4096px`）与按需分层交付思路，在 `storage.py` 实现**向后兼容的三档派生管线**：
+
+```text
+<NAS>/assets/elements/
+├── {sha256}.png              # original：入口归一化原图（最长边 > 4096px 时等比缩至 4096px，SHA-256 以此为准）
+├── display/{sha256}.png      # display：最长边 ≤ 1024px 的优化 PNG（供在线 Base64 预览、离线 ZIP 与详情展示，体积降 8~15 倍）
+└── thumbs/{sha256}.png       # thumb：最长边 ≤ 320px 的优化 PNG（供图元库卡片与 F2.5 原位对比缩略图）
+```
+
+#### 2. `backend/app/storage.py` 增量改造
+1. **入口升级 `save_immutable_element_image(raw_bytes)`**：
+   - 增加 `ImageOps.exif_transpose(img)` 正向处理；
+   - 最长边 `> 4096px` 时改为 `Image.Resampling.LANCZOS` 等比缩放至 `≤ 4096px`（不再因略超 4096 直接报错，保留 `<= 0` 等非法拦截）；
+   - 原子写入 `{sha256}.png` 后，立即幂等生成 `display/{sha256}.png`（`MAX_EDGE = 1024`）与 `thumbs/{sha256}.png`（`MAX_EDGE = 320`）。
+2. **懒生成自愈函数 `get_nas_element_image_variant_path(image_hash, variant="original") -> Path`**：
+   - `variant ∈ {"original", "display", "thumb"}`；
+   - 若请求 `display` 或 `thumb` 但派生文件尚不存在（例如 Phase 1 老图元或迁移后），若原图 `{sha256}.png` 存在，则在首次访问时自动从原图实时生成并原子落盘缓存，彻底避免 404。
+3. **预览与导出轻量穿透**：
+   - `resolve_project_asset_image_path(user_ldap, project_id, image_hash, variant="original")`：私有裁片仍优先读 `deconstruct/crops/{hash}.png`，共享图元按 `variant` 定位；
+   - `build_preview_html`（Base64 内联）与 `build_offline_export_package`（离线 ZIP）解析共享图元时默认传入 `variant="display"`，在保证 1024px 高清呈现的同时把单页 HTML 体积压低一个数量级。
+4. **图片接口兼容扩展**：
+   - `GET /api/elements/{element_id}/image` 新增可选查询参数 `variant: Literal["original", "display", "thumb"] = "original"`（默认 `original` 保证 100% 向后兼容；前端图元库卡片与 `F2.5` 对比区显式传 `?variant=thumb`）。
+
+#### 3. 仓库内置资产目录与 `seed_elements.py` 扩展
+- **静态源文件位置**：将 8 张临床图元拷贝并规范命名为英文文件名放入受版本控制的 `backend/app/preset_assets/clinical/`（避免生产容器依赖未打包目录或中文路径编码差异）：
+  | 文件名 | 预置图元名称 | 分类 | 核心结构化属性摘要 |
+  | :--- | :--- | :--- | :--- |
+  | `protocol_done.png` | `协议卡片（完成）` | `临床场景` | 深色磨砂协议卡片，含已完成状态标记、序列名与扫描耗时 |
+  | `protocol_done_qc_error.png` | `协议卡片（完成·质控异常）` | `临床场景` | 深色协议卡片带质控告警徽标/边框高亮，点击可查看异常详情或复扫 |
+  | `protocol_pending.png` | `协议卡片（待扫描）` | `临床场景` | 待执行态协议卡片，低对比度边框，点击可选中或调整参数 |
+  | `protocol_scanning.png` | `协议卡片（扫描中）` | `临床场景` | 进行中态协议卡片，含高亮边框与进度指示，展示当前采集序列 |
+  | `mascot_normal.png` | `AI助手形象（正常）` | `临床场景` | 蓝色/青色常态 3D 器灵悬浮形象，用于智能引导与正常状态提示 |
+  | `mascot_alert.png` | `AI助手形象（异常告警）` | `临床场景` | 橙红告警态 3D 器灵形象，伴随异常警示光效，点击展开异常排查建议 |
+  | `patient_portrait.png` | `患者画像` | `临床场景` | 患者三维/立绘轮廓与体位/线圈示意模块，用于展示扫描部位与体位信息 |
+  | `bore_monitor.png` | `检查舱监控画面` | `临床场景` | MRI 检查舱实时监控视频视窗，展示患者在舱状态与安全监测叠加信息 |
+- **幂等入库与自愈**：`seed_preset_elements(db)` 同时遍历原有 6 个通用预置 + 新增 8 个临床预置（共 14 个，全部 `is_preset=True, creator_ldap="system"`）。首次启动入库并写入 `appearance_desc / effect_desc / interaction_desc / base_width / base_height`；已有记录时检查 NAS 原图及派生文件，缺失则自动重建自愈。
+
+---
+
+### 7.2 `F2.5`：单次多模态自动匹配（自动 Link）与原位人工裁决
+
+#### 1. 后端单次匹配数据流（`backend/app/deconstruct.py` & `main.py` & `schemas.py`）
+不增加额外模型调用轮次，完全复用 `POST /api/projects/{project_id}/deconstruct/extract`：
+1. **缩放图绝对像素坐标 + 视觉参考拼图（Contact Sheet）注入（`main.py` → `deconstruct.py`）**：
+   - 将设计稿预缩放至最长边 `≤ 1568px` 的精确尺寸 `vw × vh`，在 Prompt 中明确告知 `vw × vh` 并要求模型返回 `bbox: [x1, y1, x2, y2]`（该缩放图上的绝对像素坐标），后端按 `width / vw`、`height / vh` 线性还原至原图整数像素（兼容 `rect: {x, y, w, h}` 兜底）；
+   - 查询当前库内有效 `SharedElement`（`is_deleted=False`，按 `is_preset DESC, updated_at DESC` 限 `60` 条），构造精简目录清单；同时使用 Pillow 将前 `24` 条带有效 `thumb` 的图元拼成 **1 张 `4` 列网格、带 `[#1] 名称` 标签的 Contact Sheet PNG**（单张边长 `≤ 1280px`），作为第 2 张 `image` 块随设计稿一同发给 `/v1/messages`（零额外请求轮次）：
+     ```json
+     [
+       {
+         "ref_index": 1,
+         "id": "elm_...",
+         "name": "AI助手形象（正常）",
+         "category": "临床场景",
+         "appearance_desc": "蓝色常态3D器灵形象..."
+       }
+     ]
+     ```
+2. **Prompt 增量约束**：
+   - 明确要求组件间尽量互斥、**禁止大容器与内部单卡片套娃重叠**；
+   - 要求结合第 2 张图元参考拼图 `[#ref_index]` 与目录文字做真·视觉比对：对同族相似状态图元（如 `完成` vs `完成·质控异常`），须确认角标/边框/颜色完全一致才填写 `matched_element_id`，否则保持 `null`（走紫虚线）。
+3. **后端强校验防幻觉**：
+   - 构建 `valid_catalog_ids = {item["id"] for item in catalog_elements}`；
+   - 解析模型 JSON 时，若 `matched_element_id not in valid_catalog_ids`，强制置 `matched_element_id = None`、`match_confidence = None`、`match_reason = None`；
+   - `DeconstructItemOut`（`schemas.py`）新增 3 个向后兼容的可选字段：
+     ```python
+     matched_element_id: Optional[str] = None
+     match_confidence: Optional[Literal["high", "medium"]] = None
+     match_reason: Optional[str] = None
+     ```
+
+#### 2. 前端原位对比与一键裁决（`frontend/src/components/DesignDeconstructModal.tsx`）
+**严格遵守反臃肿红线：零新增弹窗、零新增 Tab、零新增独立栏位**，全部在既有元素上增量完成：
+1. **状态字段扩展（`DraftBox`）**：
+   - 新增 `autoMatched?: boolean`、`matchConfidence?: 'high' | 'medium' | null`、`matchReason?: string | null`；
+   - 收到 `extract` 响应后，若某条 `item.matched_element_id` 在已加载的共享 `elements` 列表中有效存在，自动初始化 `linkedElementId = item.matched_element_id`、`autoMatched = true`；
+   - 若用户点击「不准，改用本次新裁片」，置 `linkedElementId = null`、`autoMatched = false`（同时清空 `matchConfidence / matchReason` 显示），立即切回私有裁切路径。
+2. **极简视觉语言与默认勾选（方案 A + 减负）**：
+   - 顶栏仅保留标题 **「拆解图元」**，安全提示收进工具栏 `i` 图标 hover；去掉所有 `1~5` 字段编号与重复的顶部 `X/Y/W/H` 卡片；
+   - **绿色实线框（`#10b981`, solid）**：已匹配/已关联共享图元库（`linkedElementId` 非空）；
+   - **紫色虚线框（`#a855f7`, dashed）**：未匹配库内图元的新拆解组件（Todo / 仅本次私有裁片）；
+   - **左栏清单与默认勾选**：去掉 `自动命中 / AI / 手工` 文字标签，列表项直接以绿实线 / 紫虚线边框区分状态，删除图标仅悬停显示；`extract` 返回后**默认只勾选所有绿框**，并移除 `10 / 12` 数量上限（`RunCreate` 与 `DeconstructCropRequest` 上限同步放宽至 `100`）。
+3. **右栏两态交互与折叠区**：
+   - **选中绿框（Done / 已关联）**：展示「原图 vs 图元库」并排对比与动词按钮 **`取消匹配`**；图元名称置灰只读，「图元描述」（置灰）与「坐标与尺寸」均收进默认折叠区；点击 **`取消匹配`** 后转回紫虚线框并立刻解锁名称与描述编辑。
+   - **选中紫框（Todo / 临时裁片）**：首屏仅显示可编辑的「组件名称」「外观描述」「交互描述」与主按钮 **`加入图元库`**；「关联已有图元」（人工补漏/改绑，默认折叠）与「更多属性与坐标」均放底部折叠区；点击 **`加入图元库`** 将裁片与改后名称/描述写入 `elements` 与全局 NAS，原地转绿实线并自动勾选。
+4. **最终交付输出（底栏唯一出口）**：
+   - 底栏删掉重复的批量入库按钮，仅保留已选统计（含绿/紫圆点计数）与唯一主按钮 **`进入 Demo 制作 (N)`**；最终带入已确认共享图元（`runs.element_ids`）+ 私有临时裁片（`runs.element_snapshots_json` 与工作区 `.context/elements/manifest.json`，不污染 `elements` 表）+ 原设计稿参考图。
+
+---
+
+## 8. 测试策略与回归门禁
 
 1. **后端新增单元与集成测试（`backend/tests/test_deconstruct.py`）**：
    - **图片安全归一化**：验证伪造 `.png` 后缀文本报错拦截、动画 WebP 拒收、EXIF 旋转角度图归一化后宽高与方向正确、`> 5MB` 与超大宽高比超限拦截；
-   - **Mock 视觉粗拆**：Mock 内网 `/v1/messages` 验证正常 JSON 提取、轻微畸形 JSON 触发至多 1 次受控修复后成功、超 30 块截断/校验，及未配 BYOK 返回 `400`；
+   - **Mock 视觉粗拆与 F2.5 自动匹配（AC-215 / AC-216）**：Mock 内网 `/v1/messages` 验证正常 JSON 提取、单次响应中合法 `matched_element_id` / `match_confidence` / `match_reason` 透传、非法/不存在/已软删 `matched_element_id` 自动过滤置 `null`、轻微畸形 JSON 触发至多 1 次受控修复后成功、超 30 块截断/校验，及未配 BYOK 返回 `400`；
+   - **F2.4 临床图元预置、自愈与三档派生（AC-213 / AC-214）**：验证启动后 `elements` 表自动包含 14 个只读预置图元（含 8 个「临床场景」）、`?variant=original|display|thumb` 均返回 `200 OK` 且尺寸满足 `≤4096 / ≤1024 / ≤320`、清空 NAS 后重启自愈补齐无 404；
    - **无损裁切与资产隔离**：调用 `/deconstruct/crop` 验证生成高清裁片文件、坐标越界报 `422/400`、且 `SELECT count(*) FROM elements` 保持不变；
    - **精选入库**：调用 `/deconstruct/promote` 验证文件复制到全局 NAS `assets/elements/` 且写入 `elements`（重复相同哈希去重不报错）；
    - **端到端生成、预览与离线导出**：带 `private_assets` 运行 Mock Runner 生成引用 `./assets/{crop_hash}.png` 的 HTML → 验证 `preview` 成功 Base64 内联、`/export` 返回的 ZIP 内包含该私有裁片 PNG 且解包路径完整；

@@ -84,6 +84,7 @@ from app.storage import (
     delete_project_storage,
     get_nas_deconstruct_asset_path,
     get_nas_element_image_path,
+    get_nas_element_image_variant_path,
     get_project_workdir,
     read_nas_version_html,
     resolve_project_asset_image_path,
@@ -593,10 +594,11 @@ async def upload_element_image(
 @app.get("/api/elements/assets/{image_hash}.png")
 async def get_element_asset(
     image_hash: str,
+    variant: Literal["original", "display", "thumb"] = Query(default="original"),
     _user: UserInfo = Depends(get_current_user),
 ):
     try:
-        path = get_nas_element_image_path(image_hash)
+        path = get_nas_element_image_variant_path(image_hash, variant=variant)
     except ValueError:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法的图元图片标识")
     if not path.exists():
@@ -821,6 +823,24 @@ async def extract_deconstruct_components(
     with _PilImage.open(source_path) as im:
         width, height = im.size
 
+    # F2.5: Query compact active shared elements catalog (<= 60) for single-call auto-match
+    cat_res = await db.execute(
+        select(SharedElement)
+        .where(SharedElement.is_deleted == False)  # noqa: E712
+        .order_by(SharedElement.is_preset.desc(), SharedElement.updated_at.desc())
+        .limit(60)
+    )
+    catalog_elements = [
+        {
+            "id": el.id,
+            "name": el.name,
+            "category": el.category,
+            "image_hash": el.image_hash,
+            "appearance_desc": el.appearance_desc or el.purpose or el.description or "",
+        }
+        for el in cat_res.scalars().all()
+    ]
+
     model_id = (settings.locked_model_id or "claude-sonnet-4-6").strip()
     try:
         raw_items, latency_ms, repaired, warnings = await extract_components_via_vision(
@@ -830,6 +850,7 @@ async def extract_deconstruct_components(
             api_key=resolved_key,
             gateway_base_url=settings.llm_gateway_base_url,
             model_id=model_id,
+            catalog_elements=catalog_elements,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
@@ -1222,7 +1243,9 @@ async def preview_version(
     inlined_html = build_preview_html(
         html,
         hashes,
-        asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, project_id, h),
+        asset_resolver=lambda h: resolve_project_asset_image_path(
+            user.ldap_username, project_id, h, variant="display"
+        ),
     )
     return HTMLResponse(content=inlined_html)
 
@@ -1298,7 +1321,9 @@ async def export_version_offline(
         proj.name,
         version_num,
         hashes,
-        asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, project_id, h),
+        asset_resolver=lambda h: resolve_project_asset_image_path(
+            user.ldap_username, project_id, h, variant="display"
+        ),
     )
     encoded = quote(filename)
     return Response(

@@ -222,6 +222,9 @@ class DeconstructItemOut(BaseModel):
     interaction_desc: str = ""
     base_width: int
     base_height: int
+    matched_element_id: Optional[str] = None
+    match_confidence: Optional[Literal["high", "medium"]] = None
+    match_reason: Optional[str] = None
 
 
 class DeconstructExtractOut(BaseModel):
@@ -249,7 +252,7 @@ class DeconstructCropItemIn(BaseModel):
 
 class DeconstructCropRequest(BaseModel):
     source_hash: str = Field(..., min_length=64, max_length=64)
-    items: list[DeconstructCropItemIn] = Field(..., min_length=1, max_length=30)
+    items: list[DeconstructCropItemIn] = Field(..., min_length=1, max_length=100)
 
 
 class CroppedAssetOut(BaseModel):
@@ -302,8 +305,8 @@ class PrivateAssetIn(BaseModel):
 # --- Runs & StandardTraceEvent ---
 class RunCreate(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=5000)
-    element_ids: list[str] = Field(default_factory=list, max_length=12)
-    private_assets: list[PrivateAssetIn] = Field(default_factory=list, max_length=12)
+    element_ids: list[str] = Field(default_factory=list, max_length=100)
+    private_assets: list[PrivateAssetIn] = Field(default_factory=list, max_length=100)
     reference_image_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
     base_version: Optional[int] = Field(default=None, ge=0)
     auto_match_elements: bool = True

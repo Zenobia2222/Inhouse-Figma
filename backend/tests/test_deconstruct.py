@@ -155,7 +155,7 @@ async def test_deconstruct_end_to_end_crop_isolation_promote_and_offline_zip():
                                     {
                                         "name": "主筛选栏",
                                         "category": "状态筛选",
-                                        "rect": {"x": 20, "y": 40, "w": 300, "h": 80},
+                                        "rect": {"x": 25, "y": 67, "w": 375, "h": 133},
                                         "appearance_desc": "白色圆角条形栏",
                                         "effect_desc": "按钮高亮",
                                         "interaction_desc": "点击切换筛选状态",
@@ -390,5 +390,139 @@ async def test_run_with_private_assets_injects_manifest_and_exports_zip():
         assert exp_resp.headers["content-type"].startswith("application/zip")
         with zipfile.ZipFile(io.BytesIO(exp_resp.content), "r") as zf:
             assert f"assets/{crop_hash}.png" in zf.namelist()
+    finally:
+        await zhangsan.aclose()
+
+
+@pytest.mark.asyncio
+async def test_f24_clinical_presets_three_tier_variants_and_self_heal():
+    import shutil
+    from app.database import async_session_factory
+    from app.seed_elements import seed_preset_elements
+    from app.storage import get_nas_elements_dir
+
+    zhangsan = await _login_client("zhangsan")
+    try:
+        all_elems = (await zhangsan.get("/api/elements")).json()
+        presets = [e for e in all_elems if e["is_preset"]]
+        assert len(presets) == 8
+
+        clinical = (await zhangsan.get("/api/elements", params={"category": "临床场景"})).json()
+        assert len(clinical) == 8
+        for el in clinical:
+            assert el["is_preset"] is True
+            assert el["can_edit"] is False
+            assert el["base_width"] and el["base_height"]
+
+        # Verify 3-tier image variants on a large clinical asset (original <=4096, display <=1024, thumb <=320)
+        mascot = next(e for e in clinical if e["name"] == "AI助手形象（正常）")
+        for variant, max_edge in (("original", 4096), ("display", 1024), ("thumb", 320)):
+            resp = await zhangsan.get(mascot["image_url"], params={"variant": variant})
+            assert resp.status_code == 200
+            with Image.open(io.BytesIO(resp.content)) as im:
+                assert max(im.size) <= max_edge
+                if variant == "thumb":
+                    assert max(im.size) <= 320
+                if variant == "display":
+                    assert max(im.size) <= 1024
+
+        # Simulate wiped NAS assets dir & verify startup self-healing restores all presets
+        nas_dir = get_nas_elements_dir()
+        shutil.rmtree(nas_dir, ignore_errors=True)
+        async with async_session_factory() as db:
+            await seed_preset_elements(db)
+
+        healed = await zhangsan.get(mascot["image_url"], params={"variant": "thumb"})
+        assert healed.status_code == 200
+    finally:
+        await zhangsan.aclose()
+
+
+@pytest.mark.asyncio
+async def test_f25_deconstruct_extract_auto_match_and_hallucination_filter():
+    zhangsan = await _login_client("zhangsan")
+    try:
+        clinical = (await zhangsan.get("/api/elements", params={"category": "临床场景"})).json()
+        target_el = next(e for e in clinical if e["name"] == "AI助手形象（正常）")
+
+        prj = (await zhangsan.post("/api/projects", json={"name": "AutoMatch Test"})).json()
+        pid = prj["id"]
+        up = (
+            await zhangsan.post(
+                f"/api/projects/{pid}/deconstruct/image",
+                files={"file": ("ui.png", _make_sample_png(1200, 800), "image/png")},
+            )
+        ).json()
+        source_hash = up["source_hash"]
+
+        mock_resp = httpx.Response(
+            200,
+            json={
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "items": [
+                                    {
+                                        "name": "右侧AI助手",
+                                        "category": "临床场景",
+                                        "bbox": [960, 80, 1140, 200],
+                                        "appearance_desc": "蓝色3D器灵",
+                                        "effect_desc": "悬浮呼吸",
+                                        "interaction_desc": "点击展开对话",
+                                        "matched_element_id": target_el["id"],
+                                        "match_confidence": "high",
+                                        "match_reason": "外观与常态3D器灵高度一致",
+                                    },
+                                    {
+                                        "name": "幻觉测试块",
+                                        "category": "数据展示",
+                                        "bbox": [60, 40, 300, 136],
+                                        "appearance_desc": "深色卡片",
+                                        "effect_desc": "",
+                                        "interaction_desc": "",
+                                        "matched_element_id": "elm_nonexistent_hallucinated_id",
+                                        "match_confidence": "high",
+                                        "match_reason": "胡编的ID",
+                                    },
+                                ]
+                            },
+                            ensure_ascii=False,
+                        ),
+                    }
+                ]
+            },
+        )
+        mock_post = AsyncMock(return_value=mock_resp)
+        with patch("app.deconstruct._post_gateway_messages", new=mock_post):
+            ext = await zhangsan.post(
+                f"/api/projects/{pid}/deconstruct/extract",
+                json={"source_hash": source_hash},
+            )
+        assert ext.status_code == 200
+        # Single-call verification: design draft + Contact Sheet (2 images) + catalog text
+        assert mock_post.await_count == 1
+        sent_body = mock_post.call_args.args[2]
+        content_blocks = sent_body["messages"][0]["content"]
+        image_blocks = [b for b in content_blocks if b.get("type") == "image"]
+        text_blocks = [b for b in content_blocks if b.get("type") == "text"]
+        assert len(image_blocks) == 2  # 1) design draft + 2) shared elements Contact Sheet
+        user_text = text_blocks[0]["text"]
+        assert target_el["id"] in user_text
+        assert "AI助手形象（正常）" in user_text
+
+        items = ext.json()["items"]
+        assert len(items) == 2
+        # Absolute bbox [960, 80, 1140, 200] on 1200x800 maps 1:1
+        assert items[0]["rect"] == {"x": 960, "y": 80, "w": 180, "h": 120}
+        # Valid match preserved
+        assert items[0]["matched_element_id"] == target_el["id"]
+        assert items[0]["match_confidence"] == "high"
+        assert "器灵" in items[0]["match_reason"]
+        # Hallucinated ID stripped cleanly to None
+        assert items[1]["matched_element_id"] is None
+        assert items[1]["match_confidence"] is None
+        assert items[1]["match_reason"] is None
     finally:
         await zhangsan.aclose()

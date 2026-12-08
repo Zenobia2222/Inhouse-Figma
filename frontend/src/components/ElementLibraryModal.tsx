@@ -25,7 +25,7 @@ interface ElementLibraryModalProps {
   onToast: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }
 
-const CATEGORIES = ['全部', '查询筛选', '数据展示', '表单浮层', '流程审批', '表格列表', '反馈引导', '通用控件']
+const CATEGORIES = ['全部', '临床场景', '查询筛选', '数据展示', '表单浮层', '流程审批', '表格列表', '反馈引导', '通用控件']
 
 export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
   open,
@@ -117,7 +117,7 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
     setFormBaseWidth(el.base_width ? String(el.base_width) : '')
     setFormBaseHeight(el.base_height ? String(el.base_height) : '')
     setFormHash(el.image_hash)
-    setFormPreviewUrl(el.image_url)
+    setFormPreviewUrl(`${el.image_url}?variant=display`)
   }
 
   const closeForm = () => {
@@ -490,11 +490,12 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
                             : 'bg-[#121625]/90 border-white/[0.08] hover:border-white/20'
                         }`}
                       >
-                        <div className="relative aspect-[16/10] bg-[#0a0d16] overflow-hidden border-b border-white/[0.06]">
+                        <div className="relative aspect-[16/10] bg-[#0a0d16] overflow-hidden border-b border-white/[0.06] flex items-center justify-center">
                           <img
-                            src={el.image_url}
+                            src={`${el.image_url}?variant=thumb`}
                             alt={el.name}
-                            className="w-full h-full object-cover group-hover:scale-[1.02] transition duration-300"
+                            loading="lazy"
+                            className="w-full h-full object-contain group-hover:scale-[1.02] transition duration-300"
                           />
                           {/* Selection checkbox in pick mode */}
                           {mode === 'pick' && (
