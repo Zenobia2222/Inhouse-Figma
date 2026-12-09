@@ -6,7 +6,7 @@
 
 ## 核心能力与锁定架构
 
-- **唯一锁定引擎与模型**：后端与容器镜像仅集成 **`cc_cli`（`@anthropic-ai/claude-code`）+ `LOCKED_MODEL_ID=claude-sonnet-4-6`**（工具白名单锁定 `Read,Write,Edit,Glob,Grep`），全面采用 **6 张核心表**（无历史多模型配置表）。
+- **锁定单引擎 + 个人可调 Harness / 分模型配置**：后端与容器镜像统一集成 **`cc_cli`（`@anthropic-ai/claude-code`）**，默认模型由 `LOCKED_MODEL_ID=claude-sonnet-4-6` 决定，同时支持员工在个人设置中分别为「原型生成」与「拆图元」覆写模型、网关、API Key 及生成侧 Harness 参数（工具仍严格限定在无 Bash/Web 的安全白名单内），保持 **6 张核心表**。
 - **唯一环境变量配置源**：配置统一置于**仓库根目录**（禁止使用 `backend/.env`，支持通过 `ENV_FILE=.env.dev` / `.env.prod` 区分环境），所有环境模板已做完全脱敏：
   - 通用模板：[`.env.example`](./.env.example)
   - 开发/Linux 裸机验收模板：[`.env.dev.example`](./.env.dev.example)
@@ -80,5 +80,9 @@ ENV_FILE=.env.dev uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reloa
 | [04-Phase1-DesignSpec.md](./docs/04-Phase1-DesignSpec.md) | 三环境矩阵、L1/L2/L3 配置分层、6 表 ER 图与完整字段字典、CLI 固化参数与 API 契约（`v1.0`） |
 | [05-Phase1-验收标准与测试清单.md](./docs/05-Phase1-验收标准与测试清单.md) | Phase 1 准出门禁、`AC-01 ~ AC-23` 验收用例与 10 分钟演示脚本 |
 | [06-Phase1-Milestones与开发排期.md](./docs/06-Phase1-Milestones与开发排期.md) | M0 ~ M4 里程碑任务拆解与 Exit Gate |
+| [07-Phase2-详细UserStory.md](./docs/07-Phase2-详细UserStory.md) | Phase 2.0/2.1 设计稿拆图元与共享图元自动匹配 User Story |
+| [08-Phase2-SFS软件功能规格说明书.md](./docs/08-Phase2-SFS软件功能规格说明书.md) | Phase 2.0/2.1 设计稿拆图元功能规格说明书 |
+| [09-Phase2-DesignSpec.md](./docs/09-Phase2-DesignSpec.md) | Phase 2.0/2.1 设计稿拆图元架构与接口设计规格 |
 | [10-架构与部署Handoff.md](./docs/10-架构与部署Handoff.md) | 部署架构图、代码模块图、核心生成流程图、从零部署检查清单与环境变量速查，面向接手同事 |
+| [11-Phase3-Harness与画布可视化编辑DesignSpec.md](./docs/11-Phase3-Harness与画布可视化编辑DesignSpec.md) | Phase 3 个人多模型/网关、可调生成 Harness、高保真 HTML 重建与画布可视化编辑设计规格 |
 | [ProtoForge-Milestone规划.md](./docs/ProtoForge-Milestone规划.md) | v0.1 ~ v1.0 演进规划、已锁定架构决策与内网迁移解耦红线 |

@@ -11,8 +11,8 @@ ProtoForge 是一个内网部署的 AI 交互原型生成工作台：产品/交�
 **当前锁定的技术选型**（已在代码中硬编码，非可配置项）：
 - 引擎：`cc_cli`（`@anthropic-ai/claude-code`）
 - 协议：`anthropic-messages`
-- 模型：由根目录 `.env` 的 `LOCKED_MODEL_ID` 决定（内网示例：`uih-as-5.5`）
-- 工具白名单：`AGENT_ALLOWED_TOOLS`（默认 `Read,Write,Edit,Glob,Grep`，无 Bash/Web）
+- 默认模型：由根目录 `.env` 的 `LOCKED_MODEL_ID`（及可选 `DECONSTRUCT_MODEL_ID`）决定；同时支持每位用户在前端个人设置中按需覆写「原型生成」与「拆图元」各自的模型、网关与 Harness 参数
+- 工具白名单：默认 `AGENT_ALLOWED_TOOLS`（`Read,Write,Edit,Glob,Grep`），用户可在安全白名单子集内调节，硬禁 Bash/Web
 
 ---
 
@@ -116,10 +116,14 @@ flowchart LR
 | 想做什么 | 看这个文件 |
 |---|---|
 | 调整 Agent 的系统提示词 / 生成策略 | `runners/cc_cli.py`（`_build_cc_prompt`） |
+| 改个人 Harness 可调参数与安全白名单 | `harness.py` + `frontend/src/components/ApiKeyModal.tsx` |
+| 改网关模型拉取与连通性测试 | `llm_probe.py` |
+| 改设计稿视觉拆图元算法与裁切 | `deconstruct.py` + `frontend/src/components/DesignDeconstructModal.tsx` |
+| 改画布可视化点选/拖拽/改字与补丁落盘 | `visual_editor.py` + `frontend/src/utils/visualEditBridge.ts` + `PreviewCanvas.tsx` |
 | 改并发控制、超时、SSE 推送格式 | `run_manager.py` |
-| 改存储路径规则、隔离边界 | `storage.py` |
-| 改 HTML 校验红线（如允许某类外链） | `validator.py` |
-| 接入真正的多模型/多引擎（当前已锁定单引擎） | 需新增 `runners/*.py` 并还原 `models.py` 的 `ModelConfig` 表（已在 `cb7ba3e` 重构中移除） |
+| 改存储路径规则、原稿骨架采样与隔离边界 | `storage.py` |
+| 改 HTML 校验红线、JS 全局桥接与 `node --check` | `validator.py` |
+| 改应用日志格式与级别 | `logging_setup.py` + `config.py`（`LOG_LEVEL`） |
 | 新增/调整 LDAP 属性映射 | `auth.py`（`_authenticate_real_ldap`） |
 | 新增 API 端点 | `main.py` + `schemas.py` |
 
@@ -206,7 +210,8 @@ sequenceDiagram
 | 来源 | 变量 | 说明 |
 |---|---|---|
 | **IT / 域管理员** | `AUTH_LDAP_SERVER_URI`、`AUTH_LDAP_BIND_DN`、`AUTH_LDAP_BIND_PASSWORD`、`AUTH_LDAP_USER_SEARCH_BASE` | 企业 AD 服务账号，**密码不要进 git**（`.env*` 已在 `.gitignore`） |
-| **平台/网关团队** | `LLM_GATEWAY_BASE_URL`、`LOCKED_MODEL_ID` | 内网 LLM 网关地址与锁定模型名 |
+| **平台/网关团队** | `LLM_GATEWAY_BASE_URL`、`LOCKED_MODEL_ID`（及可选 `DECONSTRUCT_MODEL_ID`、`DECONSTRUCT_API_KEY`） | 内网默认 LLM 网关地址与默认模型名（支持生成与拆图元分离配置） |
+| **研发/运维可选** | `LOG_LEVEL` | 后端应用日志级别（默认 `INFO`） |
 | **DBA / 自建** | `DATABASE_URL` | 生产应使用专用账号，非超级用户 |
 | **存储管理员** | `STORAGE_NAS_DIR` | 真实 CIFS/NFS 挂载路径，注意是否与其他业务共用挂载点 |
 | **自行生成（一次性）** | `JWT_SECRET`、`KEY_ENCRYPTION_SECRET` | 32 字节随机值；`KEY_ENCRYPTION_SECRET` 是 Fernet key，**开发与生产必须用不同的值**，否则两套环境的用户 BYOK Key 互相可解密 |
@@ -217,7 +222,7 @@ sequenceDiagram
 
 ## 7. 已知限制 / 后续待办
 
-- **单引擎锁定**：`dsh_cli`、`dsh_gateway` 引擎与对应的 `ModelConfig` 数据库表已在重构中移除，当前只能切换 `LOCKED_MODEL_ID` 指向的模型名，不支持运行时多模型切换。若需要恢复，要先还原 `models.py` 里的 `ModelConfig` 表结构。
+- **单引擎锁定（支持个人级多模型/多网关覆写）**：执行引擎固定为 `cc_cli`（`dsh_cli`/`dsh_gateway` 及旧 `ModelConfig` 表已移除），但已支持每位用户在个人设置中分别为原型生成与拆图元覆写模型名、API Key 与网关地址（见 `docs/11-Phase3-Harness与画布可视化编辑DesignSpec.md`）。
 - **ASR 尚未对接真实服务**：代码已实现调用逻辑，但需要内网 ASR 团队提供真实 `ASR_BASE_URL`。
 - **NAS 挂载权限隔离仅在应用层**：CIFS 挂载本身是 `0777`，依赖应用路径拼接做用户隔离；如需更强隔离需要和存储管理员协调挂载点的 ACL 策略。
 - **单进程部署**（`--workers 1`）：SSE 事件总线和 `asyncio` 子进程管理都是进程内状态，水平扩展前需要先把 `RunEventBus` 换成跨进程方案（如 Redis Pub/Sub）。
@@ -228,4 +233,5 @@ sequenceDiagram
 
 - 启动命令与锁定架构声明：[`README.md`](../README.md)
 - 数据模型字段字典与三环境配置分层：[`04-Phase1-DesignSpec.md`](./04-Phase1-DesignSpec.md)
-- Phase 2 新增能力（图元拆解工作台）：[`07-Phase2-详细UserStory.md`](./07-Phase2-详细UserStory.md) ~ [`09-Phase2-DesignSpec.md`](./09-Phase2-DesignSpec.md)
+- Phase 2 新增能力（设计稿拆图元与共享图元匹配）：[`07-Phase2-详细UserStory.md`](./07-Phase2-详细UserStory.md) ~ [`09-Phase2-DesignSpec.md`](./09-Phase2-DesignSpec.md)
+- Phase 3 新增能力（可调 Harness、分模型配置、高保真重建与画布可视化编辑）：[`11-Phase3-Harness与画布可视化编辑DesignSpec.md`](./11-Phase3-Harness与画布可视化编辑DesignSpec.md)
