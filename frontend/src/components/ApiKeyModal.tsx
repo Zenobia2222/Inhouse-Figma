@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react'
-import { CheckCircle2, KeyRound, Lock, ShieldCheck, Trash2, X } from 'lucide-react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { CheckCircle2, Cpu, KeyRound, Loader2, RefreshCw, SlidersHorizontal, Trash2, X, Zap } from 'lucide-react'
 import { api } from '../api'
-import type { UserApiKeyStatus } from '../types'
+import type { HarnessSettings, ModelProbeOut, UserApiKeyStatus } from '../types'
 
 interface Props {
   open: boolean
@@ -10,43 +10,201 @@ interface Props {
   onUpdated: (next: UserApiKeyStatus) => void
 }
 
-export const ApiKeyModal: React.FC<Props> = ({
-  open,
-  status,
-  onClose,
-  onUpdated,
-}) => {
+type TabId = 'conn' | 'gen'
+
+const FALLBACK_HARNESS: HarnessSettings = {
+  gen_max_output_tokens: 32768,
+  gen_timeout_seconds: 600,
+  gen_allowed_tools: 'Read,Write,Edit,Glob,Grep',
+  gen_file_layout: 'four_files',
+  gen_early_stop: true,
+  gen_thinking_tokens: 0,
+  gen_small_model: '',
+  gen_extra_prompt: '',
+  dc_gateway_base_url: '',
+}
+
+const CC_TOOLS = ['Read', 'Write', 'Edit', 'MultiEdit', 'Glob', 'Grep', 'LS', 'TodoWrite']
+
+const label = { color: 'var(--pf-text-secondary)' } as const
+const muted = { color: 'var(--pf-text-muted)' } as const
+
+const FieldBox: React.FC<{ title: string; hint?: string; children: React.ReactNode }> = ({ title, hint, children }) => (
+  <div className="space-y-1">
+    <label className="text-xs font-medium block" style={label}>
+      {title}
+    </label>
+    {children}
+    {hint && (
+      <p className="text-[10px] leading-snug" style={muted}>
+        {hint}
+      </p>
+    )}
+  </div>
+)
+
+const NumInput: React.FC<{
+  value: number
+  onChange: (n: number) => void
+  step?: number
+  min?: number
+  max?: number
+}> = ({ value, onChange, step = 1, min, max }) => (
+  <input
+    type="number"
+    value={Number.isFinite(value) ? value : 0}
+    step={step}
+    min={min}
+    max={max}
+    onChange={(e) => onChange(Number(e.target.value))}
+    className="pf-input w-full px-3 py-1.5 text-xs font-mono"
+  />
+)
+
+const Toggle: React.FC<{ checked: boolean; onChange: (v: boolean) => void; text: string; hint?: string }> = ({
+  checked,
+  onChange,
+  text,
+  hint,
+}) => (
+  <label className="flex items-start gap-2 cursor-pointer select-none">
+    <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-0.5" />
+    <span>
+      <span className="text-xs font-medium block" style={label}>
+        {text}
+      </span>
+      {hint && (
+        <span className="text-[10px] leading-snug block" style={muted}>
+          {hint}
+        </span>
+      )}
+    </span>
+  </label>
+)
+
+export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated }) => {
+  const [tab, setTab] = useState<TabId>('conn')
   const [apiKeyInput, setApiKeyInput] = useState('')
+  const [gatewayInput, setGatewayInput] = useState('')
+  const [genModel, setGenModel] = useState('')
+  const [dcKeyInput, setDcKeyInput] = useState('')
+  const [dcModel, setDcModel] = useState('')
+  const [h, setH] = useState<HarnessSettings>(FALLBACK_HARNESS)
+  const [genModels, setGenModels] = useState<string[]>([])
+  const [dcModels, setDcModels] = useState<string[]>([])
+  const [probeBusy, setProbeBusy] = useState<string>('')
+  const [genProbeMsg, setGenProbeMsg] = useState<ModelProbeOut | null>(null)
+  const [dcProbeMsg, setDcProbeMsg] = useState<ModelProbeOut | null>(null)
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
 
+  const defaults = status?.harness_defaults || FALLBACK_HARNESS
+
   useEffect(() => {
     if (open) {
+      setTab('conn')
       setApiKeyInput('')
+      setDcKeyInput('')
+      setGatewayInput(status?.gateway_base_url || '')
+      setGenModel(status?.preferred_model || status?.locked_model || '')
+      setDcModel(status?.deconstruct_model || '')
+      setH({ ...FALLBACK_HARNESS, ...(status?.harness || {}) })
+      setGenModels([])
+      setDcModels([])
+      setGenProbeMsg(null)
+      setDcProbeMsg(null)
       setError('')
       setSuccessMsg('')
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
+  const toolSet = useMemo(() => new Set(h.gen_allowed_tools.split(',').map((t) => t.trim()).filter(Boolean)), [h.gen_allowed_tools])
+
   if (!open) return null
+
+  const setHK = <K extends keyof HarnessSettings>(k: K, v: HarnessSettings[K]) => setH((prev) => ({ ...prev, [k]: v }))
+
+  const toggleTool = (t: string) => {
+    const next = new Set(toolSet)
+    if (next.has(t)) next.delete(t)
+    else next.add(t)
+    setHK('gen_allowed_tools', CC_TOOLS.filter((x) => next.has(x)).join(',') || 'Read,Write,Edit,Glob,Grep')
+  }
+
+  const runProbe = async (target: 'generation' | 'deconstruct', mode: 'list' | 'test') => {
+    const key = target === 'generation' ? apiKeyInput.trim() : dcKeyInput.trim() || undefined
+    const gw = target === 'generation' ? gatewayInput.trim() : h.dc_gateway_base_url.trim() || gatewayInput.trim()
+    const model = target === 'generation' ? genModel.trim() : dcModel.trim()
+    if (mode === 'test' && !model) {
+      const msg: ModelProbeOut = { ok: false, models: [], latency_ms: 0, protocol: '', message: '请先填写模型名' }
+      target === 'generation' ? setGenProbeMsg(msg) : setDcProbeMsg(msg)
+      return
+    }
+    setProbeBusy(`${target}-${mode}`)
+    try {
+      const res = await api.probeModels({
+        target,
+        api_key: key || undefined,
+        gateway_base_url: gw || undefined,
+        model: mode === 'test' ? model : undefined,
+        // Both Claude Code generation and main-aligned deconstruct speak Anthropic /v1/messages
+        protocol: 'anthropic',
+      })
+      if (target === 'generation') {
+        setGenProbeMsg(res)
+        if (res.models.length) setGenModels(res.models)
+      } else {
+        setDcProbeMsg(res)
+        if (res.models.length) setDcModels(res.models)
+      }
+    } catch (err) {
+      const msg: ModelProbeOut = {
+        ok: false,
+        models: [],
+        latency_ms: 0,
+        protocol: '',
+        message: err instanceof Error ? err.message : '探测失败',
+      }
+      target === 'generation' ? setGenProbeMsg(msg) : setDcProbeMsg(msg)
+    } finally {
+      setProbeBusy('')
+    }
+  }
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     const trimmed = apiKeyInput.trim()
-    if (trimmed.length < 8) {
-      setError('请输入有效的个人 API Key（至少 8 位字符）')
+    if (!status?.configured && trimmed.length < 8) {
+      setError('首次保存请输入有效的个人 API Key（至少 8 位字符）')
+      setTab('conn')
+      return
+    }
+    if (trimmed && trimmed.length < 8) {
+      setError('API Key 长度至少 8 位字符')
       return
     }
     setSaving(true)
     setError('')
     setSuccessMsg('')
     try {
-      const updated = await api.saveUserApiKey(trimmed)
+      const updated = await api.saveUserApiKey({
+        ...(trimmed ? { api_key: trimmed } : {}),
+        ...(dcKeyInput.trim() ? { deconstruct_api_key: dcKeyInput.trim() } : {}),
+        preferred_model: genModel.trim(),
+        deconstruct_model: dcModel.trim(),
+        gateway_base_url: gatewayInput.trim(),
+        harness: h,
+      })
       onUpdated(updated)
       setApiKeyInput('')
-      setSuccessMsg(`个人密钥已加密保存（掩码：${updated.masked_key}）`)
+      setDcKeyInput('')
+      setH({ ...FALLBACK_HARNESS, ...(updated.harness || {}) })
+      setSuccessMsg(
+        `已保存 · 网关=${updated.effective_gateway_base_url} · 生成模型=${updated.locked_model} · 拆图元=${updated.deconstruct_model}`,
+      )
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败，请重试')
     } finally {
@@ -62,7 +220,7 @@ export const ApiKeyModal: React.FC<Props> = ({
       await api.deleteUserApiKey()
       const fresh = await api.getUserApiKey()
       onUpdated(fresh)
-      setSuccessMsg('已清除您的个人 API Key')
+      setSuccessMsg('已清除您的个人 API Key 及全部个人配置')
     } catch (err) {
       setError(err instanceof Error ? err.message : '清除失败')
     } finally {
@@ -70,27 +228,85 @@ export const ApiKeyModal: React.FC<Props> = ({
     }
   }
 
+  const clearDcKey = async () => {
+    setSaving(true)
+    setError('')
+    try {
+      const updated = await api.saveUserApiKey({ clear_deconstruct_key: true })
+      onUpdated(updated)
+      setSuccessMsg('已清除拆图元独立 Key，将回退使用主 Key')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '清除失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const probeBadge = (msg: ModelProbeOut | null) =>
+    msg && (
+      <div
+        className={`${msg.ok ? 'pf-pill-success' : 'pf-pill-danger'} text-[11px] rounded-md px-2.5 py-1.5 break-all`}
+      >
+        {msg.ok ? '✓ ' : '✗ '}
+        {msg.message}
+        {msg.ok && msg.latency_ms ? ` · ${msg.latency_ms}ms · 协议 ${msg.protocol}` : ''}
+      </div>
+    )
+
+  const probeButtons = (target: 'generation' | 'deconstruct') => (
+    <div className="flex items-center gap-1.5">
+      <button
+        type="button"
+        onClick={() => runProbe(target, 'list')}
+        disabled={!!probeBusy}
+        className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+      >
+        {probeBusy === `${target}-list` ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+        获取网关模型列表
+      </button>
+      <button
+        type="button"
+        onClick={() => runProbe(target, 'test')}
+        disabled={!!probeBusy}
+        className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+      >
+        {probeBusy === `${target}-test` ? <Loader2 className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
+        测试连通
+      </button>
+    </div>
+  )
+
+  const tabBtn = (id: TabId, text: string, icon: React.ReactNode) => (
+    <button
+      type="button"
+      onClick={() => setTab(id)}
+      className={`px-3 py-1.5 text-xs flex items-center gap-1.5 cursor-pointer transition ${
+        tab === id ? 'pf-seg-active font-medium' : 'pf-seg-idle'
+      }`}
+    >
+      {icon}
+      {text}
+    </button>
+  )
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
       style={{ backgroundColor: 'var(--pf-bg-overlay)' }}
     >
-      <div className="pf-popover w-full max-w-md flex flex-col overflow-hidden">
+      <div className="pf-popover w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden">
         {/* Header */}
-        <div
-          className="px-5 py-4 border-b flex items-center justify-between"
-          style={{ borderColor: 'var(--pf-border)' }}
-        >
+        <div className="px-5 py-3.5 border-b flex items-center justify-between" style={{ borderColor: 'var(--pf-border)' }}>
           <div className="flex items-center gap-2.5">
             <div className="pf-btn-accent-soft w-8 h-8 flex items-center justify-center">
               <KeyRound className="w-4 h-4" />
             </div>
             <div>
               <h2 className="text-sm font-semibold" style={{ color: 'var(--pf-text)' }}>
-                个人 API Key 配置（BYOK）
+                个人 API / 模型 / Harness 配置
               </h2>
-              <p className="text-[11px]" style={{ color: 'var(--pf-text-muted)' }}>
-                按域账号独立 Fernet 加密托管，跨终端自动复用
+              <p className="text-[11px]" style={muted}>
+                按域账号加密托管；生成与拆图元可分别配置不同的 Key、网关与模型
               </p>
             </div>
           </div>
@@ -99,98 +315,275 @@ export const ApiKeyModal: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* Body */}
-        <form onSubmit={handleSave} className="p-5 space-y-4">
-          <div className="pf-card p-3.5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Lock className="w-4 h-4 shrink-0" style={{ color: 'var(--pf-accent)' }} />
-              <div className="min-w-0">
-                <div className="text-[11px]" style={{ color: 'var(--pf-text-muted)' }}>
-                  平台当前锁定主力模型（只读）
-                </div>
-                <div className="text-xs font-mono font-semibold truncate" style={{ color: 'var(--pf-text)' }}>
-                  {status?.locked_model || 'claude-sonnet-4-6'}
-                </div>
-              </div>
+        <form onSubmit={handleSave} className="flex-1 min-h-0 flex flex-col">
+          <div className="px-5 pt-3">
+            <div className="pf-seg-track inline-flex p-0.5">
+              {tabBtn('conn', '连接与模型', <KeyRound className="w-3.5 h-3.5" />)}
+              {tabBtn('gen', '原型生成 Harness', <SlidersHorizontal className="w-3.5 h-3.5" />)}
             </div>
-            <span className="pf-pill-info px-2 py-0.5 rounded text-[10px] whitespace-nowrap shrink-0">
-              Claude Code CLI
-            </span>
           </div>
 
-          <div
-            className="p-3.5 rounded-lg border flex items-center justify-between gap-2"
-            style={{ backgroundColor: 'var(--pf-bg-subtle)', borderColor: 'var(--pf-border)' }}
-          >
-            <div className="min-w-0">
-              <div className="text-[11px]" style={{ color: 'var(--pf-text-muted)' }}>
-                当前个人密钥状态
-              </div>
-              {status?.configured ? (
+          <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+            {/* ===== Tab 1: connection & models ===== */}
+            {tab === 'conn' && (
+              <>
                 <div
-                  className="mt-0.5 flex items-center gap-1.5 text-xs font-mono"
-                  style={{ color: 'var(--pf-success-text)' }}
+                  className="p-3 rounded-lg border flex items-center justify-between gap-2"
+                  style={{ backgroundColor: 'var(--pf-bg-subtle)', borderColor: 'var(--pf-border)' }}
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>已配置 · {status.masked_key}</span>
+                  <div className="min-w-0 text-xs">
+                    <span style={muted}>当前个人密钥：</span>
+                    {status?.configured ? (
+                      <span className="font-mono inline-flex items-center gap-1" style={{ color: 'var(--pf-success-text)' }}>
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {status.masked_key}
+                      </span>
+                    ) : (
+                      <span style={{ color: 'var(--pf-warn-text)' }}>尚未配置（提交生成前需先配置）</span>
+                    )}
+                  </div>
+                  {status?.configured && (
+                    <button
+                      type="button"
+                      onClick={handleDelete}
+                      disabled={deleting}
+                      className="pf-pill-danger px-2.5 py-1 rounded text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      {deleting ? '清除中...' : '清除全部'}
+                    </button>
+                  )}
                 </div>
-              ) : (
-                <div className="mt-0.5 text-xs" style={{ color: 'var(--pf-warn-text)' }}>
-                  尚未配置个人 API Key（提交生成前需先配置）
-                </div>
-              )}
-            </div>
-            {status?.configured && (
-              <button
-                type="button"
-                onClick={handleDelete}
-                disabled={deleting}
-                className="pf-pill-danger px-2.5 py-1 rounded text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Trash2 className="w-3 h-3" />
-                {deleting ? '清除中...' : '清除'}
-              </button>
+
+                {/* Generation connection */}
+                <section className="pf-card p-3.5 space-y-3">
+                  <div className="text-xs font-semibold flex items-center gap-1.5" style={{ color: 'var(--pf-text)' }}>
+                    <Cpu className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+                    ① 原型生成（Claude Code CLI · Anthropic /v1/messages）
+                  </div>
+                  <FieldBox title={status?.configured ? 'API Key（留空保持不变）' : 'API Key'}>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={apiKeyInput}
+                      onChange={(e) => setApiKeyInput(e.target.value)}
+                      placeholder={status?.configured ? '留空保持当前 Key，或粘贴新 sk-...' : 'sk-...'}
+                      className="pf-input w-full px-3 py-2 text-xs font-mono"
+                    />
+                  </FieldBox>
+                  <FieldBox
+                    title="网关地址（Base URL）"
+                    hint={`留空则使用服务器默认：${status?.effective_gateway_base_url || '—'}。末尾 /v1 会被自动处理。`}
+                  >
+                    <input
+                      value={gatewayInput}
+                      onChange={(e) => setGatewayInput(e.target.value)}
+                      placeholder="https://your-gateway.com/v1"
+                      className="pf-input w-full px-3 py-2 text-xs font-mono"
+                    />
+                  </FieldBox>
+                  <FieldBox title="生成模型" hint="可手输任意模型名，或点击「获取网关模型列表」从你的网关实时拉取后选择。">
+                    <input
+                      list="pf-gen-models"
+                      value={genModel}
+                      onChange={(e) => setGenModel(e.target.value)}
+                      placeholder="如 deepseek-flash / claude-sonnet-4-6 / glm-5.4"
+                      className="pf-input w-full px-3 py-2 text-xs font-mono"
+                    />
+                    <datalist id="pf-gen-models">
+                      {genModels.map((m) => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
+                  </FieldBox>
+                  {probeButtons('generation')}
+                  {probeBadge(genProbeMsg)}
+                  {genModels.length > 0 && (
+                    <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                      {genModels.map((m) => (
+                        <button
+                          type="button"
+                          key={m}
+                          onClick={() => setGenModel(m)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono cursor-pointer ${
+                            m === genModel ? 'pf-btn-accent-soft' : 'pf-btn'
+                          }`}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {/* Deconstruct connection */}
+                <section className="pf-card p-3.5 space-y-3">
+                  <div className="text-xs font-semibold flex items-center gap-1.5" style={{ color: 'var(--pf-text)' }}>
+                    <Cpu className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+                    ② 拆图元视觉识别（直连网关，不经过 CLI）
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <FieldBox
+                      title={
+                        status?.deconstruct_key_masked
+                          ? `独立 Key（已配置 ${status.deconstruct_key_masked}）`
+                          : '独立 Key（可选，留空复用主 Key）'
+                      }
+                    >
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={dcKeyInput}
+                        onChange={(e) => setDcKeyInput(e.target.value)}
+                        placeholder="例如 Codex/GPT 的 Key"
+                        className="pf-input w-full px-3 py-2 text-xs font-mono"
+                      />
+                      {status?.deconstruct_key_masked && (
+                        <button
+                          type="button"
+                          onClick={clearDcKey}
+                          className="text-[10px] cursor-pointer underline"
+                          style={{ color: 'var(--pf-danger-text)' }}
+                        >
+                          清除独立 Key
+                        </button>
+                      )}
+                    </FieldBox>
+                    <FieldBox title="独立网关地址（可选）" hint="留空复用上方网关">
+                      <input
+                        value={h.dc_gateway_base_url}
+                        onChange={(e) => setHK('dc_gateway_base_url', e.target.value)}
+                        placeholder="https://..."
+                        className="pf-input w-full px-3 py-2 text-xs font-mono"
+                      />
+                    </FieldBox>
+                  </div>
+                  <FieldBox title="拆图元视觉模型" hint="需支持图片输入（Vision）。">
+                    <input
+                      list="pf-dc-models"
+                      value={dcModel}
+                      onChange={(e) => setDcModel(e.target.value)}
+                      placeholder="如 gpt-6-astra / glm-5.4 / claude-sonnet-4-6"
+                      className="pf-input w-full px-3 py-2 text-xs font-mono"
+                    />
+                    <datalist id="pf-dc-models">
+                      {dcModels.map((m) => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
+                  </FieldBox>
+                  {probeButtons('deconstruct')}
+                  {probeBadge(dcProbeMsg)}
+                  {dcModels.length > 0 && (
+                    <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                      {dcModels.map((m) => (
+                        <button
+                          type="button"
+                          key={m}
+                          onClick={() => setDcModel(m)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono cursor-pointer ${
+                            m === dcModel ? 'pf-btn-accent-soft' : 'pf-btn'
+                          }`}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </>
             )}
+
+            {/* ===== Tab 2: generation harness ===== */}
+            {tab === 'gen' && (
+              <section className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <FieldBox title="单步最大输出 tokens" hint="写入 CLAUDE_CODE_MAX_OUTPUT_TOKENS（上限 128000，受模型/网关硬顶限制）">
+                    <NumInput value={h.gen_max_output_tokens} min={1024} max={128000} step={1024} onChange={(n) => setHK('gen_max_output_tokens', n)} />
+                  </FieldBox>
+                  <FieldBox title="单轮硬超时（秒）" hint="超时强杀并回滚到上一版">
+                    <NumInput value={h.gen_timeout_seconds} min={30} max={7200} step={30} onChange={(n) => setHK('gen_timeout_seconds', n)} />
+                  </FieldBox>
+                  <FieldBox title="思考预算 tokens" hint="0=不设置；>0 写入 MAX_THINKING_TOKENS">
+                    <NumInput value={h.gen_thinking_tokens} min={0} max={64000} step={1024} onChange={(n) => setHK('gen_thinking_tokens', n)} />
+                  </FieldBox>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <FieldBox title="文件产出方式" hint="4 文件拆写可防单次输出截断；单文件适合小页面">
+                    <select
+                      value={h.gen_file_layout}
+                      onChange={(e) => setHK('gen_file_layout', e.target.value as HarnessSettings['gen_file_layout'])}
+                      className="pf-input w-full px-3 py-2 text-xs"
+                    >
+                      <option value="four_files">4 文件拆写（styles/data/app/index）</option>
+                      <option value="single_file">单个自包含 index.html</option>
+                    </select>
+                  </FieldBox>
+                  <FieldBox title="后台小模型（可选）" hint="Claude Code 的后台 small-fast 模型；留空=与生成模型相同（非 Anthropic 网关建议留空）">
+                    <input
+                      value={h.gen_small_model}
+                      onChange={(e) => setHK('gen_small_model', e.target.value)}
+                      className="pf-input w-full px-3 py-2 text-xs font-mono"
+                      placeholder="留空即可"
+                    />
+                  </FieldBox>
+                </div>
+
+                <Toggle
+                  checked={h.gen_early_stop}
+                  onChange={(v) => setHK('gen_early_stop', v)}
+                  text="落盘即结束（防循环微调）"
+                  hint="开启：写完文件立刻收尾；关闭：允许模型自检一次后再结束（更慢但可能更精致）"
+                />
+
+                <FieldBox title="Claude Code 工具白名单（Bash / 联网工具不可选）">
+                  <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                    {CC_TOOLS.map((t) => (
+                      <label key={t} className="flex items-center gap-1.5 text-xs cursor-pointer" style={label}>
+                        <input type="checkbox" checked={toolSet.has(t)} onChange={() => toggleTool(t)} />
+                        <span className="font-mono">{t}</span>
+                      </label>
+                    ))}
+                  </div>
+                </FieldBox>
+
+                <FieldBox title="自定义 Harness 附加指令" hint="追加到每轮生成提示词末段（如：优先使用深色主题、所有按钮必须有 hover 态、禁止使用 canvas 等）">
+                  <textarea
+                    value={h.gen_extra_prompt}
+                    onChange={(e) => setHK('gen_extra_prompt', e.target.value)}
+                    rows={4}
+                    maxLength={4000}
+                    className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y"
+                  />
+                </FieldBox>
+              </section>
+            )}
+
+
+            {error && <div className="pf-pill-danger text-xs rounded-lg px-3 py-2 break-all">{error}</div>}
+            {successMsg && <div className="pf-pill-success text-xs rounded-lg px-3 py-2 break-all">{successMsg}</div>}
           </div>
 
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
-              {status?.configured ? '更新个人 API Key' : '输入个人 API Key'}
-            </label>
-            <input
-              type="password"
-              autoComplete="off"
-              value={apiKeyInput}
-              onChange={(e) => setApiKeyInput(e.target.value)}
-              placeholder="sk-..."
-              className="pf-input w-full px-3.5 py-2.5 text-xs font-mono"
-            />
-          </div>
-
-          <div className="pf-pill-success flex items-start gap-2 text-[11px] rounded-lg px-3 py-2">
-            <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>
-              您的密钥在服务端经 Fernet 对称加密后独立存库，界面永不回显明文，其他用户无法访问。
-            </span>
-          </div>
-
-          {error && <div className="pf-pill-danger text-xs rounded-lg px-3 py-2">{error}</div>}
-          {successMsg && <div className="pf-pill-success text-xs rounded-lg px-3 py-2">{successMsg}</div>}
-
-          <div
-            className="pt-3 flex items-center justify-end gap-2 border-t"
-            style={{ borderColor: 'var(--pf-border)' }}
-          >
+          <div className="px-5 py-3 border-t flex items-center justify-between gap-2" style={{ borderColor: 'var(--pf-border)' }}>
+            <button
+              type="button"
+              onClick={() => setH({ ...defaults })}
+              className="pf-btn px-3 py-2 text-[11px] cursor-pointer whitespace-nowrap"
+              title="仅重置表单中的 Harness 参数（需点保存生效）"
+            >
+              Harness 恢复默认
+            </button>
             <div className="flex items-center gap-2">
               <button type="button" onClick={onClose} className="pf-btn px-3.5 py-2 text-xs cursor-pointer whitespace-nowrap">
                 关闭
               </button>
               <button
                 type="submit"
-                disabled={saving || !apiKeyInput.trim()}
+                disabled={saving || (!status?.configured && !apiKeyInput.trim())}
                 className="pf-btn-primary px-4 py-2 text-xs font-medium disabled:opacity-45 cursor-pointer whitespace-nowrap"
               >
-                {saving ? '加密保存中...' : '保存个人 Key'}
+                {saving ? '保存中...' : '保存全部配置'}
               </button>
             </div>
           </div>

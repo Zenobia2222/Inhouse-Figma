@@ -91,6 +91,14 @@ async def init_db() -> None:
                 "runs": [
                     ("error_code", "VARCHAR(64)"),
                 ],
+                "user_settings": [
+                    ("preferred_model", "VARCHAR(120)"),
+                    ("deconstruct_model", "VARCHAR(120)"),
+                    ("gateway_base_url", "VARCHAR(256)"),
+                    ("deconstruct_api_key_encrypted", "TEXT"),
+                    ("deconstruct_api_key_masked", "VARCHAR(32)"),
+                    ("harness_json", "TEXT"),
+                ],
             }
             for tbl, cols in sqlite_migrations.items():
                 cols_res = await conn.execute(text(f"PRAGMA table_info({tbl});"))
@@ -110,6 +118,12 @@ async def init_db() -> None:
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS base_width INTEGER;",
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS base_height INTEGER;",
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS error_code VARCHAR(64);",
+                "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS preferred_model VARCHAR(120);",
+                "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS deconstruct_model VARCHAR(120);",
+                "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS gateway_base_url VARCHAR(256);",
+                "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS deconstruct_api_key_encrypted TEXT;",
+                "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS deconstruct_api_key_masked VARCHAR(32);",
+                "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS harness_json TEXT;",
             ]
             for ddl in pg_ddls:
                 await conn.execute(text(ddl))

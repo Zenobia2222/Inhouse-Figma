@@ -228,6 +228,15 @@ def sync_baseline_to_workdir(user_ldap: str, project_id: str, baseline_version: 
     """Synchronize NAS baseline version into fixed local SSD workdir before running."""
     workdir = get_project_workdir(user_ldap, project_id)
     index_path = workdir / "index.html"
+    # Remove any stale standalone CSS/JS files left over from V1 four-file creation so iterative
+    # revisions NEVER accidentally edit an unlinked styles.css / app.js / data.js!
+    for stale_name in ("styles.css", "data.js", "app.js"):
+        stale_file = workdir / stale_name
+        if stale_file.exists():
+            try:
+                stale_file.unlink()
+            except Exception:
+                pass
     if baseline_version > 0:
         nas_html = read_nas_version_html(user_ldap, project_id, baseline_version)
         atomic_write_text(index_path, nas_html)
@@ -286,6 +295,76 @@ def resolve_project_asset_image_path(
     return get_nas_element_image_variant_path(image_hash, variant=variant)
 
 
+def _annotate_layout_hierarchy(items: list[dict]) -> None:
+    """Deterministically infer spatial zone and parent-child containment from bbox_rel."""
+    boxes: list[tuple[int, float, float, float, float, float]] = []
+    for idx, it in enumerate(items):
+        b = it.get("bbox_rel")
+        if not isinstance(b, dict):
+            continue
+        try:
+            x1 = float(b["x_pct"])
+            y1 = float(b["y_pct"])
+            w = float(b["w_pct"])
+            h = float(b["h_pct"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if w <= 0 or h <= 0:
+            continue
+        boxes.append((idx, x1, y1, x1 + w, y1 + h, w * h))
+        if y1 < 16.0 and h < 25.0:
+            it["zone"] = "顶部栏"
+        elif y1 >= 78.0:
+            it["zone"] = "底部栏"
+        else:
+            it["zone"] = "主工作区"
+
+    for idx_b, bx1, by1, bx2, by2, area_b in boxes:
+        best_parent: tuple[float, str] | None = None
+        for idx_a, ax1, ay1, ax2, ay2, area_a in boxes:
+            if idx_a == idx_b or area_a <= area_b * 1.15:
+                continue
+            ix1 = max(ax1 - 1.0, bx1)
+            iy1 = max(ay1 - 1.0, by1)
+            ix2 = min(ax2 + 1.0, bx2)
+            iy2 = min(ay2 + 1.0, by2)
+            if ix2 <= ix1 or iy2 <= iy1:
+                continue
+            inter = (ix2 - ix1) * (iy2 - iy1)
+            if inter / area_b >= 0.82:
+                if best_parent is None or area_a < best_parent[0]:
+                    best_parent = (area_a, items[idx_a]["name"])
+        if best_parent:
+            items[idx_b]["parent_name"] = best_parent[1]
+
+
+def _extract_canvas_skeleton(ref_png_path: Path) -> dict | None:
+    """Sample exact dimensions and background palette from reference design PNG via Pillow."""
+    try:
+        with Image.open(ref_png_path) as im:
+            rgb = im.convert("RGB")
+            w, h = rgb.size
+
+            def _sample_hex(fx: float, fy: float) -> str:
+                px = max(0, min(w - 1, int(w * fx)))
+                py = max(0, min(h - 1, int(h * fy)))
+                r, g, b = rgb.getpixel((px, py))
+                return f"#{r:02x}{g:02x}{b:02x}"
+
+            return {
+                "width": w,
+                "height": h,
+                "palette_samples": {
+                    "top_bg": _sample_hex(0.50, 0.03),
+                    "top_left_bg": _sample_hex(0.03, 0.03),
+                    "mid_bg": _sample_hex(0.50, 0.50),
+                    "bottom_bg": _sample_hex(0.50, 0.97),
+                },
+            }
+    except Exception:
+        return None
+
+
 def prepare_run_element_snapshot(
     user_ldap: str,
     project_id: str,
@@ -307,12 +386,14 @@ def prepare_run_element_snapshot(
 
     manifest_items = []
     for item in elements:
-        img_hash = item["image_hash"]
-        src_png = resolve_project_asset_image_path(user_ldap, project_id, img_hash)
-        dst_png = ctx_dir / f"{img_hash}.png"
-        if src_png.exists():
-            shutil.copy2(src_png, dst_png)
-        local_rel = f".context/elements/{img_hash}.png"
+        img_hash = (item.get("image_hash") or "").strip()
+        has_image = bool(img_hash) and item.get("source") != "canvas_target"
+        local_rel = f".context/elements/{img_hash}.png" if has_image else None
+        if has_image:
+            src_png = resolve_project_asset_image_path(user_ldap, project_id, img_hash)
+            dst_png = ctx_dir / f"{img_hash}.png"
+            if src_png.exists():
+                shutil.copy2(src_png, dst_png)
         entry = {
             "element_id": item["element_id"],
             "source": item.get("source", "shared"),
@@ -325,19 +406,25 @@ def prepare_run_element_snapshot(
             "base_width": item.get("base_width"),
             "base_height": item.get("base_height"),
             "bbox_rel": item.get("bbox_rel"),
-            "image_hash": img_hash,
+            "image_hash": img_hash or None,
             "local_path": local_rel,
             "local_image_path": local_rel,
-            "export_asset_path": f"./assets/{img_hash}.png",
+            "export_asset_path": f"./assets/{img_hash}.png" if has_image else None,
         }
         manifest_items.append(entry)
+
+    _annotate_layout_hierarchy(manifest_items)
 
     manifest: dict = {"run_id": run_id, "elements": manifest_items}
     if reference_image_hash and _SAFE_HASH_RE.match(reference_image_hash):
         src_ref = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", reference_image_hash)
         if src_ref.exists():
-            shutil.copy2(src_ref, ctx_dir / "reference_design.png")
+            dst_ref = ctx_dir / "reference_design.png"
+            shutil.copy2(src_ref, dst_ref)
             manifest["reference_image_path"] = ".context/elements/reference_design.png"
+            skeleton = _extract_canvas_skeleton(dst_ref)
+            if skeleton:
+                manifest["canvas_skeleton"] = skeleton
 
     manifest_path = ctx_dir / "manifest.json"
     atomic_write_text(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2))

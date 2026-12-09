@@ -1,0 +1,73 @@
+from __future__ import annotations
+
+import json
+from typing import Any, Literal, Optional
+
+from pydantic import BaseModel, Field, field_validator
+
+from app.config import settings
+
+# Tools a user may toggle for the Claude Code harness. Bash / Web tools are intentionally NOT offered.
+SAFE_CC_TOOLS = ("Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "LS", "TodoWrite")
+DEFAULT_CC_TOOLS = "Read,Write,Edit,Glob,Grep"
+
+
+def _clean_url(v: str) -> str:
+    v = (v or "").strip().rstrip("/")
+    if not v:
+        return ""
+    if not (v.startswith("http://") or v.startswith("https://")):
+        raise ValueError("网关地址必须以 http:// 或 https:// 开头")
+    return v
+
+
+class HarnessSettings(BaseModel):
+    """Per-user tunable harness for (A) Claude Code prototype generation and (B) design-draft deconstruction."""
+
+    # --- A. Prototype generation (Claude Code CLI) ---
+    gen_max_output_tokens: int = Field(default=32768, ge=1024, le=128000)
+    gen_timeout_seconds: int = Field(default_factory=lambda: settings.run_timeout_seconds, ge=30, le=7200)
+    gen_allowed_tools: str = DEFAULT_CC_TOOLS
+    gen_file_layout: Literal["four_files", "single_file"] = "four_files"
+    gen_early_stop: bool = True
+    gen_thinking_tokens: int = Field(default=0, ge=0, le=64000)
+    gen_small_model: str = Field(default="", max_length=120)
+    gen_extra_prompt: str = Field(default="", max_length=4000)
+
+    # --- B. Design-draft deconstruction gateway override ---
+    dc_gateway_base_url: str = Field(default="", max_length=256)
+
+    @field_validator("gen_allowed_tools")
+    @classmethod
+    def _v_tools(cls, v: str) -> str:
+        names = [t.strip() for t in (v or "").split(",") if t.strip()]
+        kept = [t for t in names if t in SAFE_CC_TOOLS]
+        return ",".join(dict.fromkeys(kept)) or DEFAULT_CC_TOOLS
+
+    @field_validator("dc_gateway_base_url")
+    @classmethod
+    def _v_dc_url(cls, v: str) -> str:
+        return _clean_url(v)
+
+
+def parse_harness(raw_json: Optional[str]) -> HarnessSettings:
+    if not raw_json:
+        return HarnessSettings()
+    try:
+        data = json.loads(raw_json)
+        if not isinstance(data, dict):
+            return HarnessSettings()
+        known = set(HarnessSettings.model_fields)
+        return HarnessSettings.model_validate({k: v for k, v in data.items() if k in known})
+    except Exception:
+        return HarnessSettings()
+
+
+def merge_harness(existing: HarnessSettings, patch: dict[str, Any]) -> HarnessSettings:
+    known = set(HarnessSettings.model_fields)
+    merged = {**existing.model_dump(), **{k: v for k, v in (patch or {}).items() if k in known}}
+    return HarnessSettings.model_validate(merged)
+
+
+def clean_gateway_url(v: Optional[str]) -> str:
+    return _clean_url(v or "")

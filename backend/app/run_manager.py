@@ -194,6 +194,7 @@ class ConcurrentRunManager:
         profile_id: Optional[str] = "clinical-dark",
         private_assets: Optional[list[dict]] = None,
         reference_image_hash: Optional[str] = None,
+        target_components: Optional[list[dict]] = None,
     ) -> Run:
         # 1. Verify project ownership
         proj = await db.get(Project, project_id)
@@ -307,6 +308,22 @@ class ConcurrentRunManager:
             for e in selected_elements
         ]
         all_snapshots = shared_snapshots + validated_private
+        target_snapshots = [
+            {
+                "element_id": f"target_{tc.get('pf_id') or idx}",
+                "source": "canvas_target",
+                "name": str(tc.get("component_name") or tc.get("pf_id") or f"对象{idx}").strip()[:60],
+                "category": str(tc.get("tag") or "画布对象").strip()[:32],
+                "description": str(tc.get("text_preview") or "").strip()[:200],
+                "image_hash": "",
+                "image_url": "",
+                "auto_matched": False,
+                "base_width": tc.get("width"),
+                "base_height": tc.get("height"),
+            }
+            for idx, tc in enumerate(target_components or [], start=1)
+        ]
+        persisted_snapshots = all_snapshots + target_snapshots
 
         # 5. ATOMIC compare-and-swap project mutex lock FIRST so duplicate clicks never burn global slots
         run = Run(
@@ -314,7 +331,7 @@ class ConcurrentRunManager:
             user_ldap=user_ldap,
             prompt=prompt.strip(),
             element_ids=json.dumps([e.id for e in selected_elements], ensure_ascii=False),
-            element_snapshots_json=json.dumps(all_snapshots, ensure_ascii=False),
+            element_snapshots_json=json.dumps(persisted_snapshots, ensure_ascii=False),
             baseline_version=effective_baseline,
             status="running",
         )
@@ -361,15 +378,32 @@ class ConcurrentRunManager:
                 self._active_slots = max(0, self._active_slots - 1)
             raise
 
-        # Prepare runtime snapshot parameters from single-source-of-truth root .env
+        # Prepare runtime snapshot parameters: per-user BYOK settings override root .env defaults
+        from app.harness import clean_gateway_url, parse_harness
+
+        harness = parse_harness(user_setting.harness_json if user_setting else None)
         engine_type = "cc_cli"
         protocol = "anthropic-messages"
-        model_name = (settings.locked_model_id or "claude-sonnet-4-6").strip()
-        gateway_url = settings.llm_gateway_base_url
-        allowed_tools = (settings.agent_allowed_tools or "Read,Write,Edit,Glob,Grep").strip()
-        max_tokens = 32768
-        timeout_seconds = settings.run_timeout_seconds
+        model_name = (
+            (user_setting.preferred_model if user_setting and user_setting.preferred_model else None)
+            or settings.locked_model_id
+            or "claude-sonnet-4-6"
+        ).strip()
+        gateway_url = (
+            clean_gateway_url(user_setting.gateway_base_url if user_setting else None)
+            or settings.llm_gateway_base_url
+        )
+        allowed_tools = (harness.gen_allowed_tools or settings.agent_allowed_tools or "Read,Write,Edit,Glob,Grep").strip()
+        max_tokens = harness.gen_max_output_tokens
+        timeout_seconds = harness.gen_timeout_seconds
         temperature: Optional[float] = 0.4
+        harness_opts = {
+            "file_layout": harness.gen_file_layout,
+            "early_stop": harness.gen_early_stop,
+            "thinking_tokens": harness.gen_thinking_tokens,
+            "small_model": harness.gen_small_model.strip(),
+            "extra_prompt": harness.gen_extra_prompt,
+        }
 
         elem_dicts = [
             {
@@ -426,6 +460,8 @@ class ConcurrentRunManager:
                 profile_id=exp_profile.id,
                 plugin_dir=exp_profile.plugin_dir,
                 profile_skill_prompt=exp_profile.skill_markdown,
+                harness_opts=harness_opts,
+                target_components=list(target_components or []),
             ),
             name=f"proto-run-{run.id}",
         )
@@ -470,6 +506,8 @@ class ConcurrentRunManager:
         plugin_dir=None,
         profile_skill_prompt: str = "",
         reference_image_hash: Optional[str] = None,
+        harness_opts: Optional[dict] = None,
+        target_components: Optional[list[dict]] = None,
     ) -> None:
         self._seq_counters[run_id] = 0
         self._seq_locks[run_id] = asyncio.Lock()
@@ -531,6 +569,8 @@ class ConcurrentRunManager:
                 plugin_dir=plugin_dir,
                 profile_skill_prompt=profile_skill_prompt,
                 user_home_dir=user_home_dir,
+                target_components=list(target_components or []),
+                **(harness_opts or {}),
             )
 
             runner = get_agent_runner(engine_type)

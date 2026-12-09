@@ -3,6 +3,9 @@ from __future__ import annotations
 import base64
 import io
 import re
+import shutil
+import subprocess
+import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -134,7 +137,81 @@ def bundle_local_workspace_html(raw_html: str, project_dir: Path) -> tuple[str, 
 
     out = _LOCAL_LINK_CSS_RE.sub(_inline_css, raw_html)
     out = _LOCAL_SCRIPT_SRC_RE.sub(_inline_js, out)
+    out = _bridge_top_level_script_globals(out)
     return out, bundled_files
+
+
+_SCRIPT_BLOCK_RE = re.compile(r"<script\b([^>]*)>([\s\S]*?)</script>", re.IGNORECASE)
+_TOP_LEVEL_CONST_LET_RE = re.compile(r"^(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=", re.MULTILINE)
+
+
+def _bridge_top_level_script_globals(html: str) -> str:
+    """
+    Guard against the classic multi-file JS crash where `data.js` defines top-level
+    `const DATA = {...}` while `app.js` reads `window.DATA` (ES6 const/let does NOT
+    attach to `window`). If another script reads `window.<NAME>`, safely expose it.
+    """
+    blocks = list(_SCRIPT_BLOCK_RE.finditer(html))
+    if len(blocks) < 2:
+        return html
+    all_js = "\n".join(m.group(2) for m in blocks)
+
+    def _patch(match: re.Match[str]) -> str:
+        attrs, body = match.group(1), match.group(2)
+        if re.search(r'\btype\s*=\s*[\'"](?!text/javascript|application/javascript)', attrs, re.IGNORECASE):
+            return match.group(0)
+        decls = dict.fromkeys(_TOP_LEVEL_CONST_LET_RE.findall(body))
+        bridges = [
+            f"if(typeof window!=='undefined'&&typeof {name}!=='undefined'&&window.{name}===undefined){{window.{name}={name};}}"
+            for name in decls
+            if f"window.{name}" in all_js
+        ]
+        if not bridges:
+            return match.group(0)
+        return f"<script{attrs}>{body}\n/* pf-global-bridge */\n{''.join(bridges)}\n</script>"
+
+    return _SCRIPT_BLOCK_RE.sub(_patch, html)
+
+
+def _check_inline_scripts_syntax(html: str) -> list[str]:
+    """Run fast `node --check` on inline JS blocks if Node.js is available in PATH."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return []
+    errors: list[str] = []
+    for idx, m in enumerate(_SCRIPT_BLOCK_RE.finditer(html), start=1):
+        attrs, body = m.group(1), m.group(2)
+        if re.search(r'\bsrc\s*=', attrs, re.IGNORECASE):
+            continue
+        if re.search(r'\btype\s*=\s*[\'"](?!text/javascript|application/javascript)', attrs, re.IGNORECASE):
+            continue
+        code = body.strip()
+        if not code:
+            continue
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+                tf.write(code)
+                tmp_path = Path(tf.name)
+            proc = subprocess.run(
+                [node_bin, "--check", str(tmp_path)],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if proc.returncode != 0:
+                err_msg = (proc.stderr or proc.stdout or "").strip().splitlines()
+                brief = " | ".join(err_msg[:3])[:220]
+                errors.append(f"第 {idx} 段内联 <script> 存在 JS 语法错误：{brief}")
+        except Exception:
+            pass
+        finally:
+            if tmp_path and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except Exception:
+                    pass
+    return errors
 
 
 def validate_html_artifact(
@@ -199,6 +276,18 @@ def validate_html_artifact(
         has_script_render = bool(re.search(r"<script\b[^>]*>[\s\S]{120,}</script>", stripped, re.IGNORECASE))
         if len(visible_text) < 10 and not has_script_render:
             errors.append("页面 <body> 缺少可见内容或有效渲染脚本，疑似空白骨架文件")
+
+    # 2.6 Validate inline JS syntax via node --check (catches truncated/malformed scripts)
+    errors.extend(_check_inline_scripts_syntax(stripped))
+
+    # 2.7 Warn if <img> tags have missing/empty src attribute (fragile if JS fails)
+    empty_imgs = [
+        m.group(0)[:100]
+        for m in re.finditer(r"<img\b[^>]*>", stripped, re.IGNORECASE)
+        if not re.search(r"\bsrc\s*=\s*['\"][^'\"]+['\"]", m.group(0), re.IGNORECASE)
+    ]
+    if empty_imgs:
+        warnings.append(f"检测到 {len(empty_imgs)} 个未静态指定 src 的 <img> 标签，建议直接在 HTML 写入 src=\"./assets/<hash>.png\"")
 
     # 3. Extract referenced element asset hashes
     normalized_html, hashes = normalize_asset_paths(stripped)

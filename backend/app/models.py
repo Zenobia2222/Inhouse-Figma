@@ -153,6 +153,12 @@ class UserSetting(Base):
     user_ldap: Mapped[str] = mapped_column(String(128), primary_key=True)
     api_key_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     api_key_masked: Mapped[str] = mapped_column(String(32), nullable=False)
+    preferred_model: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    deconstruct_model: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    gateway_base_url: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    deconstruct_api_key_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    deconstruct_api_key_masked: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    harness_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )

@@ -72,12 +72,42 @@ class UserApiKeyOut(BaseModel):
     configured: bool
     masked_key: Optional[str] = None
     locked_model: str
+    preferred_model: Optional[str] = None
+    deconstruct_model: Optional[str] = None
+    gateway_base_url: Optional[str] = None
+    effective_gateway_base_url: str = ""
+    deconstruct_key_masked: Optional[str] = None
+    harness: dict = Field(default_factory=dict)
+    harness_defaults: dict = Field(default_factory=dict)
     engine_type: str
     updated_at: Optional[datetime] = None
 
 
 class UserApiKeyUpdate(BaseModel):
-    api_key: str = Field(..., min_length=8, max_length=4096)
+    api_key: Optional[str] = Field(default=None, min_length=8, max_length=4096)
+    preferred_model: Optional[str] = Field(default=None, max_length=120)
+    deconstruct_model: Optional[str] = Field(default=None, max_length=120)
+    gateway_base_url: Optional[str] = Field(default=None, max_length=256)
+    deconstruct_api_key: Optional[str] = Field(default=None, min_length=8, max_length=4096)
+    clear_deconstruct_key: bool = False
+    harness: Optional[dict] = None
+    reset_harness: bool = False
+
+
+class ModelProbeRequest(BaseModel):
+    target: Literal["generation", "deconstruct"] = "generation"
+    api_key: Optional[str] = Field(default=None, max_length=4096)
+    gateway_base_url: Optional[str] = Field(default=None, max_length=256)
+    model: Optional[str] = Field(default=None, max_length=120)
+    protocol: Literal["auto", "anthropic", "openai"] = "auto"
+
+
+class ModelProbeOut(BaseModel):
+    ok: bool
+    models: list[str] = Field(default_factory=list)
+    latency_ms: int = 0
+    protocol: str = ""
+    message: str = ""
 
 
 class RuntimeConfigOut(BaseModel):
@@ -252,7 +282,7 @@ class DeconstructCropItemIn(BaseModel):
 
 class DeconstructCropRequest(BaseModel):
     source_hash: str = Field(..., min_length=64, max_length=64)
-    items: list[DeconstructCropItemIn] = Field(..., min_length=1, max_length=100)
+    items: list[DeconstructCropItemIn] = Field(..., min_length=1, max_length=50)
 
 
 class CroppedAssetOut(BaseModel):
@@ -302,11 +332,23 @@ class PrivateAssetIn(BaseModel):
     bbox_rel: Optional[BBoxRel] = None
 
 
+class TargetComponentIn(BaseModel):
+    pf_id: str = Field(..., min_length=1, max_length=64)
+    component_name: str = Field(default="", max_length=120)
+    tag: str = Field(default="", max_length=32)
+    width: Optional[int] = Field(default=None, ge=0, le=8192)
+    height: Optional[int] = Field(default=None, ge=0, le=8192)
+    x: Optional[int] = Field(default=None, ge=-4000, le=8192)
+    y: Optional[int] = Field(default=None, ge=-4000, le=8192)
+    text_preview: str = Field(default="", max_length=200)
+
+
 # --- Runs & StandardTraceEvent ---
 class RunCreate(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=5000)
-    element_ids: list[str] = Field(default_factory=list, max_length=100)
-    private_assets: list[PrivateAssetIn] = Field(default_factory=list, max_length=100)
+    element_ids: list[str] = Field(default_factory=list, max_length=50)
+    private_assets: list[PrivateAssetIn] = Field(default_factory=list, max_length=50)
+    target_components: list[TargetComponentIn] = Field(default_factory=list, max_length=50)
     reference_image_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
     base_version: Optional[int] = Field(default=None, ge=0)
     auto_match_elements: bool = True
@@ -333,12 +375,12 @@ class StandardTraceEvent(BaseModel):
 
 class AttachedElementSnapshot(BaseModel):
     element_id: str
-    source: Literal["shared", "private_crop"] = "shared"
+    source: Literal["shared", "private_crop", "canvas_target"] = "shared"
     name: str
     category: str = ""
     description: str = ""
-    image_hash: str
-    image_url: str
+    image_hash: str = ""
+    image_url: str = ""
     auto_matched: bool = False
     appearance_desc: Optional[str] = None
     effect_desc: Optional[str] = None

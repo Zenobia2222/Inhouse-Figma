@@ -1,0 +1,211 @@
+from __future__ import annotations
+
+import re
+from typing import Optional
+
+from lxml import html as lxml_html
+from pydantic import BaseModel, Field
+
+
+class VisualPatchOp(BaseModel):
+    pf_id: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    component_name: Optional[str] = Field(default=None, max_length=120)
+    dx: Optional[int] = Field(default=None, ge=-4000, le=4000)
+    dy: Optional[int] = Field(default=None, ge=-4000, le=4000)
+    width: Optional[int] = Field(default=None, ge=16, le=4096)
+    height: Optional[int] = Field(default=None, ge=12, le=4096)
+    text: Optional[str] = Field(default=None, max_length=2000)
+    reorder_delta: Optional[int] = Field(default=None, ge=-20, le=20)
+
+
+class VisualPatchRequest(BaseModel):
+    patches: list[VisualPatchOp] = Field(..., min_length=1, max_length=100)
+    summary: str = Field(default="", max_length=200)
+
+
+_TAGGABLE_TAGS = {
+    "header", "nav", "main", "aside", "section", "article", "footer",
+    "div", "form", "table", "ul", "ol", "li",
+    "button", "a", "h1", "h2", "h3", "h4", "h5", "h6", "p", "img", "canvas", "svg",
+}
+
+_PROTECTED_BLOCK_RE = re.compile(
+    r"(<(?:script|style)\b[^>]*>[\s\S]*?</(?:script|style)>)",
+    re.IGNORECASE,
+)
+
+_OPEN_TAG_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9]*)(\b[^>]*?)(\s*/?)>")
+
+
+def inject_pf_ids(raw_html: str) -> str:
+    """
+    Deterministically inject `data-pf-id="pf_el_N"` onto editable elements inside <body>
+    without touching <script> or <style> contents.
+    """
+    if not raw_html:
+        return raw_html
+
+    # Split out <script> and <style> blocks so we NEVER modify JS/CSS code
+    parts = _PROTECTED_BLOCK_RE.split(raw_html)
+    counter = 0
+    in_body = False
+    has_body_tag = bool(re.search(r"<body\b", raw_html, re.IGNORECASE))
+
+    # Find highest existing pf_el_N if already partially tagged
+    for m in re.finditer(r'data-pf-id=["\']pf_el_(\d+)["\']', raw_html):
+        counter = max(counter, int(m.group(1)))
+
+    def _tag_repl(match: re.Match[str]) -> str:
+        nonlocal counter, in_body
+        tag = match.group(1).lower()
+        attrs = match.group(2)
+        self_close = match.group(3)
+        if tag == "body":
+            in_body = True
+            return match.group(0)
+        if has_body_tag and not in_body:
+            return match.group(0)
+        has_comp_attr = bool(re.search(r"\bdata-pf-component\s*=", attrs, re.IGNORECASE))
+        if tag not in _TAGGABLE_TAGS and not has_comp_attr:
+            return match.group(0)
+        if re.search(r"\bdata-pf-id\s*=", attrs, re.IGNORECASE):
+            return match.group(0)
+        counter += 1
+        return f'<{match.group(1)}{attrs} data-pf-id="pf_el_{counter}"{self_close}>'
+
+    out_parts: list[str] = []
+    for idx, chunk in enumerate(parts):
+        if idx % 2 == 1:
+            # Protected <script> or <style> block
+            out_parts.append(chunk)
+        else:
+            out_parts.append(_OPEN_TAG_RE.sub(_tag_repl, chunk))
+    return "".join(out_parts)
+
+
+_OVERRIDE_STYLE_RE = re.compile(
+    r'<style\s+id=["\']pf-visual-overrides["\'][^>]*>([\s\S]*?)</style>',
+    re.IGNORECASE,
+)
+
+
+def _parse_existing_override_rules(css_text: str) -> dict[str, dict[str, str]]:
+    """Parse existing `[data-pf-id="..."]` or `[data-pf-component="..."]` blocks so repeated edits merge cleanly."""
+    rules: dict[str, dict[str, str]] = {}
+    for m in re.finditer(r'(\[data-pf-(?:id|component)="[^"]+"\])\s*\{([^}]*)\}', css_text):
+        selector = m.group(1)
+        body = m.group(2)
+        props: dict[str, str] = {}
+        for decl in body.split(";"):
+            if ":" in decl:
+                k, v = decl.split(":", 1)
+                k = k.strip().lower()
+                v = v.strip()
+                if k and v:
+                    props[k] = v
+        if props:
+            rules[selector] = props
+    return rules
+
+
+def _serialize_override_rules(rules: dict[str, dict[str, str]]) -> str:
+    lines = ["/* ProtoForge Route-B Visual Edit Overrides */"]
+    for selector, props in rules.items():
+        if not props:
+            continue
+        decls = " ".join(f"{k}: {v};" for k, v in props.items())
+        lines.append(f"{selector} {{ {decls} }}")
+    return "\n".join(lines)
+
+
+def apply_visual_patches(raw_html: str, patches: list[VisualPatchOp]) -> str:
+    """
+    Surgically apply Route-B visual edits (non-destructive position/resize CSS overrides,
+    direct text updates, and Flex/Grid sibling reordering) back into the single-file HTML.
+    Protects all <script> blocks verbatim so interactive JS is never corrupted.
+    """
+    html = inject_pf_ids(raw_html)
+
+    # 1. Extract & merge existing <style id="pf-visual-overrides">
+    existing_match = _OVERRIDE_STYLE_RE.search(html)
+    rules = _parse_existing_override_rules(existing_match.group(1)) if existing_match else {}
+
+    dom_ops: list[VisualPatchOp] = []
+    for op in patches:
+        # For dynamically JS-rendered elements (pf_dyn_*), target by [data-pf-component="..."] so CSS persists across reloads
+        if op.pf_id.startswith("pf_dyn_") and op.component_name:
+            safe_cn = op.component_name.replace("\\", "").replace('"', "").strip()
+            selector = f'[data-pf-component="{safe_cn}"]' if safe_cn else f'[data-pf-id="{op.pf_id}"]'
+        else:
+            selector = f'[data-pf-id="{op.pf_id}"]'
+        props = rules.setdefault(selector, {})
+        if op.dx is not None or op.dy is not None:
+            dx = op.dx or 0
+            dy = op.dy or 0
+            if dx != 0 or dy != 0:
+                props["position"] = "relative !important"
+                props["transform"] = f"translate({dx}px, {dy}px) !important"
+                props["z-index"] = "10"
+            else:
+                props.pop("transform", None)
+        if op.width is not None:
+            props["width"] = f"{op.width}px !important"
+            props["max-width"] = "none !important"
+        if op.height is not None:
+            props["height"] = f"{op.height}px !important"
+        if op.text is not None or (op.reorder_delta is not None and op.reorder_delta != 0):
+            dom_ops.append(op)
+
+    # 2. Apply DOM-level text / sibling reorder ops while protecting <script> & <style> blocks
+    if dom_ops:
+        protected: list[str] = []
+
+        def _stash(m: re.Match[str]) -> str:
+            idx = len(protected)
+            protected.append(m.group(0))
+            return f"<!--PF_PROTECTED_BLOCK_{idx}-->"
+
+        safe_html = _PROTECTED_BLOCK_RE.sub(_stash, html)
+        doctype_match = re.match(r"^\s*(<!DOCTYPE[^>]*>)", safe_html, re.IGNORECASE)
+        doctype = doctype_match.group(1) if doctype_match else "<!DOCTYPE html>"
+
+        doc = lxml_html.fromstring(safe_html)
+        for op in dom_ops:
+            nodes = doc.xpath(f'//*[@data-pf-id="{op.pf_id}"]')
+            if not nodes:
+                continue
+            el = nodes[0]
+            if op.text is not None:
+                # Replace primary text cleanly (preserve child icons if any, else replace text)
+                if len(el) == 0:
+                    el.text = op.text
+                else:
+                    el.text = op.text
+            if op.reorder_delta is not None and op.reorder_delta != 0:
+                parent = el.getparent()
+                if parent is not None:
+                    siblings = list(parent)
+                    cur_idx = siblings.index(el)
+                    new_idx = max(0, min(len(siblings) - 1, cur_idx + op.reorder_delta))
+                    if new_idx != cur_idx:
+                        parent.remove(el)
+                        parent.insert(new_idx, el)
+
+        serialized = lxml_html.tostring(doc, encoding="unicode", method="html")
+        if not serialized.lstrip().lower().startswith("<!doctype"):
+            serialized = f"{doctype}\n{serialized}"
+        for idx, block in enumerate(protected):
+            serialized = serialized.replace(f"<!--PF_PROTECTED_BLOCK_{idx}-->", block, 1)
+        html = serialized
+
+    # 3. Write updated <style id="pf-visual-overrides"> block right before </head>
+    css_body = _serialize_override_rules(rules)
+    style_tag = f'<style id="pf-visual-overrides">\n{css_body}\n</style>'
+    if _OVERRIDE_STYLE_RE.search(html):
+        html = _OVERRIDE_STYLE_RE.sub(lambda _: style_tag, html, count=1)
+    elif re.search(r"</head>", html, re.IGNORECASE):
+        html = re.sub(r"</head>", lambda _: f"{style_tag}\n</head>", html, count=1, flags=re.IGNORECASE)
+    else:
+        html = f"{style_tag}\n{html}"
+
+    return html

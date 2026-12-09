@@ -7,16 +7,20 @@ import type {
   ElementUploadOut,
   ExperimentProfile,
   ImportHtmlOut,
+  ModelProbeOut,
   PrivateAssetIn,
   Project,
   ProjectVersion,
   RunDonePayload,
   RunItem,
   RuntimeConfig,
+  SelectedCanvasTarget,
   SharedElement,
   StandardTraceEvent,
   UserApiKeyStatus,
   UserInfo,
+  UserSettingsUpdate,
+  VisualPatchOp,
 } from './types'
 
 export class ApiError extends Error {
@@ -72,10 +76,21 @@ export const api = {
 
   // V2 Per-User BYOK & Runtime Config (US-11)
   getUserApiKey: () => request<UserApiKeyStatus>('/api/user/api-key'),
-  saveUserApiKey: (api_key: string) =>
+  saveUserApiKey: (payload: UserSettingsUpdate) =>
     request<UserApiKeyStatus>('/api/user/api-key', {
       method: 'PUT',
-      body: JSON.stringify({ api_key }),
+      body: JSON.stringify(payload),
+    }),
+  probeModels: (payload: {
+    target: 'generation' | 'deconstruct'
+    api_key?: string
+    gateway_base_url?: string
+    model?: string
+    protocol?: 'auto' | 'anthropic' | 'openai'
+  }) =>
+    request<ModelProbeOut>('/api/user/models/probe', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   deleteUserApiKey: () => request<{ ok: boolean }>('/api/user/api-key', { method: 'DELETE' }),
   getRuntimeConfig: () => request<RuntimeConfig>('/api/config/runtime'),
@@ -217,6 +232,7 @@ export const api = {
       profile_id?: string
       private_assets?: PrivateAssetIn[]
       reference_image_hash?: string | null
+      target_components?: SelectedCanvasTarget[]
     },
   ) =>
     request<RunItem>(`/api/projects/${projectId}/runs`, {
@@ -226,6 +242,7 @@ export const api = {
         element_ids,
         private_assets: opts?.private_assets ?? [],
         reference_image_hash: opts?.reference_image_hash ?? null,
+        target_components: opts?.target_components ?? [],
         base_version: opts?.base_version,
         auto_match_elements: opts?.auto_match_elements ?? true,
         profile_id: opts?.profile_id ?? 'clinical-dark',
@@ -249,6 +266,11 @@ export const api = {
     request<ProjectVersion[]>(`/api/projects/${projectId}/versions`),
   getVersionPreviewHtml: (projectId: string, versionNum: number) =>
     request<string>(`/api/projects/${projectId}/versions/${versionNum}/preview`),
+  applyVisualPatch: (projectId: string, versionNum: number, patches: VisualPatchOp[], summary?: string) =>
+    request<ImportHtmlOut>(`/api/projects/${projectId}/versions/${versionNum}/visual-patch`, {
+      method: 'POST',
+      body: JSON.stringify({ patches, summary: summary || '' }),
+    }),
   setBaseline: (projectId: string, versionNum: number) =>
     request<Project>(`/api/projects/${projectId}/baseline`, {
       method: 'POST',

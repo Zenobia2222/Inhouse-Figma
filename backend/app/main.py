@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import mimetypes
 import time
 from contextlib import asynccontextmanager
@@ -35,11 +36,15 @@ from app.auth import (
 )
 from app.config import settings
 from app.crypto import decrypt_api_key, encrypt_api_key, mask_api_key
+from app.logging_setup import setup_logging
 from app.database import async_session_factory, get_db, init_db
 from app.deconstruct import crop_design_regions, extract_components_via_vision, normalize_design_image
+from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness
+from app.llm_probe import list_gateway_models, ping_model
 from app.models import Project, ProjectVersion, Run, SharedElement, UserSetting, utcnow
 from app.profiles import list_experiment_profiles
 from app.run_manager import run_manager
+from app.visual_editor import VisualPatchRequest, apply_visual_patches, inject_pf_ids
 from app.sanitizer import sanitize_text
 from app.schemas import (
     AsrTranscribeOut,
@@ -59,6 +64,8 @@ from app.schemas import (
     ImportHtmlOut,
     ImportHtmlRequest,
     LoginRequest,
+    ModelProbeOut,
+    ModelProbeRequest,
     OpsMetricsOut,
     ProfileOut,
     ProjectCreate,
@@ -116,6 +123,9 @@ async def lifespan(_app: FastAPI):
                 await db.commit()
     yield
 
+
+setup_logging(settings.log_level)
+logger = logging.getLogger("app.main")
 
 app = FastAPI(
     title="AI 交互原型工作台 API",
@@ -256,19 +266,78 @@ def _effective_locked_model() -> str:
     return (settings.locked_model_id or "claude-sonnet-4-6").strip()
 
 
+def _resolve_gateway(row: Optional[UserSetting]) -> str:
+    return clean_gateway_url(row.gateway_base_url if row else None) or settings.llm_gateway_base_url
+
+
+def _decrypt_main_key(row: Optional[UserSetting]) -> str:
+    if row:
+        try:
+            return decrypt_api_key(row.api_key_encrypted)
+        except ValueError:
+            return ""
+    return "" if settings.require_byok else (settings.llm_api_key or "")
+
+
+def _resolve_deconstruct(row: Optional[UserSetting], harness: HarnessSettings, main_key: str) -> tuple[str, str, str]:
+    """Return (model_id, api_key, gateway) for the design-draft deconstruction harness."""
+    user_model = row.deconstruct_model if row and row.deconstruct_model else None
+    model_id = (
+        user_model
+        or settings.deconstruct_model_id
+        or (row.preferred_model if row and row.preferred_model else None)
+        or settings.locked_model_id
+        or "claude-sonnet-4-6"
+    ).strip()
+    key = ""
+    if row and row.deconstruct_api_key_encrypted:
+        try:
+            key = decrypt_api_key(row.deconstruct_api_key_encrypted)
+        except ValueError:
+            key = ""
+    if (
+        not key
+        and settings.deconstruct_api_key
+        and not user_model
+        and settings.deconstruct_model_id
+        and model_id == settings.deconstruct_model_id.strip()
+    ):
+        key = settings.deconstruct_api_key
+    key = (key or main_key).strip()
+    gateway = harness.dc_gateway_base_url or _resolve_gateway(row)
+    return model_id, key, gateway
+
+
+def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
+    harness = parse_harness(row.harness_json if row else None)
+    eff_model = (row.preferred_model if row and row.preferred_model else None) or _effective_locked_model()
+    eff_dc = (
+        (row.deconstruct_model if row and row.deconstruct_model else None)
+        or (settings.deconstruct_model_id or "").strip()
+        or eff_model
+    )
+    return UserApiKeyOut(
+        configured=row is not None,
+        masked_key=row.api_key_masked if row else None,
+        locked_model=eff_model,
+        preferred_model=row.preferred_model if row else None,
+        deconstruct_model=eff_dc,
+        gateway_base_url=row.gateway_base_url if row else None,
+        effective_gateway_base_url=_resolve_gateway(row),
+        deconstruct_key_masked=row.deconstruct_api_key_masked if row else None,
+        harness=harness.model_dump(),
+        harness_defaults=HarnessSettings().model_dump(),
+        engine_type="cc_cli",
+        updated_at=_as_utc(row.updated_at) if row else None,
+    )
+
+
 @app.get("/api/user/api-key", response_model=UserApiKeyOut)
 async def get_user_api_key(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    row = await db.get(UserSetting, user.ldap_username)
-    return UserApiKeyOut(
-        configured=row is not None,
-        masked_key=row.api_key_masked if row else None,
-        locked_model=_effective_locked_model(),
-        engine_type="cc_cli",
-        updated_at=_as_utc(row.updated_at) if row else None,
-    )
+    return _user_settings_out(await db.get(UserSetting, user.ldap_username))
 
 
 @app.put("/api/user/api-key", response_model=UserApiKeyOut)
@@ -277,30 +346,83 @@ async def save_user_api_key(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    raw_key = body.api_key.strip()
-    enc = encrypt_api_key(raw_key)
-    masked = mask_api_key(raw_key)
+    """Save per-user BYOK connection + model choices + tunable harness (all optional / partial update)."""
     row = await db.get(UserSetting, user.ldap_username)
-    if row:
-        row.api_key_encrypted = enc
-        row.api_key_masked = masked
-        row.updated_at = utcnow()
-    else:
+    raw_key = (body.api_key or "").strip()
+    if not row and not raw_key:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="首次保存请先输入您的个人 API Key")
+
+    try:
+        gw = clean_gateway_url(body.gateway_base_url) if body.gateway_base_url is not None else None
+        new_harness_json: Optional[str] = None
+        if body.harness is not None and not body.reset_harness:
+            base = parse_harness(row.harness_json if row else None)
+            new_harness_json = json.dumps(merge_harness(base, body.harness).model_dump(), ensure_ascii=False)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"配置校验失败：{sanitize_text(str(exc), 300)}")
+
+    if not row:
         row = UserSetting(
             user_ldap=user.ldap_username,
-            api_key_encrypted=enc,
-            api_key_masked=masked,
+            api_key_encrypted=encrypt_api_key(raw_key),
+            api_key_masked=mask_api_key(raw_key),
         )
         db.add(row)
+    elif raw_key:
+        row.api_key_encrypted = encrypt_api_key(raw_key)
+        row.api_key_masked = mask_api_key(raw_key)
+
+    if body.preferred_model is not None:
+        row.preferred_model = body.preferred_model.strip() or None
+    if body.deconstruct_model is not None:
+        row.deconstruct_model = body.deconstruct_model.strip() or None
+    if gw is not None:
+        row.gateway_base_url = gw or None
+    if body.clear_deconstruct_key:
+        row.deconstruct_api_key_encrypted = None
+        row.deconstruct_api_key_masked = None
+    elif body.deconstruct_api_key and body.deconstruct_api_key.strip():
+        dk = body.deconstruct_api_key.strip()
+        row.deconstruct_api_key_encrypted = encrypt_api_key(dk)
+        row.deconstruct_api_key_masked = mask_api_key(dk)
+    if body.reset_harness:
+        row.harness_json = None
+    elif new_harness_json is not None:
+        row.harness_json = new_harness_json
+    row.updated_at = utcnow()
     await db.commit()
     await db.refresh(row)
-    return UserApiKeyOut(
-        configured=True,
-        masked_key=row.api_key_masked,
-        locked_model=_effective_locked_model(),
-        engine_type="cc_cli",
-        updated_at=_as_utc(row.updated_at),
-    )
+    return _user_settings_out(row)
+
+
+@app.post("/api/user/models/probe", response_model=ModelProbeOut)
+async def probe_user_models(
+    body: ModelProbeRequest,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List models exposed by the user's gateway (no `model`) or ping one model (with `model`)."""
+    row = await db.get(UserSetting, user.ldap_username)
+    harness = parse_harness(row.harness_json if row else None)
+    main_key = _decrypt_main_key(row)
+    if body.target == "deconstruct":
+        _, key, gateway = _resolve_deconstruct(row, harness, main_key)
+    else:
+        key, gateway = main_key, _resolve_gateway(row)
+    if body.api_key and body.api_key.strip():
+        key = body.api_key.strip()
+    try:
+        if body.gateway_base_url and body.gateway_base_url.strip():
+            gateway = clean_gateway_url(body.gateway_base_url)
+        if not key:
+            return ModelProbeOut(ok=False, message="尚未配置 API Key，请先输入或保存")
+        if body.model and body.model.strip():
+            ok, latency, proto, msg = await ping_model(gateway, key, body.model.strip(), body.protocol)
+            return ModelProbeOut(ok=ok, latency_ms=latency, protocol=proto, message=msg)
+        models = await list_gateway_models(gateway, key)
+        return ModelProbeOut(ok=True, models=models, message=f"网关 {gateway} 共 {len(models)} 个可用模型")
+    except ValueError as exc:
+        return ModelProbeOut(ok=False, message=str(exc))
 
 
 @app.delete("/api/user/api-key")
@@ -803,6 +925,11 @@ async def extract_deconstruct_components(
     if not source_path.exists():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿原图不存在，请重新上传")
 
+    logger.info(
+        "deconstruct extract request user=%s project=%s source=%s",
+        user.ldap_username, project_id, body.source_hash[:12],
+    )
+
     # Resolve user BYOK key
     user_setting = await db.get(UserSetting, user.ldap_username)
     if user_setting:
@@ -841,21 +968,28 @@ async def extract_deconstruct_components(
         for el in cat_res.scalars().all()
     ]
 
-    model_id = (settings.locked_model_id or "claude-sonnet-4-6").strip()
+    harness = parse_harness(user_setting.harness_json if user_setting else None)
+    model_id, extract_key, extract_gateway = _resolve_deconstruct(user_setting, harness, resolved_key)
     try:
         raw_items, latency_ms, repaired, warnings = await extract_components_via_vision(
             png_bytes=png_bytes,
             width=width,
             height=height,
-            api_key=resolved_key,
-            gateway_base_url=settings.llm_gateway_base_url,
+            api_key=extract_key,
+            gateway_base_url=extract_gateway,
             model_id=model_id,
             catalog_elements=catalog_elements,
         )
     except ValueError as exc:
+        logger.warning("deconstruct extract rejected project=%s model=%s: %s", project_id, model_id, exc)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
     items = [DeconstructItemOut(**row) for row in raw_items]
+    matched_count = sum(1 for row in raw_items if row.get("matched_element_id"))
+    logger.info(
+        "deconstruct extract ok project=%s items=%d matched=%d repaired=%s latency_ms=%d warnings=%d",
+        project_id, len(items), matched_count, repaired, latency_ms, len(warnings),
+    )
     return DeconstructExtractOut(
         source_hash=body.source_hash,
         width=width,
@@ -987,6 +1121,7 @@ async def create_run(
         profile_id=body.profile_id,
         private_assets=[item.model_dump() for item in body.private_assets] if body.private_assets else None,
         reference_image_hash=body.reference_image_hash,
+        target_components=[item.model_dump() for item in body.target_components] if body.target_components else None,
     )
     res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == run.id))
     return _serialize_run(res.scalar_one())
@@ -1247,7 +1382,110 @@ async def preview_version(
             user.ldap_username, project_id, h, variant="display"
         ),
     )
+    inlined_html = inject_pf_ids(inlined_html)
     return HTMLResponse(content=inlined_html)
+
+
+@app.post("/api/projects/{project_id}/versions/{version_num}/visual-patch", response_model=ImportHtmlOut)
+async def apply_version_visual_patch(
+    project_id: str,
+    version_num: int,
+    body: VisualPatchRequest,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Route-B Visual Edit Write-Back:
+    Surgically patches dragged/resized/reordered/text-edited `data-pf-id` elements
+    back into the NAS HTML source, commits an immutable new version V{N+1} (parent=version_num),
+    and syncs local SSD workdir so the next Claude Code --resume turn preserves all visual edits.
+    """
+    proj = await db.get(Project, project_id)
+    if not proj or proj.owner_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+    if proj.is_running:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="AI 任务运行中禁止保存可视化微调，请等待任务完成或先停止任务",
+        )
+
+    res = await db.execute(
+        select(ProjectVersion).where(
+            ProjectVersion.project_id == project_id,
+            ProjectVersion.version_num == version_num,
+        )
+    )
+    ver = res.scalar_one_or_none()
+    if not ver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+
+    try:
+        raw_html = read_nas_version_html(user.ldap_username, project_id, version_num)
+    except FileNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
+
+    patched_html = apply_visual_patches(raw_html, body.patches)
+    validation = validate_html_artifact(
+        patched_html,
+        asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, project_id, h),
+    )
+    if not validation.ok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="可视化微调回写校验未通过：" + "；".join(validation.errors),
+        )
+
+    max_ver_res = await db.execute(
+        select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
+            ProjectVersion.project_id == project_id
+        )
+    )
+    next_ver = int(max_ver_res.scalar_one()) + 1
+
+    nas_path = commit_html_to_nas_version(
+        user.ldap_username, project_id, next_ver, validation.normalized_html
+    )
+    workdir = get_project_workdir(user.ldap_username, project_id)
+    atomic_write_text(workdir / "index.html", validation.normalized_html)
+
+    summary_txt = body.summary.strip() or f"可视化拖拽微调（基于 V{version_num}，修改 {len(body.patches)} 处控件）"
+    ver_row = ProjectVersion(
+        project_id=project_id,
+        version_num=next_ver,
+        parent_version=version_num,
+        nas_path=str(nas_path),
+        referenced_hashes=json.dumps(validation.referenced_hashes),
+        run_id=None,
+        prompt_summary=summary_txt[:240],
+    )
+    db.add(ver_row)
+    proj.current_version = next_ver
+    proj.baseline_version = next_ver
+    proj.pending_revert_note = (
+        f"用户在画布中对 V{version_num} 进行了可视化微调（{summary_txt}），"
+        f"已保存为最新基准 V{next_ver}（见 <style id=\"pf-visual-overrides\"> 与 DOM 更新），"
+        f"请保留这些位置/尺寸/文案调整并继续后续迭代。"
+    )
+    proj.updated_at = utcnow()
+    await db.commit()
+    await db.refresh(proj)
+    await db.refresh(ver_row)
+
+    return ImportHtmlOut(
+        project=_serialize_project(proj),
+        version=ProjectVersionOut(
+            id=ver_row.id,
+            project_id=ver_row.project_id,
+            version_num=ver_row.version_num,
+            parent_version=ver_row.parent_version,
+            referenced_hashes=validation.referenced_hashes,
+            run_id=None,
+            prompt_summary=ver_row.prompt_summary,
+            has_external_assets=len(validation.referenced_hashes) > 0,
+            created_at=_as_utc(ver_row.created_at) or ver_row.created_at,
+        ),
+        warnings=validation.warnings,
+    )
 
 
 @app.post("/api/projects/{project_id}/baseline", response_model=ProjectOut)

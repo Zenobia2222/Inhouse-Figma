@@ -20,6 +20,7 @@ import {
   type ProjectVersion,
   type RunItem,
   type RuntimeConfig,
+  type SelectedCanvasTarget,
   type SharedElement,
   type ShellLayout,
   type ShellTheme,
@@ -68,6 +69,8 @@ export default function App() {
   const [promptDraft, setPromptDraft] = useState('')
   const [attachedElements, setAttachedElements] = useState<SharedElement[]>([])
   const [attachedPrivateAssets, setAttachedPrivateAssets] = useState<CroppedAssetOut[]>([])
+  const [selectedCanvasTargets, setSelectedCanvasTargets] = useState<SelectedCanvasTarget[]>([])
+  const [deselectTargetSignal, setDeselectTargetSignal] = useState<{ pf_id: string; seq: number } | null>(null)
   const [referenceImage, setReferenceImage] = useState<{ hash: string; url: string } | null>(null)
   const [sseState, setSseState] = useState<'idle' | 'connected' | 'reconnecting'>('idle')
 
@@ -421,10 +424,13 @@ export default function App() {
           bbox_rel: pa.bbox_rel,
         })),
         reference_image_hash: referenceImage?.hash ?? null,
+        target_components: selectedCanvasTargets,
       })
       setPromptDraft('')
       setAttachedElements([])
       setAttachedPrivateAssets([])
+      setSelectedCanvasTargets([])
+      setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
       setReferenceImage(null)
       setRuns((prev) => [...prev, newRun])
       setProjects((prev) =>
@@ -623,6 +629,7 @@ export default function App() {
                   promptDraft={promptDraft}
                   attachedElements={attachedElements}
                   attachedPrivateAssets={attachedPrivateAssets}
+                  selectedCanvasTargets={selectedCanvasTargets}
                   referenceImageUrl={referenceImage?.url ?? null}
                   onPromptDraftChange={setPromptDraft}
                   onSelectProfileId={setSelectedProfileId}
@@ -632,6 +639,14 @@ export default function App() {
                   onRemovePrivateAsset={(cropHash) =>
                     setAttachedPrivateAssets((prev) => prev.filter((x) => x.crop_hash !== cropHash))
                   }
+                  onRemoveSelectedTarget={(pfId) => {
+                    setSelectedCanvasTargets((prev) => prev.filter((x) => x.pf_id !== pfId))
+                    setDeselectTargetSignal({ pf_id: pfId, seq: Date.now() })
+                  }}
+                  onClearSelectedTargets={() => {
+                    setSelectedCanvasTargets([])
+                    setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
+                  }}
                   onClearReferenceImage={() => setReferenceImage(null)}
                   onOpenElementPicker={() => setElementModalMode('pick')}
                   onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
@@ -691,6 +706,18 @@ export default function App() {
               }}
               onOpenImportHtml={() => setImportModalOpen(true)}
               onRepairRuntimeError={handleRepairRuntimeError}
+              onVisualPatched={async (res) => {
+                setProjects((prev) => prev.map((p) => (p.id === res.project.id ? res.project : p)))
+                setVersions((prev) => [
+                  res.version,
+                  ...prev.filter((v) => v.version_num !== res.version.version_num),
+                ])
+                setSelectedVersion(res.version.version_num)
+                await loadVersionPreview(res.project.id, res.version.version_num)
+                toast(`已将可视化拖拽微调写回代码，落盘新版本 V${res.version.version_num}`, 'success')
+              }}
+              onSelectedTargetsChange={setSelectedCanvasTargets}
+              deselectTargetSignal={deselectTargetSignal}
             />
           </div>
 
@@ -730,6 +757,7 @@ export default function App() {
                   promptDraft={promptDraft}
                   attachedElements={attachedElements}
                   attachedPrivateAssets={attachedPrivateAssets}
+                  selectedCanvasTargets={selectedCanvasTargets}
                   referenceImageUrl={referenceImage?.url ?? null}
                   onPromptDraftChange={setPromptDraft}
                   onSelectProfileId={setSelectedProfileId}
@@ -739,6 +767,14 @@ export default function App() {
                   onRemovePrivateAsset={(cropHash) =>
                     setAttachedPrivateAssets((prev) => prev.filter((x) => x.crop_hash !== cropHash))
                   }
+                  onRemoveSelectedTarget={(pfId) => {
+                    setSelectedCanvasTargets((prev) => prev.filter((x) => x.pf_id !== pfId))
+                    setDeselectTargetSignal({ pf_id: pfId, seq: Date.now() })
+                  }}
+                  onClearSelectedTargets={() => {
+                    setSelectedCanvasTargets([])
+                    setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
+                  }}
                   onClearReferenceImage={() => setReferenceImage(null)}
                   onOpenElementPicker={() => setElementModalMode('pick')}
                   onOpenDeconstructModal={() => setDeconstructModalOpen(true)}

@@ -404,6 +404,10 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       onToast('请至少勾选 1 个图元', 'error')
       return
     }
+    if (checked.length > 50) {
+      onToast('单轮对话最多带入 50 个图元，请先精简勾选数量', 'error')
+      return
+    }
 
     const linkedShared: SharedElement[] = []
     const toCrop: EditableDeconstructNode[] = []

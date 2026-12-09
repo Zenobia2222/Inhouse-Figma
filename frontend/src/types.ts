@@ -4,12 +4,50 @@ export interface UserInfo {
   auth_mode: string
 }
 
+export interface HarnessSettings {
+  gen_max_output_tokens: number
+  gen_timeout_seconds: number
+  gen_allowed_tools: string
+  gen_file_layout: 'four_files' | 'single_file'
+  gen_early_stop: boolean
+  gen_thinking_tokens: number
+  gen_small_model: string
+  gen_extra_prompt: string
+  dc_gateway_base_url: string
+}
+
 export interface UserApiKeyStatus {
   configured: boolean
   masked_key: string | null
   locked_model: string
+  preferred_model?: string | null
+  deconstruct_model?: string | null
+  gateway_base_url?: string | null
+  effective_gateway_base_url?: string
+  deconstruct_key_masked?: string | null
+  harness?: HarnessSettings
+  harness_defaults?: HarnessSettings
   engine_type: string
   updated_at: string | null
+}
+
+export interface UserSettingsUpdate {
+  api_key?: string
+  preferred_model?: string
+  deconstruct_model?: string
+  gateway_base_url?: string
+  deconstruct_api_key?: string
+  clear_deconstruct_key?: boolean
+  harness?: Partial<HarnessSettings>
+  reset_harness?: boolean
+}
+
+export interface ModelProbeOut {
+  ok: boolean
+  models: string[]
+  latency_ms: number
+  protocol: string
+  message: string
 }
 
 export type ShellTheme =
@@ -89,6 +127,28 @@ export interface ImportHtmlOut {
   project: Project
   version: ProjectVersion
   warnings: string[]
+}
+
+export interface VisualPatchOp {
+  pf_id: string
+  component_name?: string
+  dx?: number
+  dy?: number
+  width?: number
+  height?: number
+  text?: string
+  reorder_delta?: number
+}
+
+export interface SelectedCanvasTarget {
+  pf_id: string
+  component_name: string
+  tag: string
+  width: number
+  height: number
+  x: number
+  y: number
+  text_preview: string
 }
 
 export interface SharedElement {
@@ -219,7 +279,7 @@ export interface PrivateAssetIn {
 
 export interface AttachedElementSnapshot {
   element_id: string
-  source?: 'shared' | 'private_crop'
+  source?: 'shared' | 'private_crop' | 'canvas_target'
   name: string
   category: string
   description: string

@@ -39,6 +39,13 @@ class AgentRunContext:
     plugin_dir: Optional[Path] = None
     profile_skill_prompt: str = ""
     user_home_dir: Optional[Path] = None
+    # --- User-tunable harness knobs (per-user, from Settings > Harness) ---
+    file_layout: str = "four_files"
+    early_stop: bool = True
+    thinking_tokens: int = 0
+    small_model: str = ""
+    extra_prompt: str = ""
+    target_components: list[dict] = field(default_factory=list)
 
 
 class SafeWorkspaceTools:

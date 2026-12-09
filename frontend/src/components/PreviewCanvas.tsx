@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
+  BoxSelect,
+  Check,
   Download,
   FileUp,
   History,
@@ -10,6 +13,8 @@ import {
   Minimize2,
   Monitor,
   MonitorPlay,
+  MousePointer2,
+  Move,
   RotateCw,
   ShieldCheck,
   Smartphone,
@@ -22,11 +27,15 @@ import {
 import { api } from '../api'
 import {
   VIEWPORT_PRESETS,
+  type ImportHtmlOut,
   type Project,
   type ProjectVersion,
+  type SelectedCanvasTarget,
   type ShellLayout,
   type ViewportSpec,
+  type VisualPatchOp,
 } from '../types'
+import { buildVisualEditProbeScript } from '../utils/visualEditBridge'
 
 interface PreviewCanvasProps {
   project: Project | null
@@ -43,6 +52,9 @@ interface PreviewCanvasProps {
   onQuickPrompt: (prompt: string) => void
   onOpenImportHtml: () => void
   onRepairRuntimeError: (errorMsg: string) => void
+  onVisualPatched?: (res: ImportHtmlOut) => Promise<void> | void
+  onSelectedTargetsChange?: (targets: SelectedCanvasTarget[]) => void
+  deselectTargetSignal?: { pf_id: string; seq: number } | null
 }
 
 const STARTER_IDEAS = [
@@ -74,13 +86,38 @@ const STARTER_IDEAS = [
 
 function injectRuntimeErrorMonitor(html: string, channel: string): string {
   if (!html) return ''
-  const script = `<script>(function(){var ch=${JSON.stringify(channel)};function send(m,l){try{parent.postMessage({channel:ch,type:'proto_runtime_error',message:String(m||'脚本运行异常').slice(0,300),line:Number(l)||0},'*');}catch(_){}}window.addEventListener('error',function(e){send(e.message,e.lineno);});window.addEventListener('unhandledrejection',function(e){var r=e.reason;send(typeof r==='string'?r:(r&&r.message)||'异步操作异常',0);});})();</script>`
-  const headMatch = html.match(/<head\b[^>]*>/i)
+  const errScript = `<script>(function(){var ch=${JSON.stringify(channel)};function send(m,l){try{parent.postMessage({channel:ch,type:'proto_runtime_error',message:String(m||'脚本运行异常').slice(0,300),line:Number(l)||0},'*');}catch(_){}}window.addEventListener('error',function(e){send(e.message,e.lineno);});window.addEventListener('unhandledrejection',function(e){var r=e.reason;send(typeof r==='string'?r:(r&&r.message)||'异步操作异常',0);});})();</script>`
+  const veScript = buildVisualEditProbeScript(channel)
+  let out = html
+  const headMatch = out.match(/<head\b[^>]*>/i)
   if (headMatch && headMatch.index !== undefined) {
     const idx = headMatch.index + headMatch[0].length
-    return html.slice(0, idx) + script + html.slice(idx)
+    out = out.slice(0, idx) + errScript + out.slice(idx)
+  } else {
+    out = errScript + out
   }
-  return script + html
+  const bodyClose = out.lastIndexOf('</body>')
+  if (bodyClose !== -1) {
+    out = out.slice(0, bodyClose) + veScript + out.slice(bodyClose)
+  } else {
+    out = out + veScript
+  }
+  return out
+}
+
+interface SelectedVisualElement {
+  pf_id: string
+  component_name?: string
+  tag: string
+  width: number
+  height: number
+  x?: number
+  y?: number
+  dx: number
+  dy: number
+  canMovePrev: boolean
+  canMoveNext: boolean
+  textPreview: string
 }
 
 export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
@@ -98,6 +135,9 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   onQuickPrompt,
   onOpenImportHtml,
   onRepairRuntimeError,
+  onVisualPatched,
+  onSelectedTargetsChange,
+  deselectTargetSignal,
 }) => {
   const [resetKey, setResetKey] = useState(0)
   const [fullscreen, setFullscreen] = useState(false)
@@ -105,6 +145,16 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   const [runtimeError, setRuntimeError] = useState<string | null>(null)
   const [stageSize, setStageSize] = useState({ width: 900, height: 620 })
   const stageRef = useRef<HTMLDivElement | null>(null)
+  const iframeRef = useRef<HTMLIFrameElement | null>(null)
+
+  // Route-B Figma-style Visual Edit State
+  const [visualEditMode, setVisualEditMode] = useState(false)
+  const [veTool, setVeTool] = useState<'select' | 'marquee'>('select')
+  const [selectedEl, setSelectedEl] = useState<SelectedVisualElement | null>(null)
+  const [selectedList, setSelectedList] = useState<SelectedVisualElement[]>([])
+  const [pendingPatches, setPendingPatches] = useState<VisualPatchOp[]>([])
+  const [savingPatches, setSavingPatches] = useState(false)
+  const [visualEditError, setVisualEditError] = useState<string | null>(null)
 
   const frameChannel = useMemo(
     () => `pf_${project?.id || 'none'}_${selectedVersion || 0}_${resetKey}_${Math.random().toString(36).slice(2, 8)}`,
@@ -118,19 +168,80 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
   useEffect(() => {
     setRuntimeError(null)
+    setSelectedEl(null)
+    setSelectedList([])
+    onSelectedTargetsChange?.([])
+    setPendingPatches([])
+    setVisualEditError(null)
   }, [project?.id, selectedVersion, resetKey, previewHtml])
+
+  // Sync visual edit mode toggle into iframe probe
+  useEffect(() => {
+    const win = iframeRef.current?.contentWindow
+    if (win) {
+      win.postMessage({ channel: frameChannel, type: 've_set_mode', enabled: visualEditMode }, '*')
+      win.postMessage({ channel: frameChannel, type: 've_set_tool', tool: veTool }, '*')
+    }
+    if (!visualEditMode) {
+      setSelectedEl(null)
+      setSelectedList([])
+      onSelectedTargetsChange?.([])
+    }
+  }, [visualEditMode, veTool, frameChannel])
+
+  // Sync external chip removal ("×" in chat composer) back into iframe selection
+  useEffect(() => {
+    if (!deselectTargetSignal) return
+    const win = iframeRef.current?.contentWindow
+    if (!win) return
+    if (deselectTargetSignal.pf_id === '__ALL__') {
+      win.postMessage({ channel: frameChannel, type: 've_clear_selection' }, '*')
+    } else {
+      win.postMessage({ channel: frameChannel, type: 've_deselect_id', pf_id: deselectTargetSignal.pf_id }, '*')
+    }
+  }, [deselectTargetSignal, frameChannel])
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       const data = e.data
-      if (data && data.channel === frameChannel && data.type === 'proto_runtime_error') {
+      if (!data || data.channel !== frameChannel) return
+      if (data.type === 'proto_runtime_error') {
         const lineInfo = data.line ? ` (第 ${data.line} 行)` : ''
         setRuntimeError(`${data.message}${lineInfo}`)
+      } else if (data.type === 've_ready') {
+        const win = iframeRef.current?.contentWindow
+        if (win) {
+          win.postMessage({ channel: frameChannel, type: 've_set_mode', enabled: visualEditMode }, '*')
+          win.postMessage({ channel: frameChannel, type: 've_set_tool', tool: veTool }, '*')
+        }
+      } else if (data.type === 've_select') {
+        setSelectedEl(data.selected || null)
+        const list: SelectedVisualElement[] = Array.isArray(data.selectedList)
+          ? data.selectedList
+          : data.selected
+            ? [data.selected]
+            : []
+        setSelectedList(list)
+        onSelectedTargetsChange?.(
+          list.map((item) => ({
+            pf_id: item.pf_id,
+            component_name: item.component_name || `${item.tag} #${item.pf_id}`,
+            tag: item.tag,
+            width: item.width,
+            height: item.height,
+            x: item.x ?? 0,
+            y: item.y ?? 0,
+            text_preview: item.textPreview || '',
+          })),
+        )
+        if (Array.isArray(data.patches)) {
+          setPendingPatches(data.patches)
+        }
       }
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [frameChannel])
+  }, [frameChannel, onSelectedTargetsChange, visualEditMode, veTool])
 
   useEffect(() => {
     const el = stageRef.current
@@ -247,8 +358,55 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     </div>
   )
 
+  const handleSaveVisualPatches = async () => {
+    if (!project || selectedVersion === null || pendingPatches.length === 0 || savingPatches) return
+    setSavingPatches(true)
+    setVisualEditError(null)
+    try {
+      const res = await api.applyVisualPatch(project.id, selectedVersion, pendingPatches)
+      setVisualEditMode(false)
+      setPendingPatches([])
+      setSelectedEl(null)
+      await onVisualPatched?.(res)
+    } catch (err) {
+      setVisualEditError(err instanceof Error ? err.message : '保存可视化微调失败')
+    } finally {
+      setSavingPatches(false)
+    }
+  }
+
+  const sendVeCommand = (type: string, extra?: Record<string, unknown>) => {
+    iframeRef.current?.contentWindow?.postMessage({ channel: frameChannel, type, ...(extra || {}) }, '*')
+  }
+
   const actionButtonsEl = (
     <div className="flex items-center gap-1.5 shrink-0">
+      <button
+        type="button"
+        onClick={() => setVisualEditMode((v) => !v)}
+        disabled={!previewHtml || isRunning}
+        title="Route-B 可视化编辑模式：直接拖拽微调控件位置、缩放宽高、重排顺序、双击改文案并写回代码"
+        className={`h-7 px-2.5 disabled:opacity-30 flex items-center gap-1 text-[11px] font-medium whitespace-nowrap transition cursor-pointer ${
+          visualEditMode ? 'pf-btn-accent-soft ring-1 ring-[var(--pf-accent)]' : 'pf-btn'
+        }`}
+        style={{
+          borderRadius:
+            shellLayout === 'floating-figma'
+              ? '9999px'
+              : shellLayout === 'clinical-console'
+                ? '2px'
+                : 'var(--pf-radius-sm)',
+        }}
+      >
+        <Move className="w-3.5 h-3.5 shrink-0" style={{ color: visualEditMode ? 'var(--pf-accent)' : undefined }} />
+        <span>{visualEditMode ? '退出拖拽编辑' : '可视化拖拽'}</span>
+        {pendingPatches.length > 0 && (
+          <span className="px-1 py-0.2 rounded-full text-[9px] font-mono bg-[var(--pf-accent)] text-white">
+            {pendingPatches.length}
+          </span>
+        )}
+      </button>
+
       <button
         onClick={() => setResetKey((k) => k + 1)}
         disabled={!previewHtml}
@@ -499,6 +657,127 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         </div>
       )}
 
+      {/* Route-B Floating Figma Visual-Edit Inspector Bar */}
+      {visualEditMode && previewHtml && (
+        <div className="pf-popover absolute bottom-3.5 left-1/2 -translate-x-1/2 z-30 max-w-[96%] px-3 py-2 rounded-xl flex flex-wrap items-center gap-2 text-[11px] shadow-2xl">
+          <div className="pf-seg-track flex items-center p-0.5 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setVeTool('select')}
+              title="按图元单位点选/拖拽（Ctrl+左键多选，Alt+点击下钻子元素）"
+              className={`px-2 py-0.5 text-[10px] rounded flex items-center gap-1 cursor-pointer ${
+                veTool === 'select' ? 'pf-seg-active font-medium' : 'pf-seg-idle'
+              }`}
+            >
+              <MousePointer2 className="w-3 h-3" />
+              点选/拖拽
+            </button>
+            <button
+              type="button"
+              onClick={() => setVeTool('marquee')}
+              title="像 PPT 一样鼠标拉框，一次选中区域内所有图元"
+              className={`px-2 py-0.5 text-[10px] rounded flex items-center gap-1 cursor-pointer ${
+                veTool === 'marquee' ? 'pf-seg-active font-medium' : 'pf-seg-idle'
+              }`}
+            >
+              <BoxSelect className="w-3 h-3" />
+              PPT 框选
+            </button>
+          </div>
+
+          {selectedList.length > 1 ? (
+            <>
+              <span className="font-medium text-[11px] px-2 py-0.5 rounded border" style={{ borderColor: 'var(--pf-accent)', color: 'var(--pf-accent)' }}>
+                已选 {selectedList.length} 个图元（可一起拖拽 · 已同步至对话框上方）
+              </span>
+              <button
+                type="button"
+                onClick={() => sendVeCommand('ve_reset_selected')}
+                title="还原当前选中的所有图元位置"
+                className="pf-btn-ghost px-1.5 py-0.5 text-[10px] cursor-pointer"
+              >
+                全部复位
+              </button>
+              <button
+                type="button"
+                onClick={() => sendVeCommand('ve_clear_selection')}
+                className="pf-btn-ghost px-1.5 py-0.5 text-[10px] cursor-pointer"
+              >
+                清空选择
+              </button>
+            </>
+          ) : selectedEl ? (
+            <>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border max-w-[260px] truncate" style={{ borderColor: 'var(--pf-border)', color: 'var(--pf-text)' }}>
+                {selectedEl.component_name || `<${selectedEl.tag}> #${selectedEl.pf_id}`} · {selectedEl.width}×{selectedEl.height}
+                {(selectedEl.dx !== 0 || selectedEl.dy !== 0) ? ` · Δ(${selectedEl.dx},${selectedEl.dy})` : ''}
+              </span>
+              <button
+                type="button"
+                disabled={!selectedEl.canMovePrev}
+                onClick={() => sendVeCommand('ve_reorder', { delta: -1 })}
+                title="在 Flex/Grid 同级容器中前移一位"
+                className="pf-btn px-1.5 py-0.5 text-[10px] disabled:opacity-35 flex items-center gap-0.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-3 h-3" />
+                前移
+              </button>
+              <button
+                type="button"
+                disabled={!selectedEl.canMoveNext}
+                onClick={() => sendVeCommand('ve_reorder', { delta: 1 })}
+                title="在 Flex/Grid 同级容器中后移一位"
+                className="pf-btn px-1.5 py-0.5 text-[10px] disabled:opacity-35 flex items-center gap-0.5 cursor-pointer"
+              >
+                后移
+                <ArrowRight className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => sendVeCommand('ve_reset_selected')}
+                title="还原当前选中控件的位置与尺寸"
+                className="pf-btn-ghost px-1.5 py-0.5 text-[10px] cursor-pointer"
+              >
+                复位此项
+              </button>
+            </>
+          ) : (
+            <span style={{ color: 'var(--pf-text-muted)' }}>
+              点击选中图元 · Ctrl+左键多选 · 切「PPT 框选」或拖空白处拉框多选 · 选中后自动带入对话框
+            </span>
+          )}
+
+          {visualEditError && (
+            <span className="pf-pill-danger px-2 py-0.5 rounded text-[10px]">{visualEditError}</span>
+          )}
+
+          <div className="flex items-center gap-1.5 ml-auto">
+            {pendingPatches.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setResetKey((k) => k + 1)
+                  setPendingPatches([])
+                  setSelectedEl(null)
+                }}
+                className="pf-btn px-2 py-1 text-[11px] cursor-pointer"
+              >
+                放弃 ({pendingPatches.length})
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={pendingPatches.length === 0 || savingPatches}
+              onClick={handleSaveVisualPatches}
+              className="pf-btn-primary px-2.5 py-1 text-[11px] font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+            >
+              {savingPatches ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+              保存微调为新版本 ({pendingPatches.length})
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Runtime JS Error Capture Banner */}
       {runtimeError && previewHtml && (
         <div className="pf-pill-warn absolute bottom-4 left-1/2 -translate-x-1/2 z-20 w-[min(620px,92%)] rounded-xl px-3.5 py-2.5 shadow-xl flex items-center justify-between gap-3">
@@ -563,10 +842,18 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             }}
           >
             <iframe
+              ref={iframeRef}
               key={`${project.id}-${selectedVersion}-${resetKey}`}
               title={`Prototype V${selectedVersion}`}
               sandbox="allow-scripts allow-forms"
               srcDoc={instrumentedHtml}
+              onLoad={() => {
+                const win = iframeRef.current?.contentWindow
+                if (win && visualEditMode) {
+                  win.postMessage({ channel: frameChannel, type: 've_set_mode', enabled: true }, '*')
+                  win.postMessage({ channel: frameChannel, type: 've_set_tool', tool: veTool }, '*')
+                }
+              }}
               className="w-full h-full border-0 bg-white block"
             />
           </div>
@@ -580,10 +867,18 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             className="pf-stage-frame relative overflow-hidden bg-white shrink-0 transition-[width,height] duration-200"
           >
             <iframe
+              ref={iframeRef}
               key={`${project.id}-${selectedVersion}-${resetKey}`}
               title={`Prototype V${selectedVersion}`}
               sandbox="allow-scripts allow-forms"
               srcDoc={instrumentedHtml}
+              onLoad={() => {
+                const win = iframeRef.current?.contentWindow
+                if (win && visualEditMode) {
+                  win.postMessage({ channel: frameChannel, type: 've_set_mode', enabled: true }, '*')
+                  win.postMessage({ channel: frameChannel, type: 've_set_tool', tool: veTool }, '*')
+                }
+              }}
               style={{
                 width: `${viewport.width}px`,
                 height: `${viewport.height}px`,

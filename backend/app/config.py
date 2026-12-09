@@ -76,6 +76,8 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_default_engine: Literal["cc_cli"] = "cc_cli"
     locked_model_id: str = "claude-sonnet-4-6"
+    deconstruct_model_id: str = ""
+    deconstruct_api_key: str = ""
     agent_allowed_tools: str = "Read,Write,Edit,Glob,Grep"
 
     # Per-user BYOK Fernet encryption & Intranet ASR
@@ -87,6 +89,7 @@ class Settings(BaseSettings):
 
     # Concurrency & Safety Controls
     run_timeout_seconds: int = 600
+    log_level: str = "INFO"
     max_concurrent_runs: int = 10
     max_agent_steps: int = 10
 

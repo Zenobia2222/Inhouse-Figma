@@ -4,6 +4,7 @@ import {
   Blocks,
   CheckCircle2,
   Clock,
+  Crosshair,
   FileWarning,
   Layers,
   Loader2,
@@ -25,6 +26,7 @@ import type {
   Project,
   RunItem,
   RuntimeConfig,
+  SelectedCanvasTarget,
   SharedElement,
   ShellLayout,
   ViewportSpec,
@@ -45,11 +47,14 @@ interface ChatTracePaneProps {
   promptDraft: string
   attachedElements: SharedElement[]
   attachedPrivateAssets: CroppedAssetOut[]
+  selectedCanvasTargets?: SelectedCanvasTarget[]
   referenceImageUrl?: string | null
   onPromptDraftChange: (val: string) => void
   onSelectProfileId: (id: string) => void
   onRemoveAttachedElement: (id: string) => void
   onRemovePrivateAsset: (cropHash: string) => void
+  onRemoveSelectedTarget?: (pfId: string) => void
+  onClearSelectedTargets?: () => void
   onClearReferenceImage?: () => void
   onOpenElementPicker: () => void
   onOpenDeconstructModal: () => void
@@ -81,11 +86,14 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   promptDraft,
   attachedElements,
   attachedPrivateAssets,
+  selectedCanvasTargets = [],
   referenceImageUrl,
   onPromptDraftChange,
   onSelectProfileId,
   onRemoveAttachedElement,
   onRemovePrivateAsset,
+  onRemoveSelectedTarget,
+  onClearSelectedTargets,
   onClearReferenceImage,
   onOpenElementPicker,
   onOpenDeconstructModal,
@@ -446,24 +454,41 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                         </p>
                         {run.attached_elements.length > 0 && (
                           <div className="flex flex-wrap gap-1.5 pt-1">
-                            {run.attached_elements.map((el) => (
-                              <div
-                                key={`${run.id}-${el.element_id}`}
-                                className="pf-btn inline-flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 text-[11px]"
-                              >
-                                <img src={el.image_url} alt={el.name} className="w-4 h-4 rounded object-cover" />
-                                <span className="max-w-[110px] truncate">{el.name}</span>
-                                {!isRunning && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onExcludeElementAndRetry(run.id, el.element_id)}
-                                    className="p-0.5 cursor-pointer hover:opacity-70"
-                                  >
-                                    <X className="w-3 h-3" />
-                                  </button>
-                                )}
-                              </div>
-                            ))}
+                            {run.attached_elements.map((el) =>
+                              el.source === 'canvas_target' ? (
+                                <div
+                                  key={`${run.id}-${el.element_id}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] border"
+                                  style={{
+                                    backgroundColor: 'rgba(13, 153, 255, 0.12)',
+                                    borderColor: 'rgba(13, 153, 255, 0.4)',
+                                    color: 'var(--pf-text)',
+                                  }}
+                                >
+                                  <Crosshair className="w-3 h-3 shrink-0" style={{ color: '#0d99ff' }} />
+                                  <span className="max-w-[130px] truncate">{el.name}</span>
+                                </div>
+                              ) : (
+                                <div
+                                  key={`${run.id}-${el.element_id}`}
+                                  className="pf-btn inline-flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 text-[11px]"
+                                >
+                                  {el.image_url && (
+                                    <img src={el.image_url} alt={el.name} className="w-4 h-4 rounded object-cover" />
+                                  )}
+                                  <span className="max-w-[110px] truncate">{el.name}</span>
+                                  {!isRunning && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onExcludeElementAndRetry(run.id, el.element_id)}
+                                      className="p-0.5 cursor-pointer hover:opacity-70"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              ),
+                            )}
                           </div>
                         )}
                       </div>
@@ -478,27 +503,39 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                         >
                           {run.attached_elements.length > 0 && (
                             <div className="flex flex-wrap gap-1.5">
-                              {run.attached_elements.map((el) => (
-                                <div
-                                  key={`${run.id}-${el.element_id}`}
-                                  className="flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 rounded bg-black/20 border border-white/15 text-[11px]"
-                                >
-                                  <img src={el.image_url} alt={el.name} className="w-5 h-5 rounded object-cover" />
-                                  <span className="max-w-[110px] truncate">{el.name}</span>
-                                  {el.auto_matched && (
-                                    <span className="text-[9px] px-1 rounded bg-white/15 whitespace-nowrap">自动</span>
-                                  )}
-                                  {!isRunning && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onExcludeElementAndRetry(run.id, el.element_id)}
-                                      className="p-0.5 rounded hover:bg-white/20 cursor-pointer"
-                                    >
-                                      <X className="w-3 h-3" />
-                                    </button>
-                                  )}
-                                </div>
-                              ))}
+                              {run.attached_elements.map((el) =>
+                                el.source === 'canvas_target' ? (
+                                  <div
+                                    key={`${run.id}-${el.element_id}`}
+                                    className="flex items-center gap-1 px-2 py-0.5 rounded bg-black/20 border border-white/25 text-[11px]"
+                                  >
+                                    <Crosshair className="w-3 h-3 shrink-0" />
+                                    <span className="max-w-[130px] truncate">{el.name}</span>
+                                  </div>
+                                ) : (
+                                  <div
+                                    key={`${run.id}-${el.element_id}`}
+                                    className="flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 rounded bg-black/20 border border-white/15 text-[11px]"
+                                  >
+                                    {el.image_url && (
+                                      <img src={el.image_url} alt={el.name} className="w-5 h-5 rounded object-cover" />
+                                    )}
+                                    <span className="max-w-[110px] truncate">{el.name}</span>
+                                    {el.auto_matched && (
+                                      <span className="text-[9px] px-1 rounded bg-white/15 whitespace-nowrap">自动</span>
+                                    )}
+                                    {!isRunning && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onExcludeElementAndRetry(run.id, el.element_id)}
+                                        className="p-0.5 rounded hover:bg-white/20 cursor-pointer"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                ),
+                              )}
                             </div>
                           )}
                           <p className="text-xs leading-relaxed whitespace-pre-wrap break-words">{run.prompt}</p>
@@ -641,8 +678,44 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
             </div>
           )}
 
-          {(attachedElements.length > 0 || attachedPrivateAssets.length > 0 || referenceImageUrl) && (
-            <div className="flex flex-wrap gap-1.5">
+          {(selectedCanvasTargets.length > 0 || attachedElements.length > 0 || attachedPrivateAssets.length > 0 || referenceImageUrl) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {selectedCanvasTargets.map((tc) => (
+                <div
+                  key={tc.pf_id}
+                  title={`画布已选目标：${tc.component_name} (<${tc.tag}> #${tc.pf_id}, ${tc.width}×${tc.height}px)`}
+                  className="flex items-center gap-1.5 pl-2 pr-1.5 py-0.5 rounded-md text-[11px] border"
+                  style={{
+                    backgroundColor: 'rgba(13, 153, 255, 0.12)',
+                    borderColor: 'rgba(13, 153, 255, 0.45)',
+                    color: 'var(--pf-text)',
+                  }}
+                >
+                  <Crosshair className="w-3 h-3 shrink-0" style={{ color: '#0d99ff' }} />
+                  <span className="max-w-[130px] truncate font-medium">{tc.component_name}</span>
+                  <span className="text-[9px] font-mono opacity-65">#{tc.pf_id}</span>
+                  {onRemoveSelectedTarget && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveSelectedTarget(tc.pf_id)}
+                      title="移除此目标对象"
+                      className="p-0.5 rounded cursor-pointer hover:opacity-75"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              ))}
+              {selectedCanvasTargets.length > 1 && onClearSelectedTargets && (
+                <button
+                  type="button"
+                  onClick={onClearSelectedTargets}
+                  className="text-[10px] px-1.5 py-0.5 rounded hover:underline cursor-pointer"
+                  style={{ color: 'var(--pf-text-muted)' }}
+                >
+                  清空已选 ({selectedCanvasTargets.length})
+                </button>
+              )}
               {referenceImageUrl && (
                 <div className="pf-btn-accent-soft flex items-center gap-1.5 pl-1 pr-2 py-0.5 text-[11px]">
                   <img src={referenceImageUrl} alt="设计稿参考" className="w-5 h-5 rounded object-cover" />
