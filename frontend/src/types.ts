@@ -14,6 +14,7 @@ export interface HarnessSettings {
   gen_small_model: string
   gen_extra_prompt: string
   dc_gateway_base_url: string
+  dc_extra_prompt: string
 }
 
 export interface UserApiKeyStatus {

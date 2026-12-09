@@ -1151,6 +1151,7 @@ async def extract_deconstruct_components(
             gateway_base_url=extract_gateway,
             model_id=model_id,
             catalog_elements=catalog_elements,
+            extra_prompt=harness.dc_extra_prompt,
         )
     except ValueError as exc:
         logger.warning("deconstruct extract rejected project=%s model=%s: %s", project_id, model_id, exc)

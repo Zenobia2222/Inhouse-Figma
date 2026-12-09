@@ -22,6 +22,7 @@ const FALLBACK_HARNESS: HarnessSettings = {
   gen_small_model: '',
   gen_extra_prompt: '',
   dc_gateway_base_url: '',
+  dc_extra_prompt: '',
 }
 
 const CC_TOOLS = ['Read', 'Write', 'Edit', 'MultiEdit', 'Glob', 'Grep', 'LS', 'TodoWrite']
@@ -414,6 +415,15 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
                       ))}
                     </div>
                   )}
+                  <FieldBox title="自定义 Harness 附加指令" hint="追加到每轮生成提示词末段（如：优先使用深色主题、所有按钮必须有 hover 态、禁止使用 canvas 等）">
+                    <textarea
+                      value={h.gen_extra_prompt}
+                      onChange={(e) => setHK('gen_extra_prompt', e.target.value)}
+                      rows={3}
+                      maxLength={4000}
+                      className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y"
+                    />
+                  </FieldBox>
                 </section>
 
                 {/* Deconstruct connection */}
@@ -490,6 +500,15 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
                       ))}
                     </div>
                   )}
+                  <FieldBox title="自定义 Harness 附加指令" hint="追加到拆图元系统提示词末段（如：优先识别表格类组件、忽略装饰性背景元素等；不会影响既定的 JSON 输出格式与安全隔离规则）">
+                    <textarea
+                      value={h.dc_extra_prompt}
+                      onChange={(e) => setHK('dc_extra_prompt', e.target.value)}
+                      rows={3}
+                      maxLength={4000}
+                      className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y"
+                    />
+                  </FieldBox>
                 </section>
               </>
             )}
@@ -546,16 +565,6 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
                       </label>
                     ))}
                   </div>
-                </FieldBox>
-
-                <FieldBox title="自定义 Harness 附加指令" hint="追加到每轮生成提示词末段（如：优先使用深色主题、所有按钮必须有 hover 态、禁止使用 canvas 等）">
-                  <textarea
-                    value={h.gen_extra_prompt}
-                    onChange={(e) => setHK('gen_extra_prompt', e.target.value)}
-                    rows={4}
-                    maxLength={4000}
-                    className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y"
-                  />
                 </FieldBox>
               </section>
             )}

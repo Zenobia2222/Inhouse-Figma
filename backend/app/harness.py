@@ -36,6 +36,7 @@ class HarnessSettings(BaseModel):
 
     # --- B. Design-draft deconstruction gateway override ---
     dc_gateway_base_url: str = Field(default="", max_length=256)
+    dc_extra_prompt: str = Field(default="", max_length=4000)
 
     @field_validator("gen_allowed_tools")
     @classmethod
