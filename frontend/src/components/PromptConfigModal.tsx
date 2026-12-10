@@ -6,7 +6,7 @@ import type { HarnessSettings, UserApiKeyStatus } from '../types'
 const V0_DIRECT_PROMPT_STORAGE_KEY = 'protoforge_v0_direct_prompt_v1'
 
 export const DEFAULT_V0_DIRECT_PROMPT =
-  '请严格按照挂载的设计稿原图与已拆解的高清图元（含外观、效果、交互描述与相对位置），1:1 高保真 100% 还原该界面，严格忠实原稿文案、布局比例与配色层次，并为主要按钮和控件提供可直接点击演示的基础交互态。'
+  '请严格按照挂载的设计稿原图（以及已挂载的视觉图元，如有），1:1 高保真 100% 还原该静态界面：严格忠实原稿的全部中文与数字文案、分区布局比例、字号字重、间距圆角、配色与光影层次，严禁脑补或删减原稿内容；按钮与表单控件使用真实语义化 HTML（<button>/<input> 等）并保留轻量 :hover 视觉反馈，本轮（V1）聚焦纯静态视觉 1:1 还原，暂不编写点击跳转、弹窗或复杂 JS 状态机。'
 
 export function loadV0DirectPrompt(): string {
   try {
@@ -205,7 +205,7 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
               <section className="space-y-3">
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
-                    Harness 生成规则提示词（可编辑，未修改时自动沿用动态视口与文件布局默认值）
+                    Demo 视觉与编码规则提示词（可编辑；目标视口、单/多屏结构与收尾策略由系统动态注入，不会被此处覆盖）
                   </label>
                   <textarea
                     value={genPrompt}

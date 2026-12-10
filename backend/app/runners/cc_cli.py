@@ -24,6 +24,16 @@ def _normalize_anthropic_base_url(url: str) -> str:
     return cleaned
 
 
+def _is_design_reconstruction_ctx(ctx: AgentRunContext) -> bool:
+    if (ctx.sketch_spec_markdown or "").strip():
+        return True
+    manifest = ctx.elements_manifest or {}
+    manifest_elements = manifest.get("elements") or []
+    manifest_refs = manifest.get("reference_images") or []
+    has_any_ref = bool(manifest_refs or manifest.get("reference_image_path"))
+    return bool(has_any_ref or any(e.get("source") == "private_crop" for e in manifest_elements))
+
+
 def _default_gen_rules_prompt(
     *,
     file_layout: str = "four_files",
@@ -32,48 +42,71 @@ def _default_gen_rules_prompt(
     viewport_height: int = 900,
     is_design_reconstruction: bool = False,
 ) -> str:
-    """Editable guidance rules: anti-truncation file-write layout, asset-priority, offline-only,
-    viewport fidelity. Does NOT include the per-run dynamic sections (manifest elements, target
-    components, mode instructions, user prompt) assembled separately in `_build_cc_prompt`.
-    Plain kwargs (not `AgentRunContext`) so this doubles as the settings-UI display default."""
-    if file_layout == "single_file":
-        rule_layout = (
-            "1. 只创建 **一个自包含的 `index.html`**（样式写在 `<style>`、脚本写在 `<script>` 内联），用 `Write` 一次性落盘；"
-            "若内容过长请精简组件细节，务必保证文件完整闭合不被截断。\n"
-        )
-        files_phrase = "`index.html`"
-    else:
-        rule_layout = (
-            "1. 新建原型时拆分为 4 个精炼小文件分别用 `Write` 落盘：`styles.css`、`data.js`、`app.js`、`index.html`（通过 `<link rel=\"stylesheet\" href=\"styles.css\">` 和 `<script src=\"data.js\"></script><script src=\"app.js\"></script>` 引入，宿主系统会自动内联打包为 100% 离线单文件 HTML）。"
-            "**【跨文件作用域铁律】** `data.js` 导出的数据**必须**显式挂载为 `window.APP_DATA = { ... };`，`app.js` 读取 `window.APP_DATA`；**严禁**在 `data.js` 写顶层 `const DATA` 却在 `app.js` 里读 `window.DATA`（ES6 `const` 不会挂到 `window` 上，会导致运行时直接崩溃白屏！）。\n"
-        )
-        files_phrase = "`styles.css`、`data.js`、`app.js`、`index.html`"
-    if early_stop:
-        rule_finish = (
-            f"5. **落盘即结束（严禁循环微调）**：写完 {files_phrase} 后，**必须立刻输出 2 句简短中文总结并结束本轮**，严禁反复 `Read`/`Edit` 润色同一文件。"
-        )
-    else:
-        rule_finish = (
-            f"5. 写完 {files_phrase} 后可自检一次关键交互与排版，确认无语法错误后输出简短中文总结并结束本轮。"
-        )
-
-    data_rule = (
-        f"4. 目标视口 `{viewport_width}x{viewport_height}`，**严格 1:1 忠实原设计稿的文案、布局比例与配色层次**，**严禁脑补原稿中没有的额外字段、编号、参数表或水印**；保持所有按钮、切换、分页等核心交互可真实点击，无 JS 运行时报错。\n"
-        if is_design_reconstruction
-        else f"4. 目标视口 `{viewport_width}x{viewport_height}`，使用真实中文业务数据与完整可点击交互，无 JS 运行时报错。\n"
-    )
-
+    """Editable visual/coding quality rules (purely domain/quality guidance).
+    Dynamic runtime parameters (target viewport, single/multi-screen file layout, early-stop
+    rework budget) are injected separately by `_build_runtime_execution_spec` so user edits
+    here never freeze dynamic viewports or break Multi-Screen Mode."""
+    # Kwargs retained for backward-compatible callers/UI defaults; runtime spec owns them.
+    _ = (file_layout, early_stop, viewport_width, viewport_height, is_design_reconstruction)
     return (
         "你是 ProtoForge 高保真企业级交互原型架构师。你的任务是在当前工作区中创建或迭代 "
-        "可直接点击演示的精品交互原型（入口为 `index.html`）。\n\n"
-        "【抗截断模块化写入规范（务必遵守）】\n"
-        + rule_layout
-        + "2. 【素材优先】若本轮挂载了真实视觉图元（医疗影像、头像、插画、吉祥物、图标、复杂图形等），**必须直接用 `<img src=\"./assets/<hash>.<ext>\">`（按清单原扩展名 `.png` 或 `.svg`）嵌入对应高清资产，并严格遵守每项素材的 `效果(effect_desc)` 叠加规则（如黑底光效图使用 `mix-blend-mode: screen`），严禁用 `<canvas>`、简笔 SVG 或 CSS 重画替代**；仅当没有对应图片素材时，医疗影像与复杂图表才用 `<canvas>` 2D API 在 `app.js` 中程序化渲染，禁止手写超长原始 SVG 路径。首屏默认展示信息饱满、可直接点击的核心活跃交互态，不要首屏只留空框。\n"
-        "   - **【图元对象语义标记】** 无论是写在静态 `index.html` 中，还是由 `app.js` 动态渲染的卡片/模块，建议在各主要业务组件的最外层 DOM 元素上标注 `data-pf-component=\"精确图元中文名\"`，且不要在可点选的视觉图元上写死 `pointer-events: none`，以便画布可视化选中与拖拽。\n"
-        "3. 严格离线零外链：禁止任何 `http://`、`https://` 或 `//` 外部脚本、样式、字体或图片链接；禁止留下占位符。\n"
-        + data_rule
-        + rule_finish
+        "高保真、可直接演示的交互原型（入口为 `index.html`）。\n\n"
+        "【视觉还原与编码质量规范（可编辑）】\n"
+        "1. 【素材分层使用】\n"
+        "   - **纯视觉资产与共享/预置图元**（医学影像、照片、头像、插画、角色、光效图、Logo、独立 `.svg`/`.png` 图形）：**必须直接用 `<img src=\"./assets/<hash>.<ext>\">`（按清单原扩展名 `.png` 或 `.svg`）原样嵌入，并严格遵守每项素材的 `效果(effect_desc)` 叠加规则（如黑底光效图使用 `mix-blend-mode: screen`），严禁用 `<canvas>`、简笔 SVG 或 CSS 重画替代**。\n"
+        "   - **普通 UI 控件与结构块**（按钮、表单、导航栏、协议卡片、表格、纯文字区；即便用户手画框附带了局部参考图）：**必须使用真实语义化 HTML（`<button>`、`<input>` 等）+ CSS 1:1 编码还原**，切勿直接贴成不可编辑的死图片；普通小尺寸通用图标可使用简洁轻量 inline SVG。\n"
+        "   - 仅当没有对应图片素材时，医学影像与复杂图表才用 `<canvas>` 2D API 程序化渲染，禁止手写超长原始 SVG 路径。\n"
+        "2. 【图元对象语义标记】无论是写在静态 `index.html` 中，还是由 JS 动态渲染的卡片/模块/按钮，请在各主要业务组件的最外层 DOM 元素上标注 `data-pf-component=\"精确组件语义名\"`，且不要在可点选的视觉图元上写死 `pointer-events: none`，以便画布可视化选中与拖拽。\n"
+        "3. 【1:1 保真与交互边界】挂载了设计稿原图时，**严格 1:1 忠实原稿的全部中文/数字文案、分区比例、字号字重、间距圆角与配色光影，严禁脑补或删减原稿中不存在的字段、参数表或水印**；交互范围严格以【用户需求】为准（若需求聚焦静态 1:1 视觉还原，则保留真实语义化按钮与轻量 `:hover` 视觉反馈即可，不要擅自编写靠猜的点击跳转或复杂 JS 状态机；若需求明确要求交互，则确保可真实点击且无 JS 运行时报错）。无设计稿原图时，使用真实中文业务数据与完整可点击交互。\n"
+        "4. 【严格离线零外链】禁止任何 `http://`、`https://` 或 `//` 外部脚本、样式、字体或图片链接；禁止留下占位符。"
     )
+
+
+def _build_runtime_execution_spec(
+    *,
+    is_multi_screen: bool,
+    file_layout: str,
+    early_stop: bool,
+    viewport_width: int,
+    viewport_height: int,
+    is_design_reconstruction: bool,
+) -> str:
+    """Dynamic per-run execution constraints (never overridden by user's editable `extra_prompt`)."""
+    lines: list[str] = [
+        "【运行时执行骨架（由系统按本轮参数自动注入）】",
+        f"1. **目标逻辑视口**：`{viewport_width}×{viewport_height}`，请严格匹配该宽高比与视口尺寸，确保主画面在目标视口下排版完整、无意外溢出遮挡。",
+    ]
+    if is_multi_screen:
+        files_phrase = "`index.html`、`styles.css`、`state.js`、`views/*.js`、`modals/*.js`、`app.js`"
+        lines.append(
+            "2. **文件组织**：本轮处于多屏模块化模式，严格遵循下方【多屏模块化架构契约】的文件结构落盘。"
+        )
+    elif file_layout == "single_file":
+        files_phrase = "`index.html`"
+        lines.append(
+            "2. **文件组织**：只创建 **一个自包含的 `index.html`**（样式写在 `<style>`、脚本写在 `<script>` 内联），用 `Write` 一次性落盘；务必保证文件完整闭合不被截断。"
+        )
+    else:
+        files_phrase = "`styles.css`、`index.html`（及按需 `data.js`、`app.js`）"
+        lines.append(
+            "2. **文件组织**：新建原型采用多文件结构（`styles.css`、`index.html`，按需配 `data.js`、`app.js`，宿主系统会自动内联打包为 100% 离线单文件 HTML）。\n"
+            "   - **静态优先**：若本轮为静态 1:1 视觉还原，请直接把完整语义化页面结构写在 `index.html` 与 `styles.css` 中，**不要强行用 JS 模板字符串拼接整页 DOM**；`data.js` / `app.js` 可保持极简或留空占位。\n"
+            "   - **跨文件作用域铁律**：凡需在 `data.js` 与 `app.js` 之间共享数据时，**必须**显式挂载为 `window.APP_DATA = { ... };`，严禁顶层 `const DATA` 跨文件读 `window.DATA` 导致白屏！"
+        )
+
+    if early_stop:
+        lines.append(
+            f"3. **收尾与单次纠错预算**：写完 {files_phrase} 后，若自检发现明显的语法/标签闭合/资源路径/样式错漏，**允许做至多 1 次快速定向修复（rework）**；确认无硬伤后立刻输出 2 句简短中文总结并结束本轮，严禁无休止反复 `Read`/`Edit` 审美润色。"
+        )
+    else:
+        lines.append(
+            f"3. **收尾检查**：写完 {files_phrase} 后可自检一次关键排版与交互，确认无语法或运行时错误后输出简短中文总结并结束本轮。"
+        )
+    if is_design_reconstruction:
+        lines.append(
+            "4. **纯原稿保真模式**：本轮已自动禁用外部风格包，一切配色、圆角、阴影、字号与排版均以挂载的设计稿原图为唯一视觉标准。"
+        )
+    return "\n".join(lines)
 
 
 _GEN_SECURITY_CONTRACT = (
@@ -119,17 +152,17 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
     # Editable guidance rules: user's `extra_prompt` fully REPLACES the default rules text
     # when set (same contract as the deconstruct side); the security contract (including SVG
     # reference-only redline) and multi-screen runtime protocol are always appended verbatim.
-    is_design_reconstruction = bool(
-        has_any_ref or any(e.get("source") == "private_crop" for e in manifest_elements)
-    )
-    rules_prompt = sanitize_text(ctx.extra_prompt or "").strip() or _default_gen_rules_prompt(
+    is_design_reconstruction = _is_design_reconstruction_ctx(ctx)
+    rules_prompt = sanitize_text(ctx.extra_prompt or "").strip() or _default_gen_rules_prompt()
+    runtime_spec = _build_runtime_execution_spec(
+        is_multi_screen=is_multi_screen,
         file_layout=ctx.file_layout,
         early_stop=ctx.early_stop,
         viewport_width=ctx.viewport_width,
         viewport_height=ctx.viewport_height,
         is_design_reconstruction=is_design_reconstruction,
     )
-    parts: list[str] = [rules_prompt + "\n\n" + _GEN_SECURITY_CONTRACT]
+    parts: list[str] = [rules_prompt + "\n\n" + runtime_spec + "\n\n" + _GEN_SECURITY_CONTRACT]
 
     if is_multi_screen:
         parts.append(_MULTI_SCREEN_RUNTIME_PROTOCOL)
@@ -137,15 +170,9 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
     if ctx.pending_revert_note:
         parts.append(f"【基线回退提示】\n{ctx.pending_revert_note}")
 
-    if ctx.profile_skill_prompt:
-        if is_design_reconstruction:
-            parts.append(
-                f"【参考风格包（Profile: {ctx.profile_id}，优先级低于下方设计稿原图）】\n"
-                "注意：本轮挂载了真实设计稿，视觉配色、背景渐变与布局必须**严格以设计稿原图为准**，仅参考此风格包的交互规范：\n"
-                + ctx.profile_skill_prompt
-            )
-        else:
-            parts.append(f"【本轮实验配置包规范（Profile: {ctx.profile_id}）】\n{ctx.profile_skill_prompt}")
+    # Disable style profile completely during 1:1 design reconstruction to prevent style contamination
+    if ctx.profile_skill_prompt and not is_design_reconstruction:
+        parts.append(f"【本轮实验配置包规范（Profile: {ctx.profile_id}）】\n{ctx.profile_skill_prompt}")
 
     if ctx.mode in ("create", "redesign"):
         parts.append(f"【本轮模式：重新设计】请从零重构整体视觉布局与交互架构，直接覆盖写入上述文件（{files_phrase}）。")
@@ -198,7 +225,8 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             pal = skel.get("palette_samples") or {}
             header_lines.append(
                 f"- **原稿画布骨架**: 原始分辨率 `{skel.get('width')}×{skel.get('height')}px` | "
-                f"实测背景色采样: 顶部 `{pal.get('top_bg')}`, 左上 `{pal.get('top_left_bg')}`, 中部 `{pal.get('mid_bg')}`, 底部 `{pal.get('bottom_bg')}`"
+                f"边缘/区域采样色仅供参考（若采样点落在影像/弹窗/卡片上请以整图实际底色为准）: "
+                f"顶部 `{pal.get('top_bg')}`, 左上 `{pal.get('top_left_bg')}`, 中部 `{pal.get('mid_bg')}`, 底部 `{pal.get('bottom_bg')}`"
             )
 
         elem_lines: list[str] = list(header_lines)
@@ -260,6 +288,19 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             + "\n".join(t_lines)
         )
 
+    if (ctx.sketch_spec_markdown or "").strip():
+        ab_label = ctx.sketch_artboard_name or "选中画板"
+        parts.append(
+            f"【Sketch 源文档精确结构与 Design Tokens（画板：{ab_label}）】\n"
+            "以下内容直接提取自设计师原版 `.sketch` 源文件，坐标、色值、渐变、透明度、字号、圆角、文案与位图映射均为 100% 真值（优先级高于任何风格推测）。\n"
+            "**语义化高保真还原铁律**：\n"
+            "1. **语义化 Flex/Grid 布局**：以 Sketch 画板尺寸为基准构建响应式居中视口容器，内部使用现代 Flexbox/Grid 与 CSS 变量（`--bg-*`, `--accent-*`）组织结构，**禁止整页退化为僵硬的逐像素绝对定位死图**。\n"
+            "2. **像素级视觉还原**：严格使用 Spec 中的精确背景色、渐变（含 `grad(...,op=...)` 半透明毛玻璃与 `backdrop-filter: blur(...)`）、边框、圆角、字号与字重；遇到 `[渐变文字:...]` 标注时，**必须**使用 `background: linear-gradient(...); -webkit-background-clip: text; color: transparent;` 还原文字渐变。\n"
+            "3. **零编造文案与真实素材**：所有文字内容必须 100% 照抄下方文案清单；位图素材直接使用 `<img src=\"./assets/<hash>.png\">`（竖向人像放入偏方框槽位时用 `object-fit: cover; object-position: top center` 避免拉伸变形）；小图标用清晰内联 `<svg>` 还原。\n"
+            "4. **交互闭环**：为页面中的按钮、开关、选择器、输入框与弹窗实现真实可用的前端状态交互（不破坏原始视觉层级）。\n\n"
+            + ctx.sketch_spec_markdown.strip()
+        )
+
     parts.append(f"【用户需求】\n{ctx.prompt}")
     return "\n\n".join(parts)
 
@@ -281,7 +322,16 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
                 "未在当前容器 PATH 中检测到 Claude Code CLI (`claude`)。请使用最新 Docker 镜像或在配置中切换引擎。"
             )
 
+        is_design_reconstruction = (ctx.task_kind != "sfs") and _is_design_reconstruction_ctx(ctx)
         full_prompt = ctx.prompt if ctx.task_kind == "sfs" else _build_cc_prompt(ctx)
+        try:
+            ctx_dir = ctx.project_dir / ".context"
+            ctx_dir.mkdir(parents=True, exist_ok=True)
+            (ctx_dir / "last_prompt.txt").write_text(full_prompt, encoding="utf-8")
+            if (ctx.sketch_spec_markdown or "").strip():
+                (ctx_dir / "sketch_spec.md").write_text(ctx.sketch_spec_markdown, encoding="utf-8")
+        except Exception:
+            pass
 
         allowed_tools = (ctx.allowed_tools or "Read,Write,Edit,Glob,Grep").strip()
         cmd = [
@@ -301,7 +351,8 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
             "--permission-prompts",
             "none",
         ]
-        if ctx.plugin_dir and ctx.plugin_dir.is_dir():
+        use_plugin = bool(ctx.plugin_dir and ctx.plugin_dir.is_dir() and not is_design_reconstruction)
+        if use_plugin:
             cmd.extend(["--plugin-dir", str(ctx.plugin_dir)])
         if ctx.session_id and _UUID_RE.match(ctx.session_id):
             cmd.extend(["--resume", ctx.session_id])
@@ -327,7 +378,7 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
         if int(ctx.thinking_tokens or 0) > 0:
             env["MAX_THINKING_TOKENS"] = str(int(ctx.thinking_tokens))
 
-        plugin_note = f" | 插件包：{ctx.profile_id}" if (ctx.plugin_dir and ctx.plugin_dir.is_dir()) else ""
+        plugin_note = " | 设计稿 1:1 还原（已禁用风格包）" if is_design_reconstruction else (f" | 插件包：{ctx.profile_id}" if use_plugin else "")
         t_start = time.monotonic()
         await emit(
             "thinking",
@@ -354,11 +405,12 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
 
         new_session_id: Optional[str] = ctx.session_id if (ctx.session_id and _UUID_RE.match(ctx.session_id)) else None
         result_error_msg: Optional[str] = None
-        tool_call_count = 0
+        write_edit_count = 0
+        max_write_edits = 22 if ctx.generation_mode == "multi_screen" else 10
         early_converged = False
 
         async def _consume_stdout() -> None:
-            nonlocal new_session_id, result_error_msg, tool_call_count, early_converged
+            nonlocal new_session_id, result_error_msg, write_edit_count, early_converged
             assert proc.stdout is not None
             async for raw_line in proc.stdout:
                 line = raw_line.decode("utf-8", errors="replace").strip()
@@ -418,9 +470,16 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
                                 detail,
                                 elapsed,
                             )
-                            tool_call_count += 1
+                            if card == "edit":
+                                write_edit_count += 1
                             idx_path = ctx.project_dir / "index.html"
-                            if ctx.task_kind != "sfs" and tool_call_count >= 14 and idx_path.exists() and idx_path.stat().st_size > 200:
+                            if (
+                                ctx.early_stop
+                                and ctx.task_kind != "sfs"
+                                and write_edit_count >= max_write_edits
+                                and idx_path.exists()
+                                and idx_path.stat().st_size > 200
+                            ):
                                 early_converged = True
                                 await emit(
                                     "thinking",

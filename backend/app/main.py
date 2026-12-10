@@ -95,6 +95,9 @@ from app.schemas import (
     SfsRunCreate,
     SfsRunOut,
     SetBaselineRequest,
+    SketchArtboardSummary,
+    SketchCompileRequest,
+    SketchStatusOut,
     StandardTraceEvent,
     UserApiKeyOut,
     UserApiKeyUpdate,
@@ -102,6 +105,12 @@ from app.schemas import (
     UserOpsStat,
 )
 from app.seed_elements import seed_preset_elements
+from app.sketch_parser import (
+    compile_sketch_artboard_html,
+    import_sketch_for_project,
+    load_project_sketch_index,
+    load_sketch_artboard_bundle,
+)
 from app.storage import (
     atomic_write_bytes,
     atomic_write_text,
@@ -1418,6 +1427,35 @@ async def create_run(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    merged_private_assets: list[dict] = (
+        [item.model_dump() for item in body.private_assets] if body.private_assets else []
+    )
+    sketch_artboard_name: Optional[str] = None
+    sketch_spec_markdown: Optional[str] = None
+    eff_vw = body.viewport_width
+    eff_vh = body.viewport_height
+
+    if body.sketch_artboard_id:
+        try:
+            ab_meta, ab_spec, ab_assets = load_sketch_artboard_bundle(
+                user.ldap_username, project_id, body.sketch_artboard_id
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        sketch_artboard_name = str(ab_meta.get("name") or "")
+        sketch_spec_markdown = ab_spec
+        existing_hashes = {str(a.get("crop_hash") or "") for a in merged_private_assets}
+        for sa in ab_assets:
+            ch = str(sa.get("crop_hash") or "")
+            if ch and ch not in existing_hashes:
+                merged_private_assets.append(sa)
+                existing_hashes.add(ch)
+        if eff_vw == 1440 and eff_vh == 900:
+            ab_w = int(ab_meta.get("width") or 0)
+            ab_h = int(ab_meta.get("height") or 0)
+            if 320 <= ab_w <= 3840 and 320 <= ab_h <= 2160:
+                eff_vw, eff_vh = ab_w, ab_h
+
     run = await run_manager.start_run(
         db=db,
         user_ldap=user.ldap_username,
@@ -1425,15 +1463,17 @@ async def create_run(
         prompt=body.prompt,
         element_ids=body.element_ids,
         mode=body.mode,
-        viewport_width=body.viewport_width,
-        viewport_height=body.viewport_height,
+        viewport_width=eff_vw,
+        viewport_height=eff_vh,
         base_version=body.base_version,
         auto_match_elements=body.auto_match_elements,
         profile_id=body.profile_id,
-        private_assets=[item.model_dump() for item in body.private_assets] if body.private_assets else None,
+        private_assets=merged_private_assets or None,
         reference_image_hash=body.reference_image_hash,
         reference_image_hashes=body.reference_image_hashes or None,
         target_components=[item.model_dump() for item in body.target_components] if body.target_components else None,
+        sketch_artboard_name=sketch_artboard_name,
+        sketch_spec_markdown=sketch_spec_markdown,
     )
     res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == run.id))
     return _serialize_run(res.scalar_one())
@@ -1473,6 +1513,138 @@ async def retry_run(
     )
     res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == new_run.id))
     return _serialize_run(res.scalar_one())
+
+
+
+@app.get("/api/projects/{project_id}/sketch", response_model=SketchStatusOut)
+async def get_project_sketch_status(
+    project_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    idx = load_project_sketch_index(user.ldap_username, project_id)
+    if not idx or not idx.get("artboards"):
+        return SketchStatusOut(imported=False)
+    return SketchStatusOut(
+        imported=True,
+        filename=idx.get("filename"),
+        imported_at=idx.get("imported_at"),
+        asset_count=int(idx.get("asset_count") or 0),
+        artboards=[SketchArtboardSummary(**ab) for ab in idx.get("artboards") or []],
+    )
+
+
+@app.post("/api/projects/{project_id}/sketch/import", response_model=SketchStatusOut)
+async def upload_project_sketch(
+    project_id: str,
+    file: UploadFile = File(...),
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    fname = (file.filename or "design.sketch").strip()
+    if not fname.lower().endswith(".sketch"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="仅支持上传 .sketch 源文档文件",
+        )
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="上传的 .sketch 文件为空")
+    try:
+        idx = import_sketch_for_project(user.ldap_username, project_id, fname, raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return SketchStatusOut(
+        imported=True,
+        filename=idx.get("filename"),
+        imported_at=idx.get("imported_at"),
+        asset_count=int(idx.get("asset_count") or 0),
+        artboards=[SketchArtboardSummary(**ab) for ab in idx.get("artboards") or []],
+    )
+
+
+@app.post("/api/projects/{project_id}/sketch/compile", response_model=ImportHtmlOut)
+async def compile_project_sketch_artboard(
+    project_id: str,
+    body: SketchCompileRequest,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Deterministically compile a parsed Sketch artboard into a 1:1 pixel-faithful HTML version V{N} (zero LLM)."""
+    proj = await _require_owned_project(db, project_id, user)
+    if proj.is_running:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="AI 任务运行中禁止直出覆盖当前工作区，请等待任务完成或先停止任务",
+        )
+    try:
+        ab_name, raw_html, compile_warnings, _used_hashes = compile_sketch_artboard_html(
+            user.ldap_username, project_id, body.artboard_id
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    validation = validate_html_artifact(
+        raw_html,
+        asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, project_id, h),
+    )
+    if not validation.ok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Sketch 直出校验未通过：" + "；".join(validation.errors),
+        )
+
+    max_ver_res = await db.execute(
+        select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
+            ProjectVersion.project_id == project_id
+        )
+    )
+    next_ver = int(max_ver_res.scalar_one()) + 1
+
+    nas_path = commit_html_to_nas_version(
+        user.ldap_username, project_id, next_ver, validation.normalized_html
+    )
+    workdir = get_project_workdir(user.ldap_username, project_id)
+    atomic_write_text(workdir / "index.html", validation.normalized_html)
+
+    ver_row = ProjectVersion(
+        project_id=project_id,
+        version_num=next_ver,
+        parent_version=proj.current_version,
+        nas_path=str(nas_path),
+        referenced_hashes=json.dumps(validation.referenced_hashes),
+        run_id=None,
+        prompt_summary=f"Sketch 1:1 直出：{ab_name}",
+    )
+    db.add(ver_row)
+    proj.current_version = next_ver
+    proj.baseline_version = next_ver
+    proj.pending_revert_note = None
+    proj.updated_at = utcnow()
+    await db.commit()
+    await db.refresh(proj)
+    await db.refresh(ver_row)
+
+    all_warnings = list(compile_warnings or []) + list(validation.warnings or [])
+    return ImportHtmlOut(
+        project=_serialize_project(proj),
+        version=ProjectVersionOut(
+            id=ver_row.id,
+            project_id=ver_row.project_id,
+            version_num=ver_row.version_num,
+            parent_version=ver_row.parent_version,
+            referenced_hashes=validation.referenced_hashes,
+            run_id=None,
+            prompt_summary=ver_row.prompt_summary,
+            has_external_assets=len(validation.referenced_hashes) > 0,
+            created_at=_as_utc(ver_row.created_at) or ver_row.created_at,
+        ),
+        warnings=all_warnings,
+    )
 
 
 @app.post("/api/projects/{project_id}/import-html", response_model=ImportHtmlOut)

@@ -400,6 +400,7 @@ class RunCreate(BaseModel):
     target_components: list[TargetComponentIn] = Field(default_factory=list, max_length=50)
     reference_image_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
     reference_image_hashes: list[str] = Field(default_factory=list, max_length=12)
+    sketch_artboard_id: Optional[str] = Field(default=None, max_length=64)
     base_version: Optional[int] = Field(default=None, ge=0)
     auto_match_elements: bool = True
     profile_id: Optional[str] = Field(default="clinical-dark", max_length=64)
@@ -461,3 +462,28 @@ class ProjectDesignOut(BaseModel):
 
 class ProjectDesignRename(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
+
+
+# --- Sketch Source Document Import & Deterministic 1:1 Compiler ---
+class SketchArtboardSummary(BaseModel):
+    id: str
+    name: str
+    page_name: str = ""
+    width: int
+    height: int
+    layer_count: int = 0
+    text_count: int = 0
+    bitmap_count: int = 0
+    spec_chars: int = 0
+
+
+class SketchStatusOut(BaseModel):
+    imported: bool = False
+    filename: Optional[str] = None
+    imported_at: Optional[str] = None
+    asset_count: int = 0
+    artboards: list[SketchArtboardSummary] = Field(default_factory=list)
+
+
+class SketchCompileRequest(BaseModel):
+    artboard_id: str = Field(..., min_length=1, max_length=64)

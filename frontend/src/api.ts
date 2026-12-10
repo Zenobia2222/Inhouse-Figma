@@ -16,6 +16,7 @@ import type {
   RuntimeConfig,
   SelectedCanvasTarget,
   SharedElement,
+  SketchStatusOut,
   StandardTraceEvent,
   SfsRunItem,
   SfsDonePayload,
@@ -127,6 +128,21 @@ export const api = {
     request<ImportHtmlOut>(`/api/projects/${projectId}/import-html`, {
       method: 'POST',
       body: JSON.stringify({ filename, html }),
+    }),
+  getProjectSketch: (projectId: string) =>
+    request<SketchStatusOut>(`/api/projects/${projectId}/sketch`),
+  importProjectSketch: async (projectId: string, file: File): Promise<SketchStatusOut> => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<SketchStatusOut>(`/api/projects/${projectId}/sketch/import`, {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  compileProjectSketch: (projectId: string, artboardId: string) =>
+    request<ImportHtmlOut>(`/api/projects/${projectId}/sketch/compile`, {
+      method: 'POST',
+      body: JSON.stringify({ artboard_id: artboardId }),
     }),
 
   // Shared Elements
@@ -311,6 +327,7 @@ export const api = {
       private_assets?: PrivateAssetIn[]
       reference_image_hash?: string | null
       target_components?: SelectedCanvasTarget[]
+      sketch_artboard_id?: string | null
     },
   ) =>
     request<RunItem>(`/api/projects/${projectId}/runs`, {
@@ -321,6 +338,7 @@ export const api = {
         private_assets: opts?.private_assets ?? [],
         reference_image_hash: opts?.reference_image_hash ?? null,
         target_components: opts?.target_components ?? [],
+        sketch_artboard_id: opts?.sketch_artboard_id ?? null,
         base_version: opts?.base_version,
         auto_match_elements: opts?.auto_match_elements ?? true,
         profile_id: opts?.profile_id ?? 'clinical-dark',

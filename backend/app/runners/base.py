@@ -51,6 +51,9 @@ class AgentRunContext:
     generation_mode: Literal["single_page", "multi_screen"] = "single_page"
     project_design_count: int = 0
     has_modular_src: bool = False
+    # --- Sketch Source Document high-fidelity spec ---
+    sketch_artboard_name: str = ""
+    sketch_spec_markdown: str = ""
 
 
 class SafeWorkspaceTools:

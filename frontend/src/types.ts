@@ -353,3 +353,24 @@ export interface SfsDonePayload {
   warnings?: string[]
   error_message_safe: string | null
 }
+
+
+export interface SketchArtboardSummary {
+  id: string
+  name: string
+  page_name: string
+  width: number
+  height: number
+  layer_count: number
+  text_count: number
+  bitmap_count: number
+  spec_chars: number
+}
+
+export interface SketchStatusOut {
+  imported: boolean
+  filename?: string | null
+  imported_at?: string | null
+  asset_count: number
+  artboards: SketchArtboardSummary[]
+}

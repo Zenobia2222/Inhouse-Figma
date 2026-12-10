@@ -217,6 +217,8 @@ class ConcurrentRunManager:
         reference_image_hash: Optional[str] = None,
         reference_image_hashes: Optional[list[str]] = None,
         target_components: Optional[list[dict]] = None,
+        sketch_artboard_name: Optional[str] = None,
+        sketch_spec_markdown: Optional[str] = None,
     ) -> Run:
         # 1. Verify project ownership
         proj = await db.get(Project, project_id)
@@ -519,6 +521,8 @@ class ConcurrentRunManager:
                 harness_opts=harness_opts,
                 target_components=list(target_components or []),
                 project_design_count=project_design_count,
+                sketch_artboard_name=sketch_artboard_name,
+                sketch_spec_markdown=sketch_spec_markdown,
             ),
             name=f"proto-run-{run.id}",
         )
@@ -567,6 +571,8 @@ class ConcurrentRunManager:
         harness_opts: Optional[dict] = None,
         target_components: Optional[list[dict]] = None,
         project_design_count: int = 0,
+        sketch_artboard_name: Optional[str] = None,
+        sketch_spec_markdown: Optional[str] = None,
     ) -> None:
         self._seq_counters[run_id] = 0
         self._seq_locks[run_id] = asyncio.Lock()
@@ -642,6 +648,8 @@ class ConcurrentRunManager:
                 generation_mode=generation_mode,
                 project_design_count=project_design_count,
                 has_modular_src=modular_src_present,
+                sketch_artboard_name=sketch_artboard_name or "",
+                sketch_spec_markdown=sketch_spec_markdown or "",
                 **(harness_opts or {}),
             )
 

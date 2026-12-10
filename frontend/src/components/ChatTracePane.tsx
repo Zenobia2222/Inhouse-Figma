@@ -5,7 +5,9 @@ import {
   CheckCircle2,
   Clock,
   Crosshair,
+  FileCode2,
   FileWarning,
+  ImagePlus,
   Layers,
   Loader2,
   Lock,
@@ -17,6 +19,7 @@ import {
   Square,
   Undo2,
   X,
+  Zap,
 } from 'lucide-react'
 import { api } from '../api'
 import { getShellArchetypeMeta } from '../themes'
@@ -29,6 +32,7 @@ import type {
   SelectedCanvasTarget,
   SharedElement,
   ShellLayout,
+  SketchStatusOut,
   ViewportSpec,
 } from '../types'
 import { TraceStream } from './TraceCard'
@@ -49,6 +53,14 @@ interface ChatTracePaneProps {
   attachedPrivateAssets: CroppedAssetOut[]
   selectedCanvasTargets?: SelectedCanvasTarget[]
   referenceImageUrl?: string | null
+  sketchStatus?: SketchStatusOut | null
+  selectedSketchArtboardId?: string | null
+  importingSketch?: boolean
+  compilingSketch?: boolean
+  onSelectSketchArtboard?: (artboardId: string | null) => void
+  onImportSketchFile?: (file: File) => Promise<void>
+  onCompileSketchArtboard?: (artboardId: string) => Promise<void>
+  onUploadReferencePng?: (file: File) => Promise<void>
   onPromptDraftChange: (val: string) => void
   onSelectProfileId: (id: string) => void
   onRemoveAttachedElement: (id: string) => void
@@ -88,6 +100,14 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   attachedPrivateAssets,
   selectedCanvasTargets = [],
   referenceImageUrl,
+  sketchStatus,
+  selectedSketchArtboardId,
+  importingSketch = false,
+  compilingSketch = false,
+  onSelectSketchArtboard,
+  onImportSketchFile,
+  onCompileSketchArtboard,
+  onUploadReferencePng,
   onPromptDraftChange,
   onSelectProfileId,
   onRemoveAttachedElement,
@@ -106,6 +126,8 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   onVoiceError,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const sketchInputRef = useRef<HTMLInputElement | null>(null)
+  const refPngInputRef = useRef<HTMLInputElement | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [inspectorTab, setInspectorTab] = useState<'chat' | 'context'>('chat')
   const [genMode, setGenMode] = useState<'revise' | 'create'>('revise')
@@ -768,6 +790,94 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
             </div>
           )}
 
+          {sketchStatus?.imported && sketchStatus.artboards.length > 0 && (
+            <div
+              className="mb-2 px-2.5 py-1.5 rounded-lg border flex flex-wrap items-center gap-1.5 text-[11px]"
+              style={{
+                backgroundColor: 'var(--pf-bg-subtle)',
+                borderColor: 'var(--pf-border)',
+              }}
+            >
+              <span
+                className="inline-flex items-center gap-1 font-medium shrink-0"
+                style={{ color: 'var(--pf-accent)' }}
+                title={sketchStatus.filename || '已导入 Sketch 源文档'}
+              >
+                <FileCode2 className="w-3.5 h-3.5" />
+                <span>Sketch</span>
+              </span>
+              <select
+                value={selectedSketchArtboardId || ''}
+                onChange={(e) => onSelectSketchArtboard?.(e.target.value || null)}
+                disabled={!project || isRunning || compilingSketch}
+                aria-label="选择 Sketch 画板"
+                className="pf-btn px-1.5 py-0.5 text-[11px] flex-1 min-w-[120px] max-w-[220px] truncate cursor-pointer"
+              >
+                <option value="">（不附带 Sketch 画板）</option>
+                {sketchStatus.artboards.map((ab) => (
+                  <option key={ab.id} value={ab.id}>
+                    {ab.name} ({ab.width}×{ab.height})
+                  </option>
+                ))}
+              </select>
+              {selectedSketchArtboardId && onCompileSketchArtboard && (
+                <button
+                  type="button"
+                  onClick={() => onCompileSketchArtboard(selectedSketchArtboardId)}
+                  disabled={!project || isRunning || compilingSketch}
+                  title="零 LLM 确定性编译，1 秒直出像素级 1:1 HTML 基线版本"
+                  className="pf-btn-accent-soft px-2 py-0.5 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
+                >
+                  {compilingSketch ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Zap className="w-3 h-3" />
+                  )}
+                  <span>1秒直出1:1</span>
+                </button>
+              )}
+              {onUploadReferencePng && (
+                <button
+                  type="button"
+                  onClick={() => refPngInputRef.current?.click()}
+                  disabled={!project || isRunning}
+                  title="附加视觉参考 PNG（与 Sketch 结构 Spec 互补，提高视觉还原度）"
+                  className="pf-btn px-1.5 py-0.5 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
+                >
+                  <ImagePlus className="w-3 h-3" style={{ color: 'var(--pf-accent)' }} />
+                  <span>+参考PNG</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          <input
+            ref={sketchInputRef}
+            type="file"
+            accept=".sketch"
+            className="hidden"
+            onChange={async (e) => {
+              const f = e.target.files?.[0]
+              e.target.value = ''
+              if (f && onImportSketchFile) {
+                await onImportSketchFile(f)
+              }
+            }}
+          />
+          <input
+            ref={refPngInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={async (e) => {
+              const f = e.target.files?.[0]
+              e.target.value = ''
+              if (f && onUploadReferencePng) {
+                await onUploadReferencePng(f)
+              }
+            }}
+          />
+
           <div
             className="pf-input overflow-hidden transition"
             style={{
@@ -838,6 +948,23 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   <Sparkles className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
                   <span>拆图元</span>
                 </button>
+
+                {onImportSketchFile && (
+                  <button
+                    type="button"
+                    onClick={() => sketchInputRef.current?.click()}
+                    disabled={!project || isRunning || importingSketch}
+                    title="上传设计师原版 .sketch 源文档，提取精确坐标/色值/渐变/文案与原图素材"
+                    className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
+                  >
+                    {importingSketch ? (
+                      <Loader2 className="w-3 h-3 shrink-0 animate-spin" style={{ color: 'var(--pf-accent)' }} />
+                    ) : (
+                      <FileCode2 className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+                    )}
+                    <span>Sketch</span>
+                  </button>
+                )}
 
                 {profiles.length > 0 && (
                   <select

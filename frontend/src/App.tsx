@@ -26,6 +26,7 @@ import {
   type SharedElement,
   type ShellLayout,
   type ShellTheme,
+  type SketchStatusOut,
   type UserApiKeyStatus,
   type UserInfo,
   type ViewportSpec,
@@ -89,6 +90,10 @@ export default function App() {
   const [selectedCanvasTargets, setSelectedCanvasTargets] = useState<SelectedCanvasTarget[]>([])
   const [deselectTargetSignal, setDeselectTargetSignal] = useState<{ pf_id: string; seq: number } | null>(null)
   const [referenceImage, setReferenceImage] = useState<{ hash: string; url: string } | null>(null)
+  const [sketchStatus, setSketchStatus] = useState<SketchStatusOut | null>(null)
+  const [selectedSketchArtboardId, setSelectedSketchArtboardId] = useState<string | null>(null)
+  const [importingSketch, setImportingSketch] = useState(false)
+  const [compilingSketch, setCompilingSketch] = useState(false)
   const [sseState, setSseState] = useState<'idle' | 'connected' | 'reconnecting'>('idle')
 
   // Figma/Linear Studio Chrome state
@@ -290,15 +295,22 @@ export default function App() {
       setSseState('idle')
       localStorage.setItem(LAST_PROJECT_KEY, projectId)
 
+      setSketchStatus(null)
+      setSelectedSketchArtboardId(null)
       try {
-        const [proj, vers, runList] = await Promise.all([
+        const [proj, vers, runList, skStatus] = await Promise.all([
           api.getProject(projectId),
           api.listVersions(projectId),
           api.listRuns(projectId),
+          api.getProjectSketch(projectId).catch(() => null),
         ])
         setProjects((prev) => prev.map((p) => (p.id === proj.id ? proj : p)))
         setVersions(vers)
         setRuns(runList)
+        setSketchStatus(skStatus)
+        if (skStatus?.imported && skStatus.artboards.length > 0) {
+          setSelectedSketchArtboardId(skStatus.artboards[0].id)
+        }
 
         const targetVer =
           proj.baseline_version > 0
@@ -458,6 +470,7 @@ export default function App() {
         })),
         reference_image_hash: effectiveRefHash,
         target_components: selectedCanvasTargets,
+        sketch_artboard_id: selectedSketchArtboardId || null,
       })
       setPromptDraft('')
       setAttachedElements([])
@@ -485,6 +498,59 @@ export default function App() {
         return
       }
       toast(err instanceof Error ? err.message : '提交任务失败', 'error')
+    }
+  }
+
+  const handleImportSketchFile = async (file: File) => {
+    if (!activeProjectId) return
+    setImportingSketch(true)
+    try {
+      const res = await api.importProjectSketch(activeProjectId, file)
+      setSketchStatus(res)
+      if (res.artboards.length > 0) {
+        setSelectedSketchArtboardId(res.artboards[0].id)
+      }
+      toast(
+        `已解析 Sketch「${res.filename || file.name}」：共 ${res.artboards.length} 个画板、${res.asset_count} 张原图素材`,
+        'success',
+      )
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Sketch 导入失败', 'error')
+    } finally {
+      setImportingSketch(false)
+    }
+  }
+
+  const handleCompileSketchArtboard = async (artboardId: string) => {
+    if (!activeProjectId) return
+    setCompilingSketch(true)
+    try {
+      const res = await api.compileProjectSketch(activeProjectId, artboardId)
+      setProjects((prev) => prev.map((p) => (p.id === res.project.id ? res.project : p)))
+      const freshVersions = await api.listVersions(activeProjectId)
+      setVersions(freshVersions)
+      setSelectedVersion(res.version.version_num)
+      await loadVersionPreview(activeProjectId, res.version.version_num)
+      if (res.warnings && res.warnings.length > 0) {
+        toast(`1:1 直出 V${res.version.version_num} 完成（注意：${res.warnings[0]}）`, 'info')
+      } else {
+        toast(`已 1:1 确定性直出基线版本 V${res.version.version_num}（零 LLM）`, 'success')
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Sketch 1:1 直出失败', 'error')
+    } finally {
+      setCompilingSketch(false)
+    }
+  }
+
+  const handleUploadReferencePng = async (file: File) => {
+    if (!activeProjectId) return
+    try {
+      const uploaded = await api.uploadDeconstructImage(activeProjectId, file)
+      setReferenceImage({ hash: uploaded.source_hash, url: uploaded.image_url })
+      toast('已挂载视觉参考 PNG，将在本轮与 Sketch Spec 联合注入', 'success')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '上传参考 PNG 失败', 'error')
     }
   }
 
@@ -667,6 +733,14 @@ export default function App() {
                   attachedPrivateAssets={attachedPrivateAssets}
                   selectedCanvasTargets={selectedCanvasTargets}
                   referenceImageUrl={referenceImage?.url ?? null}
+                  sketchStatus={sketchStatus}
+                  selectedSketchArtboardId={selectedSketchArtboardId}
+                  importingSketch={importingSketch}
+                  compilingSketch={compilingSketch}
+                  onSelectSketchArtboard={setSelectedSketchArtboardId}
+                  onImportSketchFile={handleImportSketchFile}
+                  onCompileSketchArtboard={handleCompileSketchArtboard}
+                  onUploadReferencePng={handleUploadReferencePng}
                   onPromptDraftChange={setPromptDraft}
                   onSelectProfileId={setSelectedProfileId}
                   onRemoveAttachedElement={(id) =>
@@ -795,6 +869,14 @@ export default function App() {
                   attachedPrivateAssets={attachedPrivateAssets}
                   selectedCanvasTargets={selectedCanvasTargets}
                   referenceImageUrl={referenceImage?.url ?? null}
+                  sketchStatus={sketchStatus}
+                  selectedSketchArtboardId={selectedSketchArtboardId}
+                  importingSketch={importingSketch}
+                  compilingSketch={compilingSketch}
+                  onSelectSketchArtboard={setSelectedSketchArtboardId}
+                  onImportSketchFile={handleImportSketchFile}
+                  onCompileSketchArtboard={handleCompileSketchArtboard}
+                  onUploadReferencePng={handleUploadReferencePng}
                   onPromptDraftChange={setPromptDraft}
                   onSelectProfileId={setSelectedProfileId}
                   onRemoveAttachedElement={(id) =>
