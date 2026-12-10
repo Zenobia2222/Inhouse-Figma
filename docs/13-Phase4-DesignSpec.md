@@ -1,6 +1,6 @@
 # 智能交互需求管理平台 — Phase 4 Design Specification（一页/多页双轨生成与多屏交互原型）
 
-> **版本与状态**：v1.1（2026-12-09 · 已完成 Design Spec 评审与 5 项架构加固；基于已冻结的 [12-Phase4-多屏高保真交互原型US与SFS.md](./12-Phase4-多屏高保真交互原型US与SFS.md)，对应 `main` 提交 `545d8d7`）  
+> **版本与状态**：v1.2（2026-12-10 · 同步 `main` 提交 `5370dd4`：M1 后端底座已合入 `7c04341`，对齐 `0722e2f` 生成侧 Prompt「可编辑规则段 + 只读冻结契约段」分层；基于已冻结的 [12-Phase4-多屏高保真交互原型US与SFS.md](./12-Phase4-多屏高保真交互原型US与SFS.md)）  
 > **参考基线**：[10-架构与部署Handoff.md](./10-架构与部署Handoff.md) / [11-Phase3-Harness与画布可视化编辑DesignSpec.md](./11-Phase3-Harness与画布可视化编辑DesignSpec.md)
 
 ---
@@ -55,9 +55,9 @@ Phase 3 的单页高保真重建链路已经在现网验证稳定；如果强行
 3. **校验与离线导出（`backend/app/validator.py`）**：
    - 将 `_ELEMENT_ASSET_RE` 从 `\.png` 扩展为 `\.(png|svg)`，在 `normalize_asset_paths()` 中保留原扩展名，规范化为 `./assets/<hash>.<ext>`。
    - 更新 `build_offline_export_package()`：遍历所有引用哈希，按实际扩展名把 `assets/<hash>.png` 与 `assets/<hash>.svg` 一并打包进 `{project}_V{n}_offline.zip`。
-4. **Prompt 硬约束（`backend/app/runners/cc_cli.py`）**：
-   - 渲染挂载素材清单时，同时输出素材名称、`export_asset_path` 及 `appearance_desc / effect_desc / interaction_desc`。
-   - **SVG 仅引用红线**：明确要求所有预置 `.svg` 素材**一律通过 `<img src="./assets/<hash>.svg">` 引用，严禁将预置 `.svg` 的 XML/Path 源码拷贝进 HTML 或 JS 中**（避免浪费输出 token 与污染代码）。
+4. **Prompt 硬约束（`backend/app/runners/cc_cli.py`，对齐 `0722e2f` 两层拆分）**：
+   - 渲染挂载素材清单时，同时输出素材名称、实际扩展名对应的 `export_asset_path` 及 `appearance_desc / effect_desc / interaction_desc`（且即使仅勾选设计稿未选图元时也必须注入参考图清单）。
+   - **SVG 仅引用红线落入冻结契约 `_GEN_SECURITY_CONTRACT`**：明确要求所有预置 `.svg` 素材**一律通过 `<img src="./assets/<hash>.svg">` 引用，严禁将预置 `.svg` 的 XML/Path 源码拷贝进 HTML 或 JS 中**——挂在只读契约段中，既保证用户自定义 `gen_extra_prompt` 不会误覆盖红线，也在设置页只读契约栏可见。
 
 ---
 
@@ -94,7 +94,7 @@ Phase 3 的单页高保真重建链路已经在现网验证稳定；如果强行
 ## 四、模块三：多页生成 Harness 契约与防改坏机制（US-4、US-5）
 
 ### 4.1 多页模块化代码契约与元素一致编号（`backend/app/runners/cc_cli.py`）
-当 `generation_mode == "multi_screen"` 时，向 Claude Code 注入模块化多屏规范：
+对齐 `0722e2f` 的 Prompt 分层（`_default_gen_rules_prompt()` 可编辑规则段 + `_GEN_SECURITY_CONTRACT` 只读安全/离线/SVG 契约段），当 `generation_mode == "multi_screen"` 时，在冻结契约之后作为**运行时多屏协议段**独立追加以下模块化规范（不受用户改写 `gen_extra_prompt` 影响，且单页模式零入侵）：
 
 ```text
 workdir/
@@ -153,6 +153,6 @@ workdir/
 
 | 里程碑 | 核心交付范围 | 涉及核心文件 | 验证方式 |
 | :--- | :--- | :--- | :--- |
-| **M1：后端底座** | `.svg` 全链路存储/路由/打包 + MRI 预置素材与用法描述种子 + `project_designs` 表/API + 多图 1920px 轻量挂载 + `versions/v{N}/src/` 快照与回退 + `visual-patch` 保留 `src/` 覆写 | `preset_assets/mri_auto_protocol/*`, `seed_elements.py`, `models.py`, `schemas.py`, `storage.py`, `validator.py`, `visual_editor.py`, `main.py`, `run_manager.py` | 新增 `pytest` 单测覆盖 SVG 校验与离线 zip 打包、多设计稿 CRUD、多文件 `src/` 快照与回退；既有 15 个单测全绿 |
-| **M2：双轨 Harness** | 一页/多页自动判定 + `cc_cli.py` 多页模块化契约 + 源码级 `data-pf-component` 一致编号约束 + SVG 仅引用红线 + 回退基线提示 | `run_manager.py`, `runners/base.py`, `runners/cc_cli.py` | 补齐 Prompt 装配单测（单页零变更、多页正确注入 `reference_images` / 编号规范 / SVG 禁抄源码 / 回退提示） |
+| **M1：后端底座**（✅ 已合入 `7c04341`） | `.svg` 全链路存储/路由/打包 + MRI 预置素材与用法描述种子 + `project_designs` 表/API + 多图 1920px 轻量挂载 + `versions/v{N}/src/` 快照与回退 + `visual-patch` 保留 `src/` 覆写 | `preset_assets/mri_auto_protocol/*`, `seed_elements.py`, `models.py`, `schemas.py`, `storage.py`, `validator.py`, `visual_editor.py`, `main.py`, `run_manager.py` | 新增 `pytest` 单测覆盖 SVG 校验与离线 zip 打包、多设计稿 CRUD、多文件 `src/` 快照与回退；既有 15 个单测全绿 |
+| **M2：双轨 Harness**（待推进，基于 `5370dd4`） | 一页/多页自动判定 + 基于 `0722e2f` 分层接入多页模块化运行时协议与源码级 `data-pf-component` 编号 + SVG 仅引用红线并入 `_GEN_SECURITY_CONTRACT` + 回退基线提示 | `run_manager.py`, `runners/base.py`, `runners/cc_cli.py` | 补齐 Prompt 装配单测（单页零变更、多页正确注入 `reference_images` / 编号规范 / SVG 禁抄源码 / 回退提示） |
 | **M3：前端交互与验收** | `ChatTracePane` 设计稿池与微引导 + `ElementLibraryModal` SVG 预览 + `PreviewCanvas` 演示/编辑分段开关 + 8 张 MRI 稿端到端验收 | `api.ts`, `types.ts`, `App.tsx`, `ChatTracePane.tsx`, `ElementLibraryModal.tsx`, `PreviewCanvas.tsx` | 前端 `npm run build` / TypeScript 零报错 + 按 SFS 四节 E2E 清单用 8 张 MRI 稿零手改跑通验收 |
