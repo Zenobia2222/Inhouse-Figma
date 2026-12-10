@@ -5,7 +5,6 @@ import {
   ChevronDown,
   FileText,
   FileUp,
-  FileText,
   FolderPlus,
   KeyRound,
   LayoutTemplate,
