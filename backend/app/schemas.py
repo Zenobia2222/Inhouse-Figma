@@ -81,6 +81,8 @@ class UserApiKeyOut(BaseModel):
     harness_defaults: dict = Field(default_factory=dict)
     dc_default_guidance_prompt: str = ""
     dc_contract_prompt: str = ""
+    gen_default_rules_prompt: str = ""
+    gen_contract_prompt: str = ""
     engine_type: str
     updated_at: Optional[datetime] = None
 

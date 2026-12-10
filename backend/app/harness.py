@@ -32,6 +32,10 @@ class HarnessSettings(BaseModel):
     gen_early_stop: bool = True
     gen_thinking_tokens: int = Field(default=0, ge=0, le=64000)
     gen_small_model: str = Field(default="", max_length=120)
+    # Full replacement for the editable guidance-rules portion of the generation prompt
+    # (anti-truncation file layout + asset-priority + viewport fidelity rules). Empty string
+    # means "use the backend default" (see `_default_gen_rules_prompt` in runners/cc_cli.py).
+    # The frozen security/offline contract is never derived from this field.
     gen_extra_prompt: str = Field(default="", max_length=4000)
 
     # --- B. Design-draft deconstruction gateway override ---

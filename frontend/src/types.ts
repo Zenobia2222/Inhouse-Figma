@@ -30,6 +30,8 @@ export interface UserApiKeyStatus {
   harness_defaults?: HarnessSettings
   dc_default_guidance_prompt?: string
   dc_contract_prompt?: string
+  gen_default_rules_prompt?: string
+  gen_contract_prompt?: string
   engine_type: string
   updated_at: string | null
 }

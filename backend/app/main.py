@@ -45,6 +45,7 @@ from app.deconstruct import (
     extract_components_via_vision,
     normalize_design_image,
 )
+from app.runners.cc_cli import _GEN_SECURITY_CONTRACT, _default_gen_rules_prompt
 from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness
 from app.llm_probe import list_gateway_models, ping_model
 from app.models import Project, ProjectDesign, ProjectVersion, Run, SharedElement, UserSetting, utcnow
@@ -349,6 +350,8 @@ def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
         harness_defaults=HarnessSettings().model_dump(),
         dc_default_guidance_prompt=DEFAULT_DC_GUIDANCE_PROMPT,
         dc_contract_prompt=_DC_CONTRACT_PROMPT,
+        gen_default_rules_prompt=_default_gen_rules_prompt(),
+        gen_contract_prompt=_GEN_SECURITY_CONTRACT,
         engine_type="cc_cli",
         updated_at=_as_utc(row.updated_at) if row else None,
     )
