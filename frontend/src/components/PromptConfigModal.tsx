@@ -42,8 +42,6 @@ const FALLBACK_HARNESS: HarnessSettings = {
   gen_allowed_tools: 'Read,Write,Edit,Glob,Grep',
   gen_extra_prompt: '',
   dc_gateway_base_url: '',
-  dc_max_tokens: 6144,
-  dc_timeout_seconds: 90,
   dc_extra_prompt: '',
 }
 
@@ -154,15 +152,15 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
   )
 
   return (
-    <div className="pf-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="pf-modal w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm" style={{ backgroundColor: 'var(--pf-bg-overlay)' }}>
+      <div className="pf-popover w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden">
         {/* Header */}
         <div
           className="px-5 py-3.5 border-b flex items-center justify-between shrink-0"
           style={{ borderColor: 'var(--pf-border)' }}
         >
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg flex items-center justify-center pf-pill-accent">
+            <div className="w-8 h-8 rounded-lg flex items-center justify-center pf-btn-accent-soft">
               <FileText className="w-4 h-4" />
             </div>
             <div>
