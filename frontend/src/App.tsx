@@ -8,6 +8,7 @@ import { ElementLibraryModal } from './components/ElementLibraryModal'
 import { ImportHtmlModal } from './components/ImportHtmlModal'
 import { LoginPage } from './components/LoginPage'
 import { PreviewCanvas } from './components/PreviewCanvas'
+import { loadV0DirectPrompt, PromptConfigModal } from './components/PromptConfigModal'
 import { StudioRailAndNav, type NavTab } from './components/StudioRailAndNav'
 import { TopBar } from './components/TopBar'
 import { getShellArchetypeMeta } from './themes'
@@ -37,6 +38,21 @@ interface ToastItem {
 
 const SPLIT_STORAGE_KEY = 'protoforge_split_ratio_v2'
 const LAST_PROJECT_KEY = 'protoforge_last_project_v1'
+
+function computeAspectPreservingViewport(origW: number, origH: number): { width: number; height: number } {
+  if (!origW || !origH || origW <= 0 || origH <= 0) {
+    return { width: 1440, height: 900 }
+  }
+  const ratio = origH / origW
+  if (origW >= origH) {
+    const width = 1440
+    const height = Math.max(600, Math.min(1200, Math.round(width * ratio)))
+    return { width, height }
+  }
+  const width = ratio >= 1.6 ? 390 : 768
+  const height = Math.max(640, Math.min(1400, Math.round(width * ratio)))
+  return { width, height }
+}
 
 export default function App() {
   const [authChecked, setAuthChecked] = useState(false)
@@ -81,6 +97,7 @@ export default function App() {
   const [elementModalMode, setElementModalMode] = useState<'pick' | 'manage' | null>(null)
   const [deconstructModalOpen, setDeconstructModalOpen] = useState(false)
   const [byokModalOpen, setByokModalOpen] = useState(false)
+  const [promptModalOpen, setPromptModalOpen] = useState(false)
   const [importModalOpen, setImportModalOpen] = useState(false)
 
   // Resizable split-pane ratio (left artboard canvas % of main stage)
@@ -400,19 +417,33 @@ export default function App() {
     prompt: string,
     elementIds: string[],
     mode: 'auto' | 'revise' | 'create' = 'auto',
+    overrides?: {
+      privateAssets?: CroppedAssetOut[]
+      referenceImageHash?: string | null
+      viewportWidth?: number
+      viewportHeight?: number
+      baseVersion?: number
+      skipAutoMatch?: boolean
+    },
   ) => {
     if (!activeProjectId) return
     try {
-      const baseVer = selectedVersion ?? activeProject?.baseline_version ?? 0
-      const hasExplicitAssets = elementIds.length > 0 || attachedPrivateAssets.length > 0
+      const baseVer = overrides?.baseVersion ?? selectedVersion ?? activeProject?.baseline_version ?? 0
+      const effectivePrivate = overrides?.privateAssets ?? attachedPrivateAssets
+      const effectiveRefHash =
+        overrides && 'referenceImageHash' in overrides
+          ? overrides.referenceImageHash ?? null
+          : referenceImage?.hash ?? null
+      const hasExplicitAssets =
+        Boolean(overrides?.skipAutoMatch) || elementIds.length > 0 || effectivePrivate.length > 0
       const newRun = await api.createRun(activeProjectId, prompt, elementIds, {
         mode,
-        viewport_width: viewport.width,
-        viewport_height: viewport.height,
+        viewport_width: overrides?.viewportWidth ?? viewport.width,
+        viewport_height: overrides?.viewportHeight ?? viewport.height,
         base_version: baseVer,
         auto_match_elements: !hasExplicitAssets,
         profile_id: selectedProfileId,
-        private_assets: attachedPrivateAssets.map((pa) => ({
+        private_assets: effectivePrivate.map((pa) => ({
           crop_hash: pa.crop_hash,
           name: pa.name,
           category: pa.category,
@@ -423,7 +454,7 @@ export default function App() {
           base_height: pa.base_height,
           bbox_rel: pa.bbox_rel,
         })),
-        reference_image_hash: referenceImage?.hash ?? null,
+        reference_image_hash: effectiveRefHash,
         target_components: selectedCanvasTargets,
       })
       setPromptDraft('')
@@ -574,6 +605,7 @@ export default function App() {
         }}
         onOpenImportHtml={() => setImportModalOpen(true)}
         onOpenElements={() => setElementModalMode('manage')}
+        onOpenPromptModal={() => setPromptModalOpen(true)}
         onOpenByokModal={() => setByokModalOpen(true)}
         onSelectArchetype={handleSelectArchetype}
         onSelectShellTheme={(t) => setShellTheme(t)}
@@ -814,16 +846,57 @@ export default function App() {
         projectId={activeProjectId}
         sharedElements={sharedElements}
         onClose={() => setDeconstructModalOpen(false)}
-        onBringToChat={({ privateAssets, sharedElements: linked, referenceImageHash, referenceImageUrl }) => {
+        onBringToChat={({
+          privateAssets,
+          sharedElements: linked,
+          referenceImageHash,
+          referenceImageUrl,
+          referenceWidth,
+          referenceHeight,
+        }) => {
+          // Always return cleanly to the Demo workspace stage
+          setActiveNav(null)
           setAttachedPrivateAssets(privateAssets)
+          const mergedSharedMap = new Map(attachedElements.map((x) => [x.id, x]))
+          for (const s of linked) mergedSharedMap.set(s.id, s)
+          const mergedShared = Array.from(mergedSharedMap.values())
           if (linked.length > 0) {
-            setAttachedElements((prev) => {
-              const map = new Map(prev.map((x) => [x.id, x]))
-              for (const s of linked) map.set(s.id, s)
-              return Array.from(map.values())
-            })
+            setAttachedElements(mergedShared)
           }
           setReferenceImage({ hash: referenceImageHash, url: referenceImageUrl })
+
+          const isEmptyProjectV0 = (activeProject?.current_version ?? 0) === 0 && versions.length === 0
+          if (isEmptyProjectV0 && !activeProject?.is_running) {
+            const aspectVp = computeAspectPreservingViewport(referenceWidth, referenceHeight)
+            toast(
+              `已自动返回 Demo 工作台，按原稿比例（${aspectVp.width}×${aspectVp.height}）开始 1:1 高保真生成 V1`,
+              'success',
+            )
+            void handleSubmitPrompt(
+              loadV0DirectPrompt(),
+              mergedShared.map((e) => e.id),
+              'create',
+              {
+                privateAssets,
+                referenceImageHash,
+                viewportWidth: aspectVp.width,
+                viewportHeight: aspectVp.height,
+                baseVersion: 0,
+                skipAutoMatch: true,
+              },
+            )
+          } else {
+            const countText =
+              privateAssets.length > 0 || linked.length > 0
+                ? `已带入 ${privateAssets.length} 个私有图元${linked.length ? ` + ${linked.length} 个共享图元` : ''}及设计稿至对话`
+                : '已带入设计稿原图至对话'
+            toast(
+              activeProject?.is_running
+                ? `${countText}（当前有任务运行中，结束后即可发送）`
+                : `${countText}，可补充交互指令后发起新版本迭代`,
+              'success',
+            )
+          }
         }}
         onSharedElementsUpdated={refreshSharedElements}
         onOpenByokModal={() => setByokModalOpen(true)}
@@ -835,6 +908,14 @@ export default function App() {
         status={byokStatus}
         onClose={() => setByokModalOpen(false)}
         onUpdated={(next) => setByokStatus(next)}
+      />
+
+      <PromptConfigModal
+        open={promptModalOpen}
+        status={byokStatus}
+        onClose={() => setPromptModalOpen(false)}
+        onUpdated={(next) => setByokStatus(next)}
+        onOpenByokModal={() => setByokModalOpen(true)}
       />
 
       <ImportHtmlModal

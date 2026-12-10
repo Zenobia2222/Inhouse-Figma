@@ -1,0 +1,341 @@
+import React, { useEffect, useState } from 'react'
+import { CheckCircle2, FileText, Layers, RotateCcw, Save, ShieldAlert, Sparkles, X } from 'lucide-react'
+import { api } from '../api'
+import type { HarnessSettings, UserApiKeyStatus } from '../types'
+
+const V0_DIRECT_PROMPT_STORAGE_KEY = 'protoforge_v0_direct_prompt_v1'
+
+export const DEFAULT_V0_DIRECT_PROMPT =
+  '请严格按照挂载的设计稿原图与已拆解的高清图元（含外观、效果、交互描述与相对位置），1:1 高保真 100% 还原该界面，严格忠实原稿文案、布局比例与配色层次，并为主要按钮和控件提供可直接点击演示的基础交互态。'
+
+export function loadV0DirectPrompt(): string {
+  try {
+    const saved = localStorage.getItem(V0_DIRECT_PROMPT_STORAGE_KEY)?.trim()
+    return saved || DEFAULT_V0_DIRECT_PROMPT
+  } catch {
+    return DEFAULT_V0_DIRECT_PROMPT
+  }
+}
+
+export function saveV0DirectPrompt(value: string): void {
+  try {
+    const trimmed = value.trim()
+    if (!trimmed || trimmed === DEFAULT_V0_DIRECT_PROMPT.trim()) {
+      localStorage.removeItem(V0_DIRECT_PROMPT_STORAGE_KEY)
+    } else {
+      localStorage.setItem(V0_DIRECT_PROMPT_STORAGE_KEY, trimmed)
+    }
+  } catch {
+    // ignore storage errors in private mode
+  }
+}
+
+type PromptTabId = 'gen' | 'v0' | 'dc'
+
+const FALLBACK_HARNESS: HarnessSettings = {
+  gen_max_output_tokens: 32768,
+  gen_timeout_seconds: 600,
+  gen_file_layout: 'four_files',
+  gen_early_stop: true,
+  gen_thinking_tokens: 0,
+  gen_small_model: '',
+  gen_allowed_tools: 'Read,Write,Edit,Glob,Grep',
+  gen_extra_prompt: '',
+  dc_gateway_base_url: '',
+  dc_max_tokens: 6144,
+  dc_timeout_seconds: 90,
+  dc_extra_prompt: '',
+}
+
+interface PromptConfigModalProps {
+  open: boolean
+  status: UserApiKeyStatus | null
+  onClose: () => void
+  onUpdated: (status: UserApiKeyStatus) => void
+  onOpenByokModal: () => void
+}
+
+export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
+  open,
+  status,
+  onClose,
+  onUpdated,
+  onOpenByokModal,
+}) => {
+  const [tab, setTab] = useState<PromptTabId>('gen')
+  const [genPrompt, setGenPrompt] = useState('')
+  const [v0Prompt, setV0Prompt] = useState(DEFAULT_V0_DIRECT_PROMPT)
+  const [dcPrompt, setDcPrompt] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [successMsg, setSuccessMsg] = useState('')
+
+  useEffect(() => {
+    if (open) {
+      setTab('gen')
+      setGenPrompt(status?.harness?.gen_extra_prompt || status?.gen_default_rules_prompt || '')
+      setV0Prompt(loadV0DirectPrompt())
+      setDcPrompt(status?.harness?.dc_extra_prompt || status?.dc_default_guidance_prompt || '')
+      setError('')
+      setSuccessMsg('')
+    }
+  }, [open, status])
+
+  if (!open) return null
+
+  const defaultGen = (status?.gen_default_rules_prompt || '').trim()
+  const defaultDc = (status?.dc_default_guidance_prompt || '').trim()
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError('')
+    setSuccessMsg('')
+
+    // 1. Always persist V0 direct prompt locally
+    saveV0DirectPrompt(v0Prompt)
+
+    // 2. Normalize server-side prompts: send "" when unmodified so dynamic viewport/layout rules stay active
+    const normGen = genPrompt.trim() === defaultGen ? '' : genPrompt.trim()
+    const normDc = dcPrompt.trim() === defaultDc ? '' : dcPrompt.trim()
+    const serverChanged =
+      normGen !== (status?.harness?.gen_extra_prompt || '').trim() ||
+      normDc !== (status?.harness?.dc_extra_prompt || '').trim()
+
+    if (!status?.configured) {
+      if (serverChanged) {
+        setError('V0 一键还原提示词已保存到本地；保存「Demo 生成 / 拆图元」规则需先配置个人 API Key')
+        return
+      }
+      setSuccessMsg('已保存 V0 一键还原提示词')
+      return
+    }
+
+    setSaving(true)
+    try {
+      const mergedHarness: HarnessSettings = {
+        ...FALLBACK_HARNESS,
+        ...(status.harness || {}),
+        gen_extra_prompt: normGen,
+        dc_extra_prompt: normDc,
+      }
+      const updated = await api.saveUserApiKey({ harness: mergedHarness })
+      onUpdated(updated)
+      setSuccessMsg('提示词配置已保存并立即生效')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存提示词失败，请重试')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const resetCurrentTab = () => {
+    setError('')
+    setSuccessMsg('')
+    if (tab === 'gen') {
+      setGenPrompt(status?.gen_default_rules_prompt || '')
+    } else if (tab === 'v0') {
+      setV0Prompt(DEFAULT_V0_DIRECT_PROMPT)
+    } else {
+      setDcPrompt(status?.dc_default_guidance_prompt || '')
+    }
+  }
+
+  const tabBtn = (id: PromptTabId, label: string, icon: React.ReactNode) => (
+    <button
+      type="button"
+      onClick={() => setTab(id)}
+      className={`px-3 py-1.5 rounded-lg text-xs flex items-center gap-1.5 cursor-pointer transition ${
+        tab === id ? 'pf-seg-active font-medium' : 'pf-seg-idle'
+      }`}
+    >
+      {icon}
+      {label}
+    </button>
+  )
+
+  return (
+    <div className="pf-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="pf-modal w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden">
+        {/* Header */}
+        <div
+          className="px-5 py-3.5 border-b flex items-center justify-between shrink-0"
+          style={{ borderColor: 'var(--pf-border)' }}
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg flex items-center justify-center pf-pill-accent">
+              <FileText className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold" style={{ color: 'var(--pf-text)' }}>
+                提示词配置中心
+              </h3>
+              <p className="text-[11px]" style={{ color: 'var(--pf-text-muted)' }}>
+                独立管理 Demo 生成规则、V0 一键还原与拆图元提示词；固定安全/契约段由后端锁定不可覆盖
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="pf-btn-ghost p-1.5 cursor-pointer"
+            style={{ color: 'var(--pf-text-muted)' }}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSave} className="flex flex-col flex-1 min-h-0">
+          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+            {/* Tabs */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="pf-seg-track inline-flex p-0.5 rounded-lg">
+                {tabBtn('gen', 'Demo 生成规则', <FileText className="w-3.5 h-3.5" />)}
+                {tabBtn('v0', 'V0 一键还原', <Sparkles className="w-3.5 h-3.5" />)}
+                {tabBtn('dc', '拆图元规则', <Layers className="w-3.5 h-3.5" />)}
+              </div>
+              <button
+                type="button"
+                onClick={resetCurrentTab}
+                className="pf-btn px-2.5 py-1 text-[11px] flex items-center gap-1 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                当前页恢复默认
+              </button>
+            </div>
+
+            {tab === 'gen' && (
+              <section className="space-y-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
+                    Harness 生成规则提示词（可编辑，未修改时自动沿用动态视口与文件布局默认值）
+                  </label>
+                  <textarea
+                    value={genPrompt}
+                    onChange={(e) => setGenPrompt(e.target.value)}
+                    rows={10}
+                    maxLength={4000}
+                    className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y font-mono"
+                  />
+                </div>
+                {status?.gen_contract_prompt && (
+                  <details className="text-xs" open>
+                    <summary
+                      className="cursor-pointer select-none font-medium"
+                      style={{ color: 'var(--pf-text-secondary)' }}
+                    >
+                      冻结契约段（安全与离线红线，不可编辑）
+                    </summary>
+                    <pre
+                      className="pf-input mt-1.5 w-full px-3 py-2 text-[11px] leading-relaxed whitespace-pre-wrap font-mono"
+                      style={{ color: 'var(--pf-text-secondary)' }}
+                    >
+                      {status.gen_contract_prompt}
+                    </pre>
+                  </details>
+                )}
+              </section>
+            )}
+
+            {tab === 'v0' && (
+              <section className="space-y-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
+                    V0 一键还原指令（空项目点击「进入 Demo 制作」时自动发送）
+                  </label>
+                  <textarea
+                    value={v0Prompt}
+                    onChange={(e) => setV0Prompt(e.target.value)}
+                    rows={6}
+                    maxLength={2000}
+                    className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y font-mono"
+                  />
+                  <p className="text-[11px] leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>
+                    仅当项目尚无已发布版本（V0）且当前空闲时，从拆图元弹窗点击「进入 Demo 制作」会自动回到工作台、按设计稿原始宽高比设置逻辑视口并直接提交本指令生成 V1；已有版本（Vn &gt; 0）时仅带入对话上下文，不会自动覆盖旧版本。
+                  </p>
+                </div>
+              </section>
+            )}
+
+            {tab === 'dc' && (
+              <section className="space-y-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
+                    拆图元业务提示词（可编辑，完整替换默认描述与拆分粒度规则）
+                  </label>
+                  <textarea
+                    value={dcPrompt}
+                    onChange={(e) => setDcPrompt(e.target.value)}
+                    rows={8}
+                    maxLength={4000}
+                    className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y font-mono"
+                  />
+                </div>
+                {status?.dc_contract_prompt && (
+                  <details className="text-xs" open>
+                    <summary
+                      className="cursor-pointer select-none font-medium"
+                      style={{ color: 'var(--pf-text-secondary)' }}
+                    >
+                      冻结契约段（安全隔离规则与 JSON 输出格式，不可编辑）
+                    </summary>
+                    <pre
+                      className="pf-input mt-1.5 w-full px-3 py-2 text-[11px] leading-relaxed whitespace-pre-wrap font-mono"
+                      style={{ color: 'var(--pf-text-secondary)' }}
+                    >
+                      {status.dc_contract_prompt}
+                    </pre>
+                  </details>
+                )}
+              </section>
+            )}
+
+            {error && (
+              <div className="pf-pill-danger rounded-lg px-3 py-2 text-xs flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5">
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                  {error}
+                </span>
+                {!status?.configured && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose()
+                      onOpenByokModal()
+                    }}
+                    className="underline font-medium shrink-0 cursor-pointer"
+                  >
+                    去配置 API Key
+                  </button>
+                )}
+              </div>
+            )}
+            {successMsg && (
+              <div className="pf-pill-success rounded-lg px-3 py-2 text-xs flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                {successMsg}
+              </div>
+            )}
+          </div>
+
+          {/* Footer */}
+          <div
+            className="px-5 py-3 border-t flex items-center justify-end gap-2 shrink-0"
+            style={{ borderColor: 'var(--pf-border)', backgroundColor: 'var(--pf-bg-subtle)' }}
+          >
+            <button type="button" onClick={onClose} className="pf-btn px-3 py-1.5 text-xs cursor-pointer">
+              关闭
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="pf-btn-primary px-4 py-1.5 text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {saving ? '保存中...' : '保存提示词'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}

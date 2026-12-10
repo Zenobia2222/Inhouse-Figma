@@ -46,6 +46,8 @@ interface DesignDeconstructModalProps {
     sharedElements: SharedElement[]
     referenceImageHash: string
     referenceImageUrl: string
+    referenceWidth: number
+    referenceHeight: number
   }) => void
   onSharedElementsUpdated: () => Promise<void> | void
   onOpenByokModal: () => void
@@ -400,10 +402,6 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
   const handleBringToChat = async () => {
     if (!projectId || !imageInfo) return
     const checked = nodes.filter((n) => n.checked)
-    if (checked.length === 0) {
-      onToast('请至少勾选 1 个图元', 'error')
-      return
-    }
     if (checked.length > 50) {
       onToast('单轮对话最多带入 50 个图元，请先精简勾选数量', 'error')
       return
@@ -444,17 +442,15 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
         )
         cropped = res.crops
       }
+      onClose()
       onBringToChat({
         privateAssets: cropped,
         sharedElements: linkedShared,
         referenceImageHash: imageInfo.source_hash,
         referenceImageUrl: imageInfo.image_url,
+        referenceWidth: imageInfo.width,
+        referenceHeight: imageInfo.height,
       })
-      onClose()
-      onToast(
-        `已精准裁切并带入 ${cropped.length} 个私有图元${linkedShared.length ? ` + ${linkedShared.length} 个共享图元` : ''}至对话（零污染共享库）`,
-        'success',
-      )
     } catch (err) {
       onToast(err instanceof Error ? err.message : '裁切图元失败', 'error')
     } finally {
@@ -1396,7 +1392,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
           <button
             type="button"
             onClick={handleBringToChat}
-            disabled={!imageInfo || checkedCount === 0 || submittingAction !== null}
+            disabled={!imageInfo || submittingAction !== null}
             className="pf-btn-primary px-4 py-2 text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
           >
             {submittingAction === 'chat' ? (
@@ -1404,7 +1400,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
             ) : (
               <Sparkles className="w-3.5 h-3.5" />
             )}
-            <span>进入 Demo 制作 ({checkedCount})</span>
+            <span>{checkedCount > 0 ? `进入 Demo 制作 (${checkedCount})` : '进入 Demo 制作（纯整图）'}</span>
           </button>
         </div>
       </div>

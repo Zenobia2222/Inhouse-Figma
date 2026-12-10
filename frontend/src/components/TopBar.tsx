@@ -3,6 +3,7 @@ import {
   Blocks,
   Check,
   ChevronDown,
+  FileText,
   FileUp,
   FolderPlus,
   KeyRound,
@@ -37,6 +38,7 @@ interface TopBarProps {
   onCreateQuickProject: () => void
   onOpenImportHtml: () => void
   onOpenElements: () => void
+  onOpenPromptModal: () => void
   onOpenByokModal: () => void
   onSelectArchetype: (layout: ShellLayout) => void
   onSelectShellTheme: (theme: ShellTheme) => void
@@ -57,6 +59,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCreateQuickProject,
   onOpenImportHtml,
   onOpenElements,
+  onOpenPromptModal,
   onOpenByokModal,
   onSelectArchetype,
   onSelectShellTheme,
@@ -180,6 +183,17 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button
                 onClick={() => {
                   setMenuOpen(false)
+                  onOpenPromptModal()
+                }}
+                className="pf-btn-ghost w-full px-2.5 py-2 text-left text-xs flex items-center gap-2.5 cursor-pointer"
+                style={{ color: 'var(--pf-text)' }}
+              >
+                <FileText className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+                提示词配置
+              </button>
+              <button
+                onClick={() => {
+                  setMenuOpen(false)
                   onOpenByokModal()
                 }}
                 className="pf-btn-ghost w-full px-2.5 py-2 text-left text-xs flex items-center gap-2.5 cursor-pointer"
@@ -258,6 +272,17 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Blocks className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
           图元库
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenPromptModal}
+          title="独立配置 Demo 生成规则、V0 一键还原与拆图元提示词"
+          className="pf-btn hidden md:inline-flex h-7 px-2.5 text-xs items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          style={{ borderRadius: pillRadius }}
+        >
+          <FileText className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+          提示词
         </button>
 
         <div

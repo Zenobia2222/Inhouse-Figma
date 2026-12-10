@@ -1061,6 +1061,33 @@ async def upload_deconstruct_image(
     if not target.exists():
         atomic_write_bytes(target, png_bytes)
 
+    # Idempotently sync uploaded design source into project_designs pool (deduped by image_hash)
+    existing_des = await db.execute(
+        select(ProjectDesign).where(
+            ProjectDesign.project_id == project_id,
+            ProjectDesign.image_hash == source_hash,
+        )
+    )
+    if existing_des.scalar_one_or_none() is None:
+        max_order_res = await db.execute(
+            select(func.coalesce(func.max(ProjectDesign.sort_order), -1)).where(
+                ProjectDesign.project_id == project_id
+            )
+        )
+        next_order = int(max_order_res.scalar_one() or 0) + 1
+        raw_name = Path(file.filename or "设计稿").stem.strip()[:120] or "设计稿"
+        db.add(
+            ProjectDesign(
+                project_id=project_id,
+                name=raw_name,
+                image_hash=source_hash,
+                width=width,
+                height=height,
+                sort_order=next_order,
+            )
+        )
+        await db.commit()
+
     return DeconstructImageOut(
         raw_hash=raw_hash,
         source_hash=source_hash,

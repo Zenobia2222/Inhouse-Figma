@@ -111,12 +111,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
       setGatewayInput(status?.gateway_base_url || '')
       setGenModel(status?.preferred_model || status?.locked_model || '')
       setDcModel(status?.deconstruct_model || '')
-      {
-        const merged = { ...FALLBACK_HARNESS, ...(status?.harness || {}) }
-        if (!merged.dc_extra_prompt) merged.dc_extra_prompt = status?.dc_default_guidance_prompt || ''
-        if (!merged.gen_extra_prompt) merged.gen_extra_prompt = status?.gen_default_rules_prompt || ''
-        setH(merged)
-      }
+      setH({ ...FALLBACK_HARNESS, ...(status?.harness || {}) })
       setGenModels([])
       setDcModels([])
       setGenProbeMsg(null)
@@ -420,34 +415,6 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
                       ))}
                     </div>
                   )}
-                  <FieldBox
-                    title="生成规则提示词（可直接编辑/删改）"
-                    hint="以下是系统默认的写入规范（文件结构、素材优先、视口与收尾规则），已为你填好，可直接修改或清空重写；保存的内容会完整替换这一段。下方安全与离线红线始终由后端固定追加，不受此处内容影响。"
-                  >
-                    <textarea
-                      value={h.gen_extra_prompt}
-                      onChange={(e) => setHK('gen_extra_prompt', e.target.value)}
-                      rows={8}
-                      maxLength={4000}
-                      className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y font-mono"
-                    />
-                  </FieldBox>
-                  {status?.gen_contract_prompt && (
-                    <details className="text-xs">
-                      <summary
-                        className="cursor-pointer select-none font-medium"
-                        style={label}
-                      >
-                        查看固定契约段（安全与离线红线，不可编辑）
-                      </summary>
-                      <pre
-                        className="pf-input mt-1.5 w-full px-3 py-2 text-[11px] leading-relaxed whitespace-pre-wrap font-mono"
-                        style={{ color: 'var(--pf-text-secondary)' }}
-                      >
-                        {status.gen_contract_prompt}
-                      </pre>
-                    </details>
-                  )}
                 </section>
 
                 {/* Deconstruct connection */}
@@ -523,34 +490,6 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
                         </button>
                       ))}
                     </div>
-                  )}
-                  <FieldBox
-                    title="拆图元业务提示词（可直接编辑/删改）"
-                    hint="以下是系统默认的业务描述与拆分粒度规则，已为你填好，可直接修改或清空重写；保存的内容会完整替换这一段。下方安全隔离规则与 JSON 输出格式契约始终由后端固定追加，不受此处内容影响。"
-                  >
-                    <textarea
-                      value={h.dc_extra_prompt}
-                      onChange={(e) => setHK('dc_extra_prompt', e.target.value)}
-                      rows={6}
-                      maxLength={4000}
-                      className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y font-mono"
-                    />
-                  </FieldBox>
-                  {status?.dc_contract_prompt && (
-                    <details className="text-xs">
-                      <summary
-                        className="cursor-pointer select-none font-medium"
-                        style={label}
-                      >
-                        查看固定契约段（安全隔离规则与输出格式，不可编辑）
-                      </summary>
-                      <pre
-                        className="pf-input mt-1.5 w-full px-3 py-2 text-[11px] leading-relaxed whitespace-pre-wrap font-mono"
-                        style={{ color: 'var(--pf-text-secondary)' }}
-                      >
-                        {status.dc_contract_prompt}
-                      </pre>
-                    </details>
                   )}
                 </section>
               </>
