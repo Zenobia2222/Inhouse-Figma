@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.crypto import decrypt_api_key
 from app.database import async_session_factory
-from app.models import Project, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
+from app.models import Project, ProjectDesign, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
 from app.profiles import get_experiment_profile
 from app.runners import AgentRunContext, get_agent_runner
 from app.runners.base import CardStatus, CardType
@@ -21,7 +21,9 @@ from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
 from app.storage import (
     commit_html_to_nas_version,
+    commit_workspace_src_to_nas_version,
     get_nas_deconstruct_asset_path,
+    has_modular_workspace_sources,
     prepare_run_element_snapshot,
     resolve_project_asset_image_path,
     restore_workdir_from_version,
@@ -194,6 +196,7 @@ class ConcurrentRunManager:
         profile_id: Optional[str] = "clinical-dark",
         private_assets: Optional[list[dict]] = None,
         reference_image_hash: Optional[str] = None,
+        reference_image_hashes: Optional[list[str]] = None,
         target_components: Optional[list[dict]] = None,
     ) -> Run:
         # 1. Verify project ownership
@@ -432,6 +435,29 @@ class ConcurrentRunManager:
             )
 
         # Launch decoupled background asyncio task (survives HTTP disconnect / browser refresh!)
+        # Resolve Phase 4 multi-reference design metadata from project_designs pool
+        raw_ref_hashes: list[str] = []
+        if reference_image_hash:
+            raw_ref_hashes.append(reference_image_hash.strip().lower())
+        for h in (reference_image_hashes or []):
+            hs = (h or "").strip().lower()
+            if hs and hs not in raw_ref_hashes:
+                raw_ref_hashes.append(hs)
+
+        resolved_reference_images: list[dict] = []
+        if raw_ref_hashes:
+            des_res = await db.execute(
+                select(ProjectDesign).where(
+                    ProjectDesign.project_id == project_id,
+                    ProjectDesign.image_hash.in_(raw_ref_hashes),
+                )
+            )
+            name_by_hash = {d.image_hash.lower(): d.name for d in des_res.scalars().all()}
+            for idx, h in enumerate(raw_ref_hashes, start=1):
+                resolved_reference_images.append(
+                    {"image_hash": h, "name": name_by_hash.get(h) or f"设计稿 {idx}"}
+                )
+
         exp_profile = get_experiment_profile(profile_id)
         task = asyncio.create_task(
             self._execute_run_background(
@@ -444,6 +470,7 @@ class ConcurrentRunManager:
                 pending_revert_note=revert_note,
                 elem_dicts=elem_dicts,
                 reference_image_hash=reference_image_hash,
+                reference_images=resolved_reference_images,
                 engine_type=engine_type,
                 protocol=protocol,
                 model_name=model_name,
@@ -506,6 +533,7 @@ class ConcurrentRunManager:
         plugin_dir=None,
         profile_skill_prompt: str = "",
         reference_image_hash: Optional[str] = None,
+        reference_images: Optional[list[dict]] = None,
         harness_opts: Optional[dict] = None,
         target_components: Optional[list[dict]] = None,
     ) -> None:
@@ -537,6 +565,7 @@ class ConcurrentRunManager:
                 run_id,
                 elem_dicts,
                 reference_image_hash=reference_image_hash,
+                reference_images=reference_images,
             )
             from pathlib import Path as _Path
             user_home_dir = _Path(settings.cc_home_root) / user_ldap
@@ -620,7 +649,9 @@ class ConcurrentRunManager:
                 nas_path = commit_html_to_nas_version(
                     user_ldap, project_id, next_ver, validation.normalized_html
                 )
-                if not bundled_files:
+                if has_modular_workspace_sources(workdir):
+                    commit_workspace_src_to_nas_version(user_ldap, project_id, next_ver, workdir)
+                elif not bundled_files:
                     index_file.write_text(validation.normalized_html, encoding="utf-8")
 
                 ver_row = ProjectVersion(

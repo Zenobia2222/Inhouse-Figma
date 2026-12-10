@@ -41,10 +41,16 @@ from app.database import async_session_factory, get_db, init_db
 from app.deconstruct import crop_design_regions, extract_components_via_vision, normalize_design_image
 from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness
 from app.llm_probe import list_gateway_models, ping_model
-from app.models import Project, ProjectVersion, Run, SharedElement, UserSetting, utcnow
+from app.models import Project, ProjectDesign, ProjectVersion, Run, SharedElement, UserSetting, utcnow
 from app.profiles import list_experiment_profiles
 from app.run_manager import run_manager
-from app.visual_editor import VisualPatchRequest, apply_visual_patches, inject_pf_ids
+from app.visual_editor import (
+    VisualPatchRequest,
+    apply_visual_patches,
+    build_visual_overrides_script,
+    ensure_visual_overrides_script_tag,
+    inject_pf_ids,
+)
 from app.sanitizer import sanitize_text
 from app.schemas import (
     AsrTranscribeOut,
@@ -69,6 +75,8 @@ from app.schemas import (
     OpsMetricsOut,
     ProfileOut,
     ProjectCreate,
+    ProjectDesignOut,
+    ProjectDesignRename,
     ProjectOut,
     ProjectRename,
     ProjectVersionOut,
@@ -88,17 +96,21 @@ from app.storage import (
     atomic_write_bytes,
     atomic_write_text,
     commit_html_to_nas_version,
+    copy_nas_version_src,
     delete_project_storage,
     get_nas_deconstruct_asset_path,
     get_nas_element_image_path,
     get_nas_element_image_variant_path,
+    get_nas_element_svg_path,
+    get_nas_version_src_dir,
     get_project_workdir,
     read_nas_version_html,
     resolve_project_asset_image_path,
     restore_workdir_from_version,
     save_immutable_element_image,
+    sync_baseline_to_workdir,
 )
-from app.validator import build_offline_export_package, build_preview_html, validate_html_artifact
+from app.validator import build_offline_export_package, build_preview_html, bundle_local_workspace_html, validate_html_artifact
 
 
 @asynccontextmanager
@@ -165,6 +177,7 @@ def _serialize_project(p: Project) -> ProjectOut:
 
 
 def _serialize_element(e: SharedElement, current_user_ldap: str) -> ElementOut:
+    file_ext = "svg" if Path(e.nas_image_path or "").suffix.lower() == ".svg" else "png"
     return ElementOut(
         id=e.id,
         name=e.name,
@@ -178,7 +191,8 @@ def _serialize_element(e: SharedElement, current_user_ldap: str) -> ElementOut:
         base_height=getattr(e, "base_height", None),
         description=e.description,
         image_hash=e.image_hash,
-        image_url=f"/api/elements/assets/{e.image_hash}.png",
+        image_url=f"/api/elements/assets/{e.image_hash}.{file_ext}",
+        file_ext=file_ext,
         creator_ldap=e.creator_ldap,
         can_edit=(e.creator_ldap == current_user_ldap),
         version=e.version,
@@ -732,6 +746,24 @@ async def get_element_asset(
     )
 
 
+@app.get("/api/elements/assets/{image_hash}.svg")
+async def get_element_svg_asset(
+    image_hash: str,
+    _user: UserInfo = Depends(get_current_user),
+):
+    try:
+        path = get_nas_element_svg_path(image_hash)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法的图元 SVG 标识")
+    if not path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图元 SVG 不存在")
+    return FileResponse(
+        path,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
 @app.post("/api/elements", response_model=ElementOut, status_code=status.HTTP_201_CREATED)
 async def create_element(
     body: ElementCreate,
@@ -856,6 +888,146 @@ async def _require_owned_project(db: AsyncSession, project_id: str, user: UserIn
     if not proj or proj.owner_ldap != user.ldap_username:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
     return proj
+
+
+def _serialize_project_design(d: ProjectDesign) -> ProjectDesignOut:
+    return ProjectDesignOut(
+        id=d.id,
+        project_id=d.project_id,
+        name=d.name,
+        image_hash=d.image_hash,
+        width=d.width,
+        height=d.height,
+        sort_order=d.sort_order,
+        image_url=f"/api/projects/{d.project_id}/designs/{d.id}/image",
+        created_at=_as_utc(d.created_at) or d.created_at,
+    )
+
+
+@app.get("/api/projects/{project_id}/designs", response_model=list[ProjectDesignOut])
+async def list_project_designs(
+    project_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    res = await db.execute(
+        select(ProjectDesign)
+        .where(ProjectDesign.project_id == project_id)
+        .order_by(ProjectDesign.sort_order.asc(), ProjectDesign.created_at.asc())
+    )
+    return [_serialize_project_design(d) for d in res.scalars().all()]
+
+
+@app.post("/api/projects/{project_id}/designs", response_model=list[ProjectDesignOut], status_code=status.HTTP_201_CREATED)
+async def upload_project_designs(
+    project_id: str,
+    files: list[UploadFile] = File(...),
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    if not files:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请至少上传一张设计稿图片")
+    if len(files) > 20:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="单次最多批量上传 20 张设计稿")
+
+    max_order_res = await db.execute(
+        select(func.coalesce(func.max(ProjectDesign.sort_order), 0)).where(
+            ProjectDesign.project_id == project_id
+        )
+    )
+    next_order = int(max_order_res.scalar_one())
+
+    created: list[ProjectDesign] = []
+    for f in files:
+        raw = await f.read()
+        if len(raw) > 5 * 1024 * 1024:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"设计稿「{f.filename or '未命名'}」超过 5MB 限制",
+            )
+        try:
+            _, source_hash, png_bytes, width, height = normalize_design_image(raw)
+            target = get_nas_deconstruct_asset_path(user.ldap_username, project_id, "sources", source_hash)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+        if not target.exists():
+            atomic_write_bytes(target, png_bytes)
+
+        next_order += 1
+        stem = Path(f.filename or f"设计稿_{next_order}").stem.strip() or f"设计稿_{next_order}"
+        row = ProjectDesign(
+            project_id=project_id,
+            name=stem[:120],
+            image_hash=source_hash,
+            width=width,
+            height=height,
+            sort_order=next_order,
+        )
+        db.add(row)
+        created.append(row)
+
+    await db.commit()
+    for row in created:
+        await db.refresh(row)
+    return [_serialize_project_design(d) for d in created]
+
+
+@app.get("/api/projects/{project_id}/designs/{design_id}/image")
+async def get_project_design_image(
+    project_id: str,
+    design_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    design = await db.get(ProjectDesign, design_id)
+    if not design or design.project_id != project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿不存在")
+    path = get_nas_deconstruct_asset_path(user.ldap_username, project_id, "sources", design.image_hash)
+    if not path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿原图文件缺失")
+    return FileResponse(
+        path,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
+
+
+@app.patch("/api/projects/{project_id}/designs/{design_id}", response_model=ProjectDesignOut)
+async def rename_project_design(
+    project_id: str,
+    design_id: str,
+    body: ProjectDesignRename,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    design = await db.get(ProjectDesign, design_id)
+    if not design or design.project_id != project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿不存在")
+    design.name = body.name.strip()
+    await db.commit()
+    await db.refresh(design)
+    return _serialize_project_design(design)
+
+
+@app.delete("/api/projects/{project_id}/designs/{design_id}")
+async def delete_project_design(
+    project_id: str,
+    design_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    design = await db.get(ProjectDesign, design_id)
+    if not design or design.project_id != project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿不存在")
+    await db.delete(design)
+    await db.commit()
+    return {"ok": True, "deleted_id": design_id}
 
 
 @app.post("/api/projects/{project_id}/deconstruct/image", response_model=DeconstructImageOut)
@@ -1121,6 +1293,7 @@ async def create_run(
         profile_id=body.profile_id,
         private_assets=[item.model_dump() for item in body.private_assets] if body.private_assets else None,
         reference_image_hash=body.reference_image_hash,
+        reference_image_hashes=body.reference_image_hashes or None,
         target_components=[item.model_dump() for item in body.target_components] if body.target_components else None,
     )
     res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == run.id))
@@ -1419,22 +1592,6 @@ async def apply_version_visual_patch(
     if not ver:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
 
-    try:
-        raw_html = read_nas_version_html(user.ldap_username, project_id, version_num)
-    except FileNotFoundError:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
-
-    patched_html = apply_visual_patches(raw_html, body.patches)
-    validation = validate_html_artifact(
-        patched_html,
-        asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, project_id, h),
-    )
-    if not validation.ok:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="可视化微调回写校验未通过：" + "；".join(validation.errors),
-        )
-
     max_ver_res = await db.execute(
         select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
             ProjectVersion.project_id == project_id
@@ -1442,11 +1599,55 @@ async def apply_version_visual_patch(
     )
     next_ver = int(max_ver_res.scalar_one()) + 1
 
-    nas_path = commit_html_to_nas_version(
-        user.ldap_username, project_id, next_ver, validation.normalized_html
-    )
-    workdir = get_project_workdir(user.ldap_username, project_id)
-    atomic_write_text(workdir / "index.html", validation.normalized_html)
+    prev_src_dir = get_nas_version_src_dir(user.ldap_username, project_id, version_num)
+    if prev_src_dir.is_dir() and (prev_src_dir / "index.html").is_file():
+        # Phase 4 Multi-Screen Mode: preserve modular src/ isolation via src/visual_overrides.js
+        next_src_dir = copy_nas_version_src(user.ldap_username, project_id, version_num, next_ver)
+        assert next_src_dir is not None
+        overrides_path = next_src_dir / "visual_overrides.js"
+        existing_js = overrides_path.read_text(encoding="utf-8", errors="replace") if overrides_path.exists() else ""
+        atomic_write_text(overrides_path, build_visual_overrides_script(body.patches, existing_js))
+        src_index_path = next_src_dir / "index.html"
+        src_index_html = ensure_visual_overrides_script_tag(src_index_path.read_text(encoding="utf-8", errors="replace"))
+        atomic_write_text(src_index_path, src_index_html)
+        bundled_html, _ = bundle_local_workspace_html(src_index_html, next_src_dir)
+        validation = validate_html_artifact(
+            bundled_html,
+            asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, project_id, h),
+        )
+        if not validation.ok:
+            import shutil as _shutil
+            _shutil.rmtree(next_src_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="可视化微调回写校验未通过：" + "；".join(validation.errors),
+            )
+        nas_path = commit_html_to_nas_version(
+            user.ldap_username, project_id, next_ver, validation.normalized_html
+        )
+        sync_baseline_to_workdir(user.ldap_username, project_id, next_ver)
+    else:
+        try:
+            raw_html = read_nas_version_html(user.ldap_username, project_id, version_num)
+        except FileNotFoundError:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
+
+        patched_html = apply_visual_patches(raw_html, body.patches)
+        validation = validate_html_artifact(
+            patched_html,
+            asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, project_id, h),
+        )
+        if not validation.ok:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="可视化微调回写校验未通过：" + "；".join(validation.errors),
+            )
+
+        nas_path = commit_html_to_nas_version(
+            user.ldap_username, project_id, next_ver, validation.normalized_html
+        )
+        workdir = get_project_workdir(user.ldap_username, project_id)
+        atomic_write_text(workdir / "index.html", validation.normalized_html)
 
     summary_txt = body.summary.strip() or f"可视化拖拽微调（基于 V{version_num}，修改 {len(body.patches)} 处控件）"
     ver_row = ProjectVersion(

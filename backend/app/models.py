@@ -51,6 +51,11 @@ class Project(Base):
     runs: Mapped[list["Run"]] = relationship(
         back_populates="project", cascade="all, delete-orphan", order_by="Run.created_at"
     )
+    designs: Mapped[list["ProjectDesign"]] = relationship(
+        back_populates="project",
+        cascade="all, delete-orphan",
+        order_by="ProjectDesign.sort_order, ProjectDesign.created_at",
+    )
 
 
 class ProjectVersion(Base):
@@ -162,3 +167,22 @@ class UserSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
+
+
+class ProjectDesign(Base):
+    """Per-project design draft pool (1 Project -> N Design PNGs, Phase 4 US-3)."""
+
+    __tablename__ = "project_designs"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("des"))
+    project_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    image_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    width: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    height: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    project: Mapped["Project"] = relationship(back_populates="designs")

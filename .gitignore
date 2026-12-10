@@ -30,3 +30,6 @@ ProtoForge-v0.01-docker-offline/
 # OS / IDE clutter
 .DS_Store
 Thumbs.db
+
+# Design assets
+assets/local_assets/*

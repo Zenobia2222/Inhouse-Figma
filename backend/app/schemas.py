@@ -206,6 +206,7 @@ class ElementOut(BaseModel):
     description: str
     image_hash: str
     image_url: str
+    file_ext: str = "png"
     creator_ldap: str
     can_edit: bool
     version: int
@@ -350,6 +351,7 @@ class RunCreate(BaseModel):
     private_assets: list[PrivateAssetIn] = Field(default_factory=list, max_length=50)
     target_components: list[TargetComponentIn] = Field(default_factory=list, max_length=50)
     reference_image_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
+    reference_image_hashes: list[str] = Field(default_factory=list, max_length=12)
     base_version: Optional[int] = Field(default=None, ge=0)
     auto_match_elements: bool = True
     profile_id: Optional[str] = Field(default="clinical-dark", max_length=64)
@@ -405,3 +407,20 @@ class RunOut(BaseModel):
     events: list[StandardTraceEvent] = Field(default_factory=list)
     created_at: datetime
     finished_at: Optional[datetime] = None
+
+
+# --- Phase 4: Per-Project Design Pool (US-3) ---
+class ProjectDesignOut(BaseModel):
+    id: str
+    project_id: str
+    name: str
+    image_hash: str
+    width: int
+    height: int
+    sort_order: int = 0
+    image_url: str
+    created_at: datetime
+
+
+class ProjectDesignRename(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)

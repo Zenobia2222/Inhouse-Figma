@@ -17,6 +17,7 @@ from app.config import settings
 ELEMENT_ORIGINAL_MAX_EDGE = 4096
 ELEMENT_DISPLAY_MAX_EDGE = 1024
 ELEMENT_THUMB_MAX_EDGE = 320
+REFERENCE_AI_MAX_EDGE = 1920
 ElementImageVariant = Literal["original", "display", "thumb"]
 
 
@@ -95,6 +96,26 @@ def get_nas_element_image_path(image_hash: str) -> Path:
     if not _SAFE_HASH_RE.match(image_hash):
         raise ValueError("非法的图元图片 Hash")
     return _assert_within(get_nas_elements_dir(), get_nas_elements_dir() / f"{image_hash}.png")
+
+
+def get_nas_element_svg_path(image_hash: str) -> Path:
+    if not _SAFE_HASH_RE.match(image_hash):
+        raise ValueError("非法的图元 SVG Hash")
+    return _assert_within(get_nas_elements_dir(), get_nas_elements_dir() / f"{image_hash}.svg")
+
+
+def resolve_element_asset_path_and_ext(
+    image_hash: str,
+    variant: ElementImageVariant = "original",
+) -> tuple[Path, str]:
+    """Resolve shared element asset path and extension ('png' or 'svg'), preserving PNG backward compatibility."""
+    png_orig = get_nas_element_image_path(image_hash)
+    if png_orig.exists():
+        return get_nas_element_image_variant_path(image_hash, variant=variant), "png"
+    svg_orig = get_nas_element_svg_path(image_hash)
+    if svg_orig.exists():
+        return svg_orig, "svg"
+    return png_orig, "png"
 
 
 def _encode_resized_png(img: Image.Image, max_edge: int) -> bytes:
@@ -193,6 +214,53 @@ def save_immutable_element_image(raw_bytes: bytes) -> tuple[str, Path, int, int,
     return sha, target, width, height, len(png_bytes)
 
 
+_SVG_DANGEROUS_RE = re.compile(
+    r"(<script\b|javascript\s*:|\bon[a-z]+\s*=|<foreignObject\b)",
+    re.IGNORECASE,
+)
+_SVG_ROOT_RE = re.compile(r"<svg\b([^>]*)>", re.IGNORECASE | re.DOTALL)
+_SVG_VIEWBOX_RE = re.compile(
+    r"""viewBox\s*=\s*["']\s*[+-]?\d*\.?\d+[\s,]+[+-]?\d*\.?\d+[\s,]+([+-]?\d*\.?\d+)[\s,]+([+-]?\d*\.?\d+)\s*["']""",
+    re.IGNORECASE,
+)
+_SVG_WIDTH_RE = re.compile(r"""\bwidth\s*=\s*["']\s*(\d+(?:\.\d+)?)""", re.IGNORECASE)
+_SVG_HEIGHT_RE = re.compile(r"""\bheight\s*=\s*["']\s*(\d+(?:\.\d+)?)""", re.IGNORECASE)
+
+
+def save_immutable_element_svg(raw_bytes: bytes) -> tuple[str, Path, int, int, int]:
+    """Validate and store an immutable SHA-256 .svg element asset in NAS."""
+    try:
+        svg_text = raw_bytes.decode("utf-8-sig").strip()
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"SVG 文件编码非法，请提供 UTF-8 编码的 SVG: {exc}")
+
+    root_match = _SVG_ROOT_RE.search(svg_text)
+    if not root_match or "</svg>" not in svg_text.lower():
+        raise ValueError("非法的 SVG 文件：缺少 <svg> 根元素或闭合标签")
+    if _SVG_DANGEROUS_RE.search(svg_text):
+        raise ValueError("SVG 包含不安全的脚本或事件属性（<script>/on*/javascript:），已拒绝入库")
+
+    attrs = root_match.group(1)
+    width, height = 256, 256
+    wm = _SVG_WIDTH_RE.search(attrs)
+    hm = _SVG_HEIGHT_RE.search(attrs)
+    if wm and hm:
+        width = max(1, min(4096, int(round(float(wm.group(1))))))
+        height = max(1, min(4096, int(round(float(hm.group(1))))))
+    else:
+        vb = _SVG_VIEWBOX_RE.search(attrs)
+        if vb:
+            width = max(1, min(4096, int(round(float(vb.group(1))))))
+            height = max(1, min(4096, int(round(float(vb.group(2))))))
+
+    svg_bytes = svg_text.encode("utf-8")
+    sha = hashlib.sha256(svg_bytes).hexdigest()
+    target = get_nas_element_svg_path(sha)
+    if not target.exists():
+        atomic_write_bytes(target, svg_bytes)
+    return sha, target, width, height, len(svg_bytes)
+
+
 def get_nas_project_versions_dir(user_ldap: str, project_id: str) -> Path:
     u = _assert_safe_segment(user_ldap, "user_ldap")
     p = _assert_safe_segment(project_id, "project_id")
@@ -224,25 +292,94 @@ def commit_html_to_nas_version(
     return target
 
 
+def get_nas_version_src_dir(user_ldap: str, project_id: str, version_num: int) -> Path:
+    if version_num < 1:
+        raise ValueError("版本号必须 >= 1")
+    vdir = get_nas_project_versions_dir(user_ldap, project_id)
+    return _assert_within(vdir, vdir / f"v{version_num}" / "src")
+
+
+def has_modular_workspace_sources(workdir: Path) -> bool:
+    """Detect whether workdir uses Phase 4 modular multi-screen layout (state.js / views/ / modals/)."""
+    if not (workdir / "index.html").is_file():
+        return False
+    if (workdir / "state.js").is_file():
+        return True
+    for sub in ("views", "modals"):
+        d = workdir / sub
+        if d.is_dir() and any(p.is_file() and p.suffix.lower() in (".js", ".css") for p in d.rglob("*")):
+            return True
+    return False
+
+
+def _clear_workdir_sources(workdir: Path) -> None:
+    """Remove all generated source files/subdirs in workdir while preserving .context/."""
+    for entry in list(workdir.iterdir()):
+        if entry.name == ".context":
+            continue
+        try:
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink()
+        except Exception:
+            pass
+
+
+def _copy_tree_filtered(src_root: Path, dst_root: Path) -> None:
+    """Copy modular source tree while excluding .context/, __pycache__/, and hidden dotfiles."""
+    dst_root.mkdir(parents=True, exist_ok=True)
+    for item in src_root.iterdir():
+        if item.name in (".context", "__pycache__") or item.name.startswith("."):
+            continue
+        target = dst_root / item.name
+        if item.is_dir():
+            _copy_tree_filtered(item, target)
+        elif item.is_file():
+            shutil.copy2(item, target)
+
+
+def commit_workspace_src_to_nas_version(
+    user_ldap: str, project_id: str, version_num: int, workdir: Path
+) -> Path:
+    """Atomically snapshot modular multi-screen source tree to NAS versions/v{N}/src/."""
+    dst = get_nas_version_src_dir(user_ldap, project_id, version_num)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    staging = dst.parent / f".tmp_src_{os.getpid()}_{version_num}"
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    _copy_tree_filtered(workdir, staging)
+    if dst.exists():
+        shutil.rmtree(dst, ignore_errors=True)
+    os.replace(staging, dst)
+    return dst
+
+
+def copy_nas_version_src(
+    user_ldap: str, project_id: str, from_version: int, to_version: int
+) -> Optional[Path]:
+    """Copy versions/v{from}/src/ -> versions/v{to}/src/ if modular sources exist."""
+    src = get_nas_version_src_dir(user_ldap, project_id, from_version)
+    if not (src.is_dir() and (src / "index.html").is_file()):
+        return None
+    return commit_workspace_src_to_nas_version(user_ldap, project_id, to_version, src)
+
+
 def sync_baseline_to_workdir(user_ldap: str, project_id: str, baseline_version: int) -> Path:
-    """Synchronize NAS baseline version into fixed local SSD workdir before running."""
+    """
+    Synchronize NAS baseline version into fixed local SSD workdir before running.
+    - Multi-screen versions with `versions/v{N}/src/` restore the full modular source tree.
+    - Single-page / legacy versions restore `versions/v{N}/index.html` only (Phase 3 behavior).
+    """
     workdir = get_project_workdir(user_ldap, project_id)
-    index_path = workdir / "index.html"
-    # Remove any stale standalone CSS/JS files left over from V1 four-file creation so iterative
-    # revisions NEVER accidentally edit an unlinked styles.css / app.js / data.js!
-    for stale_name in ("styles.css", "data.js", "app.js"):
-        stale_file = workdir / stale_name
-        if stale_file.exists():
-            try:
-                stale_file.unlink()
-            except Exception:
-                pass
+    _clear_workdir_sources(workdir)
     if baseline_version > 0:
-        nas_html = read_nas_version_html(user_ldap, project_id, baseline_version)
-        atomic_write_text(index_path, nas_html)
-    else:
-        if index_path.exists():
-            index_path.unlink()
+        nas_src = get_nas_version_src_dir(user_ldap, project_id, baseline_version)
+        if nas_src.is_dir() and (nas_src / "index.html").is_file():
+            _copy_tree_filtered(nas_src, workdir)
+        else:
+            nas_html = read_nas_version_html(user_ldap, project_id, baseline_version)
+            atomic_write_text(workdir / "index.html", nas_html)
     return workdir
 
 
@@ -280,19 +417,30 @@ def get_nas_deconstruct_asset_path(
     return _assert_within(base, base / f"{image_hash}.png")
 
 
+def resolve_project_asset_image_path_and_ext(
+    user_ldap: str,
+    project_id: str,
+    image_hash: str,
+    variant: ElementImageVariant = "original",
+) -> tuple[Path, str]:
+    """Resolve project-private crop PNG first, then shared element PNG/SVG, returning (path, ext)."""
+    if not _SAFE_HASH_RE.match(image_hash):
+        raise ValueError("非法的图元图片 Hash")
+    crop_path = get_nas_deconstruct_asset_path(user_ldap, project_id, "crops", image_hash)
+    if crop_path.exists():
+        return crop_path, "png"
+    return resolve_element_asset_path_and_ext(image_hash, variant=variant)
+
+
 def resolve_project_asset_image_path(
     user_ldap: str,
     project_id: str,
     image_hash: str,
     variant: ElementImageVariant = "original",
 ) -> Path:
-    """Resolve ./assets/<hash>.png from project-private crops first, then shared elements."""
-    if not _SAFE_HASH_RE.match(image_hash):
-        raise ValueError("非法的图元图片 Hash")
-    crop_path = get_nas_deconstruct_asset_path(user_ldap, project_id, "crops", image_hash)
-    if crop_path.exists():
-        return crop_path
-    return get_nas_element_image_variant_path(image_hash, variant=variant)
+    """Resolve ./assets/<hash>.(png|svg) from project-private crops first, then shared elements."""
+    path, _ = resolve_project_asset_image_path_and_ext(user_ldap, project_id, image_hash, variant=variant)
+    return path
 
 
 def _annotate_layout_hierarchy(items: list[dict]) -> None:
@@ -365,17 +513,38 @@ def _extract_canvas_skeleton(ref_png_path: Path) -> dict | None:
         return None
 
 
+def _write_ai_reference_copy(src_png: Path, dst_png: Path, max_edge: int = REFERENCE_AI_MAX_EDGE) -> tuple[int, int, int, int]:
+    """Copy reference PNG for AI reading, downscaling to <= max_edge if larger while preserving NAS 4K original."""
+    with Image.open(src_png) as im:
+        im.load()
+        orig_w, orig_h = im.size
+        if max(orig_w, orig_h) <= max_edge:
+            shutil.copy2(src_png, dst_png)
+            return orig_w, orig_h, orig_w, orig_h
+        scale = max_edge / float(max(orig_w, orig_h))
+        ai_w = max(1, int(round(orig_w * scale)))
+        ai_h = max(1, int(round(orig_h * scale)))
+        work = im if im.mode in ("RGB", "RGBA") else im.convert("RGBA")
+        resized = work.resize((ai_w, ai_h), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        resized.save(buf, format="PNG", compress_level=4)
+        atomic_write_bytes(dst_png, buf.getvalue())
+        return orig_w, orig_h, ai_w, ai_h
+
+
 def prepare_run_element_snapshot(
     user_ldap: str,
     project_id: str,
     run_id: str,
     elements: Iterable[dict],
     reference_image_hash: Optional[str] = None,
+    reference_images: Optional[list[dict]] = None,
 ) -> tuple[Path, dict]:
     """
-    Snapshot selected elements (shared or project-private crops) into:
+    Snapshot selected elements (shared PNG/SVG or project-private crops) and reference designs into:
       <workdir>/.context/elements/manifest.json
-      <workdir>/.context/elements/<hash>.png
+      <workdir>/.context/elements/<hash>.<png|svg>
+      <workdir>/.context/elements/ref_01.png, ref_02.png, ...
     Isolated from subsequent edits or soft-deletes in the shared library.
     """
     workdir = get_project_workdir(user_ldap, project_id)
@@ -388,12 +557,13 @@ def prepare_run_element_snapshot(
     for item in elements:
         img_hash = (item.get("image_hash") or "").strip()
         has_image = bool(img_hash) and item.get("source") != "canvas_target"
-        local_rel = f".context/elements/{img_hash}.png" if has_image else None
+        file_ext = "png"
         if has_image:
-            src_png = resolve_project_asset_image_path(user_ldap, project_id, img_hash)
-            dst_png = ctx_dir / f"{img_hash}.png"
-            if src_png.exists():
-                shutil.copy2(src_png, dst_png)
+            src_asset, file_ext = resolve_project_asset_image_path_and_ext(user_ldap, project_id, img_hash)
+            dst_asset = ctx_dir / f"{img_hash}.{file_ext}"
+            if src_asset.exists():
+                shutil.copy2(src_asset, dst_asset)
+        local_rel = f".context/elements/{img_hash}.{file_ext}" if has_image else None
         entry = {
             "element_id": item["element_id"],
             "source": item.get("source", "shared"),
@@ -407,24 +577,60 @@ def prepare_run_element_snapshot(
             "base_height": item.get("base_height"),
             "bbox_rel": item.get("bbox_rel"),
             "image_hash": img_hash or None,
+            "file_ext": file_ext if has_image else None,
             "local_path": local_rel,
             "local_image_path": local_rel,
-            "export_asset_path": f"./assets/{img_hash}.png" if has_image else None,
+            "export_asset_path": f"./assets/{img_hash}.{file_ext}" if has_image else None,
         }
         manifest_items.append(entry)
 
     _annotate_layout_hierarchy(manifest_items)
 
     manifest: dict = {"run_id": run_id, "elements": manifest_items}
-    if reference_image_hash and _SAFE_HASH_RE.match(reference_image_hash):
-        src_ref = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", reference_image_hash)
-        if src_ref.exists():
-            dst_ref = ctx_dir / "reference_design.png"
-            shutil.copy2(src_ref, dst_ref)
-            manifest["reference_image_path"] = ".context/elements/reference_design.png"
-            skeleton = _extract_canvas_skeleton(dst_ref)
+
+    # Merge reference_images list with legacy single reference_image_hash (preserving order, deduped)
+    merged_refs: list[dict] = []
+    seen_hashes: set[str] = set()
+    for ref in (reference_images or []):
+        h = (ref.get("image_hash") or "").strip().lower()
+        if h and _SAFE_HASH_RE.match(h) and h not in seen_hashes:
+            seen_hashes.add(h)
+            merged_refs.append({"image_hash": h, "name": (ref.get("name") or "").strip()})
+    if reference_image_hash:
+        h = reference_image_hash.strip().lower()
+        if _SAFE_HASH_RE.match(h) and h not in seen_hashes:
+            seen_hashes.add(h)
+            merged_refs.insert(0, {"image_hash": h, "name": "主设计稿"})
+
+    mounted_refs: list[dict] = []
+    for idx, ref in enumerate(merged_refs, start=1):
+        h = ref["image_hash"]
+        src_ref = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", h)
+        if not src_ref.exists():
+            continue
+        rel_name = "reference_design.png" if idx == 1 else f"ref_{idx:02d}.png"
+        dst_ref = ctx_dir / rel_name
+        orig_w, orig_h, ai_w, ai_h = _write_ai_reference_copy(src_ref, dst_ref)
+        mounted_refs.append(
+            {
+                "index": idx,
+                "name": ref["name"] or f"设计稿 {idx}",
+                "image_hash": h,
+                "path": f".context/elements/{rel_name}",
+                "orig_width": orig_w,
+                "orig_height": orig_h,
+                "ai_width": ai_w,
+                "ai_height": ai_h,
+            }
+        )
+        if idx == 1:
+            manifest["reference_image_path"] = f".context/elements/{rel_name}"
+            skeleton = _extract_canvas_skeleton(src_ref)
             if skeleton:
                 manifest["canvas_skeleton"] = skeleton
+
+    if mounted_refs:
+        manifest["reference_images"] = mounted_refs
 
     manifest_path = ctx_dir / "manifest.json"
     atomic_write_text(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2))

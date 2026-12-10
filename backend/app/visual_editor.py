@@ -209,3 +209,115 @@ def apply_visual_patches(raw_html: str, patches: list[VisualPatchOp]) -> str:
         html = f"{style_tag}\n{html}"
 
     return html
+
+
+_VISUAL_OVERRIDES_STATE_RE = re.compile(
+    r"/\*\s*PF_VISUAL_OVERRIDES_JSON_START\s+([\s\S]*?)\s+PF_VISUAL_OVERRIDES_JSON_END\s*\*/"
+)
+
+
+def build_visual_overrides_script(patches: list[VisualPatchOp], existing_js: str = "") -> str:
+    """
+    Generate or merge a self-contained `visual_overrides.js` for modular multi-screen `src/` projects.
+    Preserves modular source isolation (views/*.js, modals/*.js) while applying CSS position/resize
+    and DOM text/reorder overrides cleanly at runtime (including dynamically rendered modals).
+    """
+    import json as _json
+
+    state: dict = {"css": {}, "dom": []}
+    if existing_js:
+        m = _VISUAL_OVERRIDES_STATE_RE.search(existing_js)
+        if m:
+            try:
+                loaded = _json.loads(m.group(1))
+                if isinstance(loaded, dict):
+                    state["css"] = dict(loaded.get("css") or {})
+                    state["dom"] = list(loaded.get("dom") or [])
+            except Exception:
+                pass
+
+    css_rules: dict[str, dict[str, str]] = state["css"]
+    dom_ops: list[dict] = state["dom"]
+
+    for op in patches:
+        if op.pf_id.startswith("pf_dyn_") and op.component_name:
+            safe_cn = op.component_name.replace("\\", "").replace('"', "").strip()
+            selector = f'[data-pf-component="{safe_cn}"]' if safe_cn else f'[data-pf-id="{op.pf_id}"]'
+        else:
+            selector = f'[data-pf-id="{op.pf_id}"]'
+        props = css_rules.setdefault(selector, {})
+        if op.dx is not None or op.dy is not None:
+            dx = op.dx or 0
+            dy = op.dy or 0
+            if dx != 0 or dy != 0:
+                props["position"] = "relative !important"
+                props["transform"] = f"translate({dx}px, {dy}px) !important"
+                props["z-index"] = "10"
+            else:
+                props.pop("transform", None)
+        if op.width is not None:
+            props["width"] = f"{op.width}px !important"
+            props["max-width"] = "none !important"
+        if op.height is not None:
+            props["height"] = f"{op.height}px !important"
+        if op.text is not None or (op.reorder_delta is not None and op.reorder_delta != 0):
+            dom_ops.append(
+                {
+                    "selector": selector,
+                    "text": op.text,
+                    "reorder_delta": op.reorder_delta,
+                }
+            )
+
+    css_text = _serialize_override_rules(css_rules)
+    state_json = _json.dumps(state, ensure_ascii=False)
+    css_json = _json.dumps(css_text, ensure_ascii=False)
+    dom_json = _json.dumps(dom_ops, ensure_ascii=False)
+
+    return (
+        "/* ProtoForge Modular Visual Overrides (auto-maintained; preserves src/ isolation) */\n"
+        f"/* PF_VISUAL_OVERRIDES_JSON_START {state_json} PF_VISUAL_OVERRIDES_JSON_END */\n"
+        "(function() {\n"
+        "  if (window.__PF_VISUAL_OVERRIDES_INSTALLED__) return;\n"
+        "  window.__PF_VISUAL_OVERRIDES_INSTALLED__ = true;\n"
+        f"  var CSS_TEXT = {css_json};\n"
+        f"  var DOM_OPS = {dom_json};\n"
+        "  function applyOverrides() {\n"
+        "    var styleEl = document.getElementById('pf-visual-overrides');\n"
+        "    if (!styleEl) {\n"
+        "      styleEl = document.createElement('style');\n"
+        "      styleEl.id = 'pf-visual-overrides';\n"
+        "      (document.head || document.documentElement).appendChild(styleEl);\n"
+        "    }\n"
+        "    if (styleEl.textContent !== CSS_TEXT) styleEl.textContent = CSS_TEXT;\n"
+        "    for (var i = 0; i < DOM_OPS.length; i++) {\n"
+        "      var op = DOM_OPS[i];\n"
+        "      var el = document.querySelector(op.selector);\n"
+        "      if (!el) continue;\n"
+        "      if (op.text !== null && op.text !== undefined && el.getAttribute('data-pf-text-applied') !== String(i)) {\n"
+        "        el.textContent = op.text;\n"
+        "        el.setAttribute('data-pf-text-applied', String(i));\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "  if (document.readyState === 'loading') {\n"
+        "    document.addEventListener('DOMContentLoaded', applyOverrides);\n"
+        "  } else {\n"
+        "    applyOverrides();\n"
+        "  }\n"
+        "  if (typeof MutationObserver !== 'undefined') {\n"
+        "    var obs = new MutationObserver(function() { applyOverrides(); });\n"
+        "    obs.observe(document.documentElement, { childList: true, subtree: true });\n"
+        "  }\n"
+        "})();\n"
+    )
+
+
+def ensure_visual_overrides_script_tag(index_html: str) -> str:
+    """Ensure `src/index.html` loads `./visual_overrides.js` right before </body>."""
+    if re.search(r"visual_overrides\.js", index_html, re.IGNORECASE):
+        return index_html
+    tag = '<script src="./visual_overrides.js"></script>'
+    if re.search(r"</body>", index_html, re.IGNORECASE):
+        return re.sub(r"</body>", lambda _: f"  {tag}\n</body>", index_html, count=1, flags=re.IGNORECASE)
+    return f"{index_html}\n{tag}\n"

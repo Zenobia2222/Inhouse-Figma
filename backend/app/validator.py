@@ -40,9 +40,9 @@ _EXTERNAL_CSS_URL_RE = re.compile(
     r"url\(\s*['\"]?\s*(https?:|//)[^'\"\s)]+", re.IGNORECASE
 )
 
-# Extract referenced immutable element hashes (either ./assets/<hash>.png or .context/elements/<hash>.png)
+# Extract referenced immutable element hashes (either ./assets/<hash>.(png|svg) or .context/elements/<hash>.(png|svg))
 _ELEMENT_ASSET_RE = re.compile(
-    r"(?:\./assets/|assets/|\.context/elements/|/api/elements/assets/)([a-f0-9]{64})\.png",
+    r"(?:\./assets/|assets/|\.context/elements/|/api/elements/assets/)([a-f0-9]{64})\.(png|svg)",
     re.IGNORECASE,
 )
 
@@ -57,14 +57,15 @@ class ValidationResult:
 
 
 def normalize_asset_paths(html: str) -> tuple[str, list[str]]:
-    """Normalize any reference to element PNGs into canonical ./assets/<hash>.png."""
+    """Normalize any reference to element PNG/SVG assets into canonical ./assets/<hash>.<ext>."""
     found: list[str] = []
 
     def _repl(match: re.Match[str]) -> str:
         h = match.group(1).lower()
+        ext = match.group(2).lower()
         if h not in found:
             found.append(h)
-        return f"./assets/{h}.png"
+        return f"./assets/{h}.{ext}"
 
     normalized = _ELEMENT_ASSET_RE.sub(_repl, html)
     return normalized, found
@@ -325,10 +326,13 @@ def build_preview_html(
     result = normalized
     for h in all_hashes:
         try:
-            png_path = asset_resolver(h)
-            if png_path.exists():
-                b64 = base64.b64encode(png_path.read_bytes()).decode("ascii")
-                data_uri = f"data:image/png;base64,{b64}"
+            asset_path = asset_resolver(h)
+            if asset_path.exists():
+                is_svg = asset_path.suffix.lower() == ".svg"
+                mime = "image/svg+xml" if is_svg else "image/png"
+                b64 = base64.b64encode(asset_path.read_bytes()).decode("ascii")
+                data_uri = f"data:{mime};base64,{b64}"
+                result = result.replace(f"./assets/{h}.svg", data_uri)
                 result = result.replace(f"./assets/{h}.png", data_uri)
         except Exception:
             continue
@@ -375,9 +379,10 @@ def build_offline_export_package(
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("index.html", export_html.encode("utf-8"))
         for h in all_hashes:
-            png_path = asset_resolver(h)
-            if png_path.exists():
-                zf.write(png_path, arcname=f"assets/{h}.png")
+            asset_path = asset_resolver(h)
+            if asset_path.exists():
+                ext = "svg" if asset_path.suffix.lower() == ".svg" else "png"
+                zf.write(asset_path, arcname=f"assets/{h}.{ext}")
     return (
         buf.getvalue(),
         "application/zip",

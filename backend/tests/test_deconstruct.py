@@ -405,7 +405,7 @@ async def test_f24_clinical_presets_three_tier_variants_and_self_heal():
     try:
         all_elems = (await zhangsan.get("/api/elements")).json()
         presets = [e for e in all_elems if e["is_preset"]]
-        assert len(presets) == 8
+        assert len(presets) == 16
 
         clinical = (await zhangsan.get("/api/elements", params={"category": "临床场景"})).json()
         assert len(clinical) == 8

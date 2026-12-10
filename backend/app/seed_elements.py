@@ -10,10 +10,13 @@ from app.models import SharedElement
 from app.storage import (
     get_nas_element_image_path,
     get_nas_element_image_variant_path,
+    get_nas_element_svg_path,
     save_immutable_element_image,
+    save_immutable_element_svg,
 )
 
 CLINICAL_PRESET_ASSETS_DIR = Path(__file__).resolve().parent / "preset_assets" / "clinical"
+MRI_PRESET_ASSETS_DIR = Path(__file__).resolve().parent / "preset_assets" / "mri_auto_protocol"
 
 
 def _draw_rounded_rect(draw: ImageDraw.ImageDraw, xy, radius, fill=None, outline=None, width=1):
@@ -285,26 +288,117 @@ CLINICAL_PRESET_ELEMENTS = [
 ]
 
 
-def _load_preset_png_bytes(spec: dict) -> bytes:
+MRI_PRESET_ELEMENTS: list[dict] = [
+    {
+        "asset_dir": "mri_auto_protocol",
+        "asset_file": "uih_logo.svg",
+        "name": "联影Logo（矢量SVG）",
+        "category": "MRI自动方案",
+        "description": "联影医疗顶部工作站栏官方矢量品牌 Logo，仅通过 <img src> 引用，严禁复制 SVG 源码。",
+        "appearance_desc": "简洁高对比度联影品牌矢量标识，位于工作站顶部导航栏最左侧。",
+        "effect_desc": "保持原始宽高比，建议高度 18~24px，使用 <img src='./assets/<hash>.svg'> 直接引用。",
+        "interaction_desc": "静态品牌标识或点击返回工作站主视图。",
+    },
+    {
+        "asset_dir": "mri_auto_protocol",
+        "asset_file": "brain_icon.svg",
+        "name": "自动方案脑部图标（矢量SVG）",
+        "category": "MRI自动方案",
+        "description": "PR 自动小屏已加载方案卡片中的蓝色大脑矢量图标，仅通过 <img src> 引用。",
+        "appearance_desc": "蓝色科技感大脑轮廓矢量图标，用于标识头颅 MRI 自动加载方案卡片。",
+        "effect_desc": "保持原始比例居中展示在方案卡片左侧图标区，严禁抄录 SVG 源码。",
+        "interaction_desc": "随自动方案卡片整体展示，用于直观区分检查部位。",
+    },
+    {
+        "asset_dir": "mri_auto_protocol",
+        "asset_file": "operator_avatar.png",
+        "name": "技师头像",
+        "category": "MRI自动方案",
+        "description": "顶部工作站栏右侧当前操作技师圆形头像贴图（@2x 透明切图）。",
+        "appearance_desc": "圆形技师肖像头像，尺寸约 28~32px，位于顶栏最右侧操作员菜单入口。",
+        "effect_desc": "使用 border-radius: 50% 与 object-fit: cover 渲染。",
+        "interaction_desc": "点击展开操作员下拉菜单（包含「自动流程配置」等入口）。",
+    },
+    {
+        "asset_dir": "mri_auto_protocol",
+        "asset_file": "folder_art.png",
+        "name": "规则库文件夹贴图",
+        "category": "MRI自动方案",
+        "description": "规则库（文件夹层）卡片主视觉文件夹图标（@2x 透明切图）。",
+        "appearance_desc": "立体浅蓝灰质感文件夹图形，用于规则库网格视图中的每个规则目录卡片。",
+        "effect_desc": "保持透明背景与原始比例居中呈现，悬停时轻微高亮或浮起。",
+        "interaction_desc": "双击文件夹卡片钻取进入对应的「规则库（规则层）」子视图。",
+    },
+    {
+        "asset_dir": "mri_auto_protocol",
+        "asset_file": "rule_file_art.png",
+        "name": "规则文件卡片贴图",
+        "category": "MRI自动方案",
+        "description": "规则库（规则层）中每条自动加载规则卡片的主视觉图标（@2x 透明切图）。",
+        "appearance_desc": "带协议清单视觉元素的浅色调卡片文档图标，用于规则库规则层展示。",
+        "effect_desc": "透明背景居中呈现，下方配规则名称与协议数量标签（如 N 条协议）。",
+        "interaction_desc": "点击选中规则，双击或点击编辑按钮打开「规则创建_编辑窗口」。",
+    },
+    {
+        "asset_dir": "mri_auto_protocol",
+        "asset_file": "patient_grandma_cutout.png",
+        "name": "患者朱蒂单独抠图",
+        "category": "MRI自动方案",
+        "description": "PR 界面（自动小屏）右侧患者立绘/人像透明抠图素材（@2x 透明切图）。",
+        "appearance_desc": "老年女性患者半身透明抠图人像，用于自动小屏患者卡片视觉区。",
+        "effect_desc": "保持透明背景，使用 object-fit: contain 对齐卡片底部或右侧。",
+        "interaction_desc": "随当前选中患者展示，切换患者时保持布局稳定。",
+    },
+    {
+        "asset_dir": "mri_auto_protocol",
+        "asset_file": "anatomy_body.jpg",
+        "name": "人体扫描轮廓底图",
+        "category": "MRI自动方案",
+        "description": "PR 界面（手动全屏）左侧全身解剖轮廓底图，用于 15 个检查部位交互选择。",
+        "appearance_desc": "浅灰白通透质感的全身人体解剖立绘底图（含头颈胸腹盆四肢轮廓）。",
+        "effect_desc": "按原比例置于手动全屏人体区域居中；如容器为深/浅灰底可配合柔和渐变遮罩或 mix-blend-mode 融合边缘，并与「人体部位蓝光高亮层」叠加对齐。",
+        "interaction_desc": "在人体对应部位叠加透明热区按钮，点击不同部位联动切换蓝光高亮位置与右侧协议列表。",
+    },
+    {
+        "asset_dir": "mri_auto_protocol",
+        "asset_file": "anatomy_blue_glow.png",
+        "name": "人体部位蓝光高亮层",
+        "category": "MRI自动方案",
+        "description": "PR 界面（手动全屏）人体选中部位的径向蓝色光晕叠加素材（黑底光效图）。",
+        "appearance_desc": "纯黑背景上的柔和深蓝径向光晕图，用于模拟 MRI 检查部位选中时的发光高亮效果。",
+        "effect_desc": "【重要叠加规则】此素材为黑底光效图，严禁直接显示黑色方框！必须绝对定位叠加在「人体扫描轮廓底图」上方，并设置 mix-blend-mode: screen（或 lighter）配合 pointer-events: none 与平滑位置过渡，随选中部位移动到对应解剖区域。",
+        "interaction_desc": "点击人体不同部位热区时，动态移动该蓝光层的 top/left 坐标以高亮当前选中部位。",
+    },
+]
+
+
+def _load_preset_bytes(spec: dict) -> tuple[bytes, bool]:
     asset_file = spec.get("asset_file")
     if asset_file:
-        path = CLINICAL_PRESET_ASSETS_DIR / asset_file
-        return path.read_bytes()
-    return _render_schematic(spec["kind"])
+        base_dir = MRI_PRESET_ASSETS_DIR if spec.get("asset_dir") == "mri_auto_protocol" else CLINICAL_PRESET_ASSETS_DIR
+        path = base_dir / asset_file
+        return path.read_bytes(), path.suffix.lower() == ".svg"
+    return _render_schematic(spec["kind"]), False
+
+
+def _save_preset_asset(raw_bytes: bytes, is_svg: bool) -> tuple[str, Path, int, int, int]:
+    if is_svg:
+        return save_immutable_element_svg(raw_bytes)
+    return save_immutable_element_image(raw_bytes)
 
 
 async def seed_preset_elements(session: AsyncSession) -> None:
     res = await session.execute(
         select(SharedElement).where(SharedElement.is_preset == True)  # noqa: E712
     )
-    active_specs = CLINICAL_PRESET_ELEMENTS
+    active_specs = CLINICAL_PRESET_ELEMENTS + MRI_PRESET_ELEMENTS
     active_names = {spec["name"] for spec in active_specs}
     by_name: dict[str, SharedElement] = {}
     dirty = False
 
     for el in res.scalars().all():
         if el.name not in active_names:
-            # Retire legacy schematic presets cleanly so only the 8 clinical presets remain active
+            # Retire legacy schematic presets cleanly so only active clinical & MRI presets remain
             if not el.is_deleted:
                 el.is_deleted = True
                 dirty = True
@@ -312,6 +406,7 @@ async def seed_preset_elements(session: AsyncSession) -> None:
         by_name[el.name] = el
 
     for spec in active_specs:
+        is_svg_spec = str(spec.get("asset_file", "")).lower().endswith(".svg")
         existing_el = by_name.get(spec["name"])
         if existing_el is not None:
             if existing_el.is_deleted:
@@ -319,13 +414,17 @@ async def seed_preset_elements(session: AsyncSession) -> None:
                 dirty = True
             needs_heal = False
             try:
-                orig_path = get_nas_element_image_path(existing_el.image_hash)
+                orig_path = (
+                    get_nas_element_svg_path(existing_el.image_hash)
+                    if is_svg_spec
+                    else get_nas_element_image_path(existing_el.image_hash)
+                )
                 needs_heal = not orig_path.exists()
             except ValueError:
                 needs_heal = True
             if needs_heal:
-                png_bytes = _load_preset_png_bytes(spec)
-                img_hash, nas_path, w, h, _ = save_immutable_element_image(png_bytes)
+                raw_bytes, is_svg = _load_preset_bytes(spec)
+                img_hash, nas_path, w, h, _ = _save_preset_asset(raw_bytes, is_svg)
                 existing_el.image_hash = img_hash
                 existing_el.nas_image_path = str(nas_path)
                 if not existing_el.base_width:
@@ -333,8 +432,8 @@ async def seed_preset_elements(session: AsyncSession) -> None:
                 if not existing_el.base_height:
                     existing_el.base_height = h
                 dirty = True
-            else:
-                # Ensure display & thumb variants exist for already-seeded presets
+            elif not is_svg_spec:
+                # Ensure display & thumb variants exist for already-seeded raster presets
                 get_nas_element_image_variant_path(existing_el.image_hash, "display")
                 get_nas_element_image_variant_path(existing_el.image_hash, "thumb")
 
@@ -345,8 +444,8 @@ async def seed_preset_elements(session: AsyncSession) -> None:
                     dirty = True
             continue
 
-        png_bytes = _load_preset_png_bytes(spec)
-        img_hash, nas_path, w, h, _ = save_immutable_element_image(png_bytes)
+        raw_bytes, is_svg = _load_preset_bytes(spec)
+        img_hash, nas_path, w, h, _ = _save_preset_asset(raw_bytes, is_svg)
         el = SharedElement(
             name=spec["name"],
             category=spec["category"],
