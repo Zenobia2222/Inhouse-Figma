@@ -321,3 +321,89 @@ async def test_m2_run_manager_dual_track_and_revert_note_integration():
         assert "回退至 V1" in captured[2].pending_revert_note
     finally:
         await client.aclose()
+
+
+def test_deconstruct_visual_asset_scope_empty_and_min_size_and_svg_sheet(tmp_path):
+    """Stage 1: empty items [] allowed, <20x20px icons filtered, SVG assets included in contact sheet."""
+    from app.deconstruct import (
+        DEFAULT_DC_GUIDANCE_PROMPT,
+        _build_catalog_contact_sheet,
+        _validate_extracted_items,
+    )
+    from app.storage import save_immutable_element_svg
+
+    assert "明确不提取" in DEFAULT_DC_GUIDANCE_PROMPT
+    assert "20×20px" in DEFAULT_DC_GUIDANCE_PROMPT
+
+    # 1) Empty items [] is valid for pure form/button dialogs
+    items_empty, warns_empty = _validate_extracted_items('{"items": []}', 1920, 1080)
+    assert items_empty == []
+    assert any("Demo" in w for w in warns_empty)
+
+    # 2) <20x20px fragments filtered while >=20x20px visual assets kept
+    payload = (
+        '{"items": ['
+        '{"name": "极小关闭叉", "category": "通用控件", "bbox": [10, 10, 24, 24]},'
+        '{"name": "脑部MRI影像", "category": "临床场景", "bbox": [100, 100, 500, 480]}'
+        ']}'
+    )
+    items, warns = _validate_extracted_items(payload, 1920, 1080, vision_w=1920, vision_h=1080)
+    assert len(items) == 1
+    assert items[0]["name"] == "脑部MRI影像"
+    assert any("20×20px" in w for w in warns)
+
+    # 3) SVG preset asset is indexed into contact sheet ref_map instead of silently skipped
+    svg_bytes = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="24" fill="#38bdf8"/></svg>'
+    svg_hash, _, _, _, _ = save_immutable_element_svg(svg_bytes)
+    sheet_bytes, ref_map = _build_catalog_contact_sheet(
+        [{"id": "el_svg_test", "name": "脑部SVG图标", "image_hash": svg_hash}],
+        max_items=24,
+    )
+    assert sheet_bytes is not None and len(sheet_bytes) > 100
+    assert "el_svg_test" in ref_map
+
+
+def test_v0_reconstruction_disables_profile_and_preserves_dynamic_runtime_spec(tmp_path):
+    """Stage 2: design reconstruction disables style profile; custom extra_prompt preserves dynamic viewport & multi-screen spec."""
+    from app.runners.base import AgentRunContext
+    from app.runners.cc_cli import _build_cc_prompt
+
+    ctx = AgentRunContext(
+        run_id="run_v0_test",
+        project_id="prj_v0_test",
+        user_ldap="alice",
+        project_dir=tmp_path,
+        prompt="1:1 还原该静态界面",
+        session_id=None,
+        pending_revert_note=None,
+        baseline_version=0,
+        viewport_width=1440,
+        viewport_height=900,
+        extra_prompt="自定义业务规则：文字字号清晰对齐。",
+        early_stop=True,
+        generation_mode="multi_screen",
+        profile_id="clinical-dark",
+        profile_skill_prompt="UNIQUE_STYLE_PROFILE_SHOULD_NOT_APPEAR",
+        elements_manifest={
+            "reference_image_path": ".context/elements/reference_design.png",
+            "canvas_skeleton": {
+                "width": 3840,
+                "height": 2400,
+                "palette_samples": {
+                    "top_bg": "#0b1220",
+                    "top_left_bg": "#0b1220",
+                    "mid_bg": "#1e293b",
+                    "bottom_bg": "#0f172a",
+                },
+            },
+            "elements": [],
+        },
+    )
+    prompt = _build_cc_prompt(ctx)
+    assert "UNIQUE_STYLE_PROFILE_SHOULD_NOT_APPEAR" not in prompt
+    assert "已自动禁用外部风格包" in prompt
+    assert "自定义业务规则：文字字号清晰对齐。" in prompt
+    assert "1440×900" in prompt
+    assert "多屏模块化模式" in prompt
+    assert "至多 1 次快速定向修复" in prompt
+    assert "仅供参考" in prompt

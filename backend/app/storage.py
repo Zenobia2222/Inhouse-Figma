@@ -143,6 +143,59 @@ def _write_element_variants(sha: str, img: Image.Image) -> None:
             atomic_write_bytes(target, _encode_resized_png(img, max_edge))
 
 
+
+def _rasterize_svg_to_png(svg_path: Path, max_edge: int) -> bytes | None:
+    """Best-effort local rasterization of an SVG file to PNG bytes (cairosvg -> rsvg-convert -> svglib)."""
+    # 1) cairosvg (pure Python API if installed)
+    try:
+        import cairosvg  # type: ignore
+
+        raw_png = cairosvg.svg2png(url=str(svg_path), output_width=max_edge)
+        if raw_png:
+            with Image.open(io.BytesIO(raw_png)) as im:
+                im.load()
+                return _encode_resized_png(im, max_edge)
+    except Exception:
+        pass
+
+    # 2) rsvg-convert CLI (librsvg2-bin on Debian/Linux)
+    try:
+        import shutil as _shutil
+        import subprocess as _subprocess
+
+        rsvg = _shutil.which("rsvg-convert")
+        if rsvg:
+            proc = _subprocess.run(
+                [rsvg, "-w", str(max_edge), "-f", "png", str(svg_path)],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                with Image.open(io.BytesIO(proc.stdout)) as im:
+                    im.load()
+                    return _encode_resized_png(im, max_edge)
+    except Exception:
+        pass
+
+    # 3) svglib + reportlab.graphics.renderPM
+    try:
+        from reportlab.graphics import renderPM  # type: ignore
+        from svglib.svglib import svg2rlg  # type: ignore
+
+        drawing = svg2rlg(str(svg_path))
+        if drawing is not None:
+            raw_png = renderPM.drawToString(drawing, fmt="PNG")
+            if raw_png:
+                with Image.open(io.BytesIO(raw_png)) as im:
+                    im.load()
+                    return _encode_resized_png(im, max_edge)
+    except Exception:
+        pass
+
+    return None
+
+
 def get_nas_element_image_variant_path(
     image_hash: str,
     variant: ElementImageVariant = "original",
@@ -162,6 +215,13 @@ def get_nas_element_image_variant_path(
     if target.exists():
         return target
     if not orig.exists():
+        svg_orig = get_nas_element_svg_path(image_hash)
+        if svg_orig.exists():
+            png_bytes = _rasterize_svg_to_png(svg_orig, max_edge)
+            if png_bytes:
+                atomic_write_bytes(target, png_bytes)
+                return target
+            return svg_orig
         return orig
     try:
         with Image.open(orig) as img:

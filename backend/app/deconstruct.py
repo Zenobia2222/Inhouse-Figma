@@ -25,14 +25,24 @@ MAX_DESIGN_EDGE = 8192
 MAX_DESIGN_PIXELS = 25_000_000
 MAX_ASPECT_RATIO = 5.0
 MAX_EXTRACT_ITEMS = 30
+MIN_EXTRACT_EDGE = 20
 VISION_MAX_EDGE = 1568
 
-DEFAULT_DC_GUIDANCE_PROMPT = """你是一个前端静态设计稿语义组件拆解助手。
-请分析第一张附图（静态设计稿）中的主要业务UI组件块（聚焦约 10–30 个清晰、可交互或结构性的主要组件，例如顶部导航栏、侧边菜单、筛选工具条、单个协议卡片、患者画像、监控视窗、AI助手形象、主操作按钮组等；不要拆解成上百个单个文字或线条碎片）。
+DEFAULT_DC_GUIDANCE_PROMPT = """你是一个前端设计稿「视觉资产提取与图元对齐」助手。
+请分析第一张附图（静态设计稿），只提取以下两类高价值视觉资产（按需提取 0–12 个，宁缺毋滥；若画面中不包含需要裁切的纯视觉资产，直接返回 {"items": []}）：
 
-【粒度与防套娃规则】
-1. 各组件框应尽量互斥，**严禁大容器与内部独立子卡片重复套娃框选**（例如：若已框出单个协议卡片，不要再把整个协议列表外层大容器重复框成一个组件）。
-2. 必须严格框紧目标组件的可见边界（不要把大块空白背景包进去）。"""
+【只提取这两类（白名单）】
+1. 代码难以高质量还原的纯视觉资产：医学影像/照片、主视觉插画、角色/AI 助手形象、发光/光效装饰图、品牌 Logo、复杂独立图形图标（原图尺寸须 >= 20×20px）。
+   - 若医学影像/插画区域叠加了角标文字或局部控件：优先匹配共享图元库中的干净底图；若库中无同款，允许框选裁切该视觉区块（含圆角矩形区域），以保证影像本体不走样。
+2. 与第二张附图（已有共享图元参考图板）及目录在视觉外观上高度同款的可复用资产。
+
+【明确不提取（黑名单）】
+- 普通按钮、按钮组、标签页、徽标、表单输入框/下拉框/复选框、数据表格、纯文字区块、顶部导航栏、侧边菜单、普通纯色或描边卡片容器——这些全部由下游直接用 HTML/CSS 还原，切勿裁切为图片。
+- 原图尺寸小于 20×20px 的极小通用线性图标（如关闭叉号、小箭头、搜索放大镜等）不裁切。
+
+【框选精度与描述规范】
+1. 必须紧贴目标视觉资产的可见边界，严禁把旁边的独立标题文字、按钮或大块外层空白背景框进去；严禁大容器与内部元素重复套娃。
+2. appearance_desc 写清主色调/底色、外形轮廓与核心视觉特征；若为黑底发光/光效叠加素材，请在 effect_desc 中明确注明适合叠加混合模式（如 screen）。"""
 
 # Frozen contract: safety isolation + coordinate/JSON output format. This text is never
 # influenced by user input — the backend always appends it verbatim after the (possibly
@@ -58,11 +68,11 @@ _DC_CONTRACT_PROMPT = """【安全隔离规则】
     }
   ]
 }
-3. 输出不超过 30 个主要组件块，按从上到下、从左到右排列。
+3. 输出不超过 30 个提取项（若画面无符合条件的纯视觉资产，返回 {"items": []}），按从上到下、从左到右排列。
 4. 若同时提供了第二张附图（带 `[#编号]` 的「已有共享图元参考图板」）与目录 JSON，请结合参考图板做**严格的真实视觉同款比对**：
    - **必须视觉外观直接同款才允许命中**：只有当设计稿中该组件长得与参考图板中某张图元高度一致、且**可以直接用库里这张图替换设计稿局部**时，才填写 `matched_element_id`、`match_confidence`（`"high"` 或 `"medium"`）与 `match_reason`（≤60字中文）；
-   - **严禁做宽泛的概念类比硬凑**：普通文字信息区、数值标签、小按钮、滚动条、主视窗脑部医学影像等，只要与参考图板里任何一张图长得不像，**必须**保持 `matched_element_id: null`；
-   - 对同族相似状态（如「协议卡片（完成）」vs「协议卡片（完成·质控异常）」、「协议卡片（扫描中）」vs「待扫描」、「AI助手形象（正常）」vs「异常告警」），请仔细核对配色、高亮色、进度条、状态徽标与整体形态，匹配最贴合的那一张，无把握则保持 `null`，严禁编造目录中不存在的 ID。"""
+   - **严禁做宽泛的概念类比硬凑**：普通文字信息区、数值标签、按钮、滚动条等，只要与参考图板及目录中任何一项外观不一致，**必须**保持 `matched_element_id: null`；
+   - 对同族相似视觉资产（不同配色、高亮态、光效或徽标形态），请仔细核对配色、轮廓与整体形态，匹配最贴合的那一项，无把握则保持 `null`，严禁编造目录中不存在的 ID。"""
 
 
 def _detect_magic_format(raw_bytes: bytes) -> str:
@@ -170,18 +180,23 @@ def _build_catalog_contact_sheet(
     labeled Contact Sheet PNG so the VLM can perform true visual matching in 1 image.
     Returns (png_bytes_or_none, {element_id: 1-based ref_index}).
     """
-    loaded: list[tuple[str, Image.Image]] = []
+    loaded: list[tuple[str, Image.Image | None, str]] = []
     for item in catalog_elements[:max_items]:
         cid = str(item.get("id") or "").strip()
         img_hash = str(item.get("image_hash") or "").strip()
+        cname = str(item.get("name") or cid)[:24]
         if not cid or not img_hash:
             continue
         try:
             thumb_path = get_nas_element_image_variant_path(img_hash, variant="thumb")
             if not thumb_path.exists():
                 continue
+            if thumb_path.suffix.lower() == ".svg":
+                # Rasterizer unavailable on host: still reserve a labeled SVG slot in the contact sheet
+                loaded.append((cid, None, cname))
+                continue
             with Image.open(thumb_path) as im:
-                loaded.append((cid, im.convert("RGBA")))
+                loaded.append((cid, im.convert("RGBA"), cname))
         except Exception:
             continue
 
@@ -199,7 +214,7 @@ def _build_catalog_contact_sheet(
     draw = ImageDraw.Draw(sheet)
     ref_map: dict[str, int] = {}
 
-    for idx, (cid, thumb) in enumerate(loaded, start=1):
+    for idx, (cid, thumb, cname) in enumerate(loaded, start=1):
         ref_map[cid] = idx
         r = (idx - 1) // cols
         c = (idx - 1) % cols
@@ -215,15 +230,27 @@ def _build_catalog_contact_sheet(
         # Fit thumbnail inside cell below the top badge strip
         inner_w = cell_w - 16
         inner_h = cell_h - 34
-        tw, th = thumb.size
-        if tw > 0 and th > 0:
-            scale = min(inner_w / float(tw), inner_h / float(th), 1.0)
-            nw = max(1, int(round(tw * scale)))
-            nh = max(1, int(round(th * scale)))
-            resized = thumb.resize((nw, nh), Image.Resampling.LANCZOS)
-            px = x0 + (cell_w - nw) // 2
-            py = y0 + 26 + (inner_h - nh) // 2
-            sheet.paste(resized, (px, py), resized)
+        if thumb is not None:
+            tw, th = thumb.size
+            if tw > 0 and th > 0:
+                scale = min(inner_w / float(tw), inner_h / float(th), 1.0)
+                nw = max(1, int(round(tw * scale)))
+                nh = max(1, int(round(th * scale)))
+                resized = thumb.resize((nw, nh), Image.Resampling.LANCZOS)
+                px = x0 + (cell_w - nw) // 2
+                py = y0 + 26 + (inner_h - nh) // 2
+                sheet.paste(resized, (px, py), resized)
+        else:
+            draw.rounded_rectangle(
+                (x0 + 18, y0 + 48, x0 + cell_w - 18, y0 + cell_h - 24),
+                radius=6,
+                fill=(30, 41, 59),
+                outline=(56, 189, 248),
+                width=1,
+            )
+            draw.text((x0 + 30, y0 + 72), "SVG ASSET (see catalog)", fill=(125, 211, 252))
+            ascii_id = cid[:24].encode("ascii", errors="ignore").decode("ascii") or f"item-{idx}"
+            draw.text((x0 + 30, y0 + 96), ascii_id, fill=(203, 213, 225))
 
         # High-contrast numeric badge [#idx] in top-left corner
         draw.rounded_rectangle((x0 + 6, y0 + 5, x0 + 54, y0 + 23), radius=4, fill=(16, 185, 129))
@@ -245,8 +272,10 @@ def _validate_extracted_items(
     cleaned = _strip_json_fences(raw_json_text)
     data = json.loads(cleaned)
     raw_items = data.get("items") if isinstance(data, dict) else (data if isinstance(data, list) else None)
-    if not isinstance(raw_items, list) or not raw_items:
+    if not isinstance(raw_items, list):
         raise ValueError("模型未返回有效的组件 items 数组")
+    if len(raw_items) == 0:
+        return [], ["未识别到需要裁切的独立视觉资产，可直接进入 Demo 制作或手画框补充"]
 
     warnings: list[str] = []
     if len(raw_items) > MAX_EXTRACT_ITEMS:
@@ -259,6 +288,7 @@ def _validate_extracted_items(
     scale_y = canvas_h / vh if vh > 0 else 1.0
 
     out: list[dict] = []
+    skipped_small = 0
     for idx, row in enumerate(raw_items, start=1):
         if not isinstance(row, dict):
             continue
@@ -304,6 +334,10 @@ def _validate_extracted_items(
         rw = max(4, min(canvas_w - rx, rw))
         rh = max(4, min(canvas_h - ry, rh))
 
+        if rw < MIN_EXTRACT_EDGE or rh < MIN_EXTRACT_EDGE:
+            skipped_small += 1
+            continue
+
         name = str(row.get("name") or f"组件 {idx}").strip()[:60] or f"组件 {idx}"
         category = str(row.get("category") or "设计稿拆解").strip()[:48] or "设计稿拆解"
         appearance = str(row.get("appearance_desc") or "").strip()[:600]
@@ -340,7 +374,12 @@ def _validate_extracted_items(
             }
         )
 
+    if skipped_small:
+        warnings.append(f"已自动过滤 {skipped_small} 个小于 {MIN_EXTRACT_EDGE}×{MIN_EXTRACT_EDGE}px 的极小图标碎片")
     if not out:
+        if skipped_small:
+            warnings.append("未保留到需要裁切的独立视觉资产，可直接进入 Demo 制作或手画框补充")
+            return [], warnings
         raise ValueError("解析后无有效矩形坐标组件")
     return _dedupe_overlapping_items(out, iou_threshold=0.85), warnings
 
@@ -523,7 +562,7 @@ async def extract_components_via_vision(
                 {"role": "assistant", "content": raw_text[:6000]},
                 {
                     "role": "user",
-                    "text": (
+                    "content": (
                         f"上一次返回的 JSON 结构解析失败（{parse_err}）。"
                         "请严格修复并只输出合法 JSON 对象 {\"items\": [...]}，不要附加任何解释。"
                     ),
