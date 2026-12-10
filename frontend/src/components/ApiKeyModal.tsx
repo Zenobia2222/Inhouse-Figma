@@ -500,15 +500,35 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
                       ))}
                     </div>
                   )}
-                  <FieldBox title="自定义 Harness 附加指令" hint="追加到拆图元系统提示词末段（如：优先识别表格类组件、忽略装饰性背景元素等；不会影响既定的 JSON 输出格式与安全隔离规则）">
+                  <FieldBox
+                    title="拆图元业务提示词（可编辑，留空则使用系统默认）"
+                    hint="此处内容会完整替换默认的业务描述与拆分粒度规则；下方安全隔离规则与 JSON 输出格式契约始终由后端固定追加，不受此处内容影响。"
+                  >
                     <textarea
                       value={h.dc_extra_prompt}
                       onChange={(e) => setHK('dc_extra_prompt', e.target.value)}
-                      rows={3}
+                      placeholder={status?.dc_default_guidance_prompt || ''}
+                      rows={6}
                       maxLength={4000}
-                      className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y"
+                      className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y font-mono"
                     />
                   </FieldBox>
+                  {status?.dc_contract_prompt && (
+                    <details className="text-xs">
+                      <summary
+                        className="cursor-pointer select-none font-medium"
+                        style={label}
+                      >
+                        查看固定契约段（安全隔离规则与输出格式，不可编辑）
+                      </summary>
+                      <pre
+                        className="pf-input mt-1.5 w-full px-3 py-2 text-[11px] leading-relaxed whitespace-pre-wrap font-mono"
+                        style={{ color: 'var(--pf-text-secondary)' }}
+                      >
+                        {status.dc_contract_prompt}
+                      </pre>
+                    </details>
+                  )}
                 </section>
               </>
             )}

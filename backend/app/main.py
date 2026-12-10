@@ -38,7 +38,13 @@ from app.config import settings
 from app.crypto import decrypt_api_key, encrypt_api_key, mask_api_key
 from app.logging_setup import setup_logging
 from app.database import async_session_factory, get_db, init_db
-from app.deconstruct import crop_design_regions, extract_components_via_vision, normalize_design_image
+from app.deconstruct import (
+    DEFAULT_DC_GUIDANCE_PROMPT,
+    _DC_CONTRACT_PROMPT,
+    crop_design_regions,
+    extract_components_via_vision,
+    normalize_design_image,
+)
 from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness
 from app.llm_probe import list_gateway_models, ping_model
 from app.models import Project, ProjectDesign, ProjectVersion, Run, SharedElement, UserSetting, utcnow
@@ -341,6 +347,8 @@ def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
         deconstruct_key_masked=row.deconstruct_api_key_masked if row else None,
         harness=harness.model_dump(),
         harness_defaults=HarnessSettings().model_dump(),
+        dc_default_guidance_prompt=DEFAULT_DC_GUIDANCE_PROMPT,
+        dc_contract_prompt=_DC_CONTRACT_PROMPT,
         engine_type="cc_cli",
         updated_at=_as_utc(row.updated_at) if row else None,
     )

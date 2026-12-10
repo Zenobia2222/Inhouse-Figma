@@ -36,6 +36,10 @@ class HarnessSettings(BaseModel):
 
     # --- B. Design-draft deconstruction gateway override ---
     dc_gateway_base_url: str = Field(default="", max_length=256)
+    # Full replacement for the editable guidance portion of the extraction system prompt
+    # (business framing + granularity rules). Empty string means "use the backend default"
+    # (see `DEFAULT_DC_GUIDANCE_PROMPT` in app/deconstruct.py). The frozen safety/contract
+    # portion is never derived from this field — the backend always appends it verbatim.
     dc_extra_prompt: str = Field(default="", max_length=4000)
 
     @field_validator("gen_allowed_tools")

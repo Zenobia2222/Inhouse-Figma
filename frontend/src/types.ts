@@ -28,6 +28,8 @@ export interface UserApiKeyStatus {
   deconstruct_key_masked?: string | null
   harness?: HarnessSettings
   harness_defaults?: HarnessSettings
+  dc_default_guidance_prompt?: string
+  dc_contract_prompt?: string
   engine_type: string
   updated_at: string | null
 }
