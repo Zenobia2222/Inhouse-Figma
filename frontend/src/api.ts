@@ -17,6 +17,8 @@ import type {
   SelectedCanvasTarget,
   SharedElement,
   StandardTraceEvent,
+  SfsRunItem,
+  SfsDonePayload,
   UserApiKeyStatus,
   UserInfo,
   UserSettingsUpdate,
@@ -217,7 +219,83 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  // Runs
+  // SFS Reverse Specification
+  createSfsRun: (
+    projectId: string,
+    payload: {
+      source: SfsRunItem['source']
+      version_num?: number
+      include_session: boolean
+      instruction: string
+      files?: File[]
+    },
+  ) => {
+    const files = payload.files
+    if (files?.length) {
+      const fd = new FormData()
+      fd.append('source', payload.source)
+      if (payload.version_num !== undefined) fd.append('version_num', String(payload.version_num))
+      fd.append('include_session', String(payload.include_session))
+      fd.append('instruction', payload.instruction)
+      files.forEach((file) => fd.append('files', file, file.webkitRelativePath || file.name))
+      return request<SfsRunItem>(`/api/projects/${projectId}/sfs-runs`, { method: 'POST', body: fd })
+    }
+    return request<SfsRunItem>(`/api/projects/${projectId}/sfs-runs`, {
+      method: 'POST',
+      body: JSON.stringify({
+        source: payload.source,
+        version_num: payload.version_num,
+        include_session: payload.include_session,
+        instruction: payload.instruction,
+      }),
+    })
+  },
+  getSfsRun: (runId: string) => request<SfsRunItem>(`/api/sfs-runs/${runId}`),
+  subscribeSfsRunStream: (runId: string, callbacks: {
+    onTrace: (event: StandardTraceEvent) => void
+    onDone: (payload: SfsDonePayload) => void
+    onConnectionChange?: (state: 'connected' | 'reconnecting') => void
+  }): (() => void) => {
+    let closed = false
+    let lastSeq = 0
+    let es: EventSource | null = null
+    let retryTimer: number | null = null
+    const connect = () => {
+      if (closed) return
+      es = new EventSource(`/api/sfs-runs/${encodeURIComponent(runId)}/stream?afterSeq=${lastSeq}`, { withCredentials: true })
+      es.onopen = () => callbacks.onConnectionChange?.('connected')
+      es.addEventListener('trace', (event) => {
+        try {
+          const parsed = JSON.parse((event as MessageEvent).data) as StandardTraceEvent
+          lastSeq = Math.max(lastSeq, parsed.seq)
+          callbacks.onTrace(parsed)
+        } catch { /* ignore malformed trace */ }
+      })
+      es.addEventListener('done', (event) => {
+        closed = true
+        es?.close()
+        try {
+          callbacks.onDone(JSON.parse((event as MessageEvent).data) as SfsDonePayload)
+        } catch {
+          callbacks.onDone({ run_id: runId, status: 'failed', markdown: null, warnings: [], error_message_safe: '事件流已结束' })
+        }
+      })
+      es.onerror = () => {
+        es?.close()
+        if (!closed) {
+          callbacks.onConnectionChange?.('reconnecting')
+          retryTimer = window.setTimeout(connect, 1500)
+        }
+      }
+    }
+    connect()
+    return () => {
+      closed = true
+      if (retryTimer !== null) window.clearTimeout(retryTimer)
+      es?.close()
+    }
+  },
+
   listRuns: (projectId: string) => request<RunItem[]>(`/api/projects/${projectId}/runs`),
   createRun: (
     projectId: string,
@@ -260,6 +338,7 @@ export const api = {
     request<{ ok: boolean; cancelled: boolean }>(`/api/runs/${runId}/cancel`, {
       method: 'POST',
     }),
+
 
   // Versions & Preview & Baseline & Export
   listVersions: (projectId: string) =>

@@ -196,7 +196,7 @@ sequenceDiagram
 | 1. Node 环境 | `nvm install 22 && nvm alias default 22` | `node --version` |
 | 2. Claude Code CLI | `npm i -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code` | `which claude && claude --version`，确认路径在 nvm 目录下，**不是**个人其他来源的 `claude` |
 | 3. Python 环境 | `uv venv --python 3.12 backend/.venv && uv pip install --python backend/.venv/bin/python -r backend/requirements.txt` | `.venv/bin/python --version` |
-| 4. PostgreSQL | 建专用库和账号（`CREATE ROLE` + `CREATE DATABASE`），**不要用超级用户账号跑应用** | `psql -U <app_user> -d <app_db> -c "select 1"` |
+| 4. PostgreSQL | 本机开发可直接用 `postgres` 超级用户连接，执行 `CREATE DATABASE <app_db>;` 即可。共享环境或生产环境须建专用账号（`CREATE ROLE` + `CREATE DATABASE ... OWNER`），**不要用超级用户账号跑应用** | `psql -U <app_user> -d <app_db> -c "select 1"` |
 | 5. NAS 挂载 | 确认 CIFS/NFS 挂载点存在且可写 | `touch <mount>/.write_test && rm` |
 | 6. LDAP | 从 IT 要到服务账号 bind DN/密码 + search base + filter | 真实域账号登录一次 |
 | 7. `.env.dev` | 复制 `.env.dev.example`，按上面 4 项填入真实值 | 见下方"环境变量速查" |

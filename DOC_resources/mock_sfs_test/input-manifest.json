@@ -1,0 +1,36 @@
+{
+  "experiment": "mock-sfs-test",
+  "source": {
+    "path": "DOC_resources/磁共振自动方案加载_v4.html",
+    "type": "single_html_snapshot",
+    "sha256": "e7ab6448706ad841323180da350aee17df292d22410b15cd61a71401a479b213",
+    "bytes": 263211,
+    "lines": 2352,
+    "encoding": "UTF-8",
+    "external_resources": "not observed in DOC_resources directory"
+  },
+  "analysis": {
+    "deterministic_extractors": ["reverse-spec", "reverse-prd"],
+    "extractor_result": {
+      "routes": 0,
+      "components": 0,
+      "apis": 0,
+      "constants": 0,
+      "rules": 9,
+      "transitions": 0,
+      "messages": 185,
+      "state_uses": 0,
+      "tracking": 0,
+      "flow_nodes": 0,
+      "flow_edges": 0
+    },
+    "coverage_warning": true,
+    "coverage_warning_reason": "Single-file vanilla HTML with inline JavaScript, template-literal rendering, data-action event delegation, and embedded reference JSON is outside the extractor's strongest patterns."
+  },
+  "provenance_policy": {
+    "implemented_behavior": "directly supported by source code",
+    "prototype_behavior": "visible in the Demo but not evidence of backend/product production capability",
+    "inference": "reasonable interpretation not explicitly confirmed by source",
+    "to_confirm": "requires product or domain-owner confirmation"
+  }
+}

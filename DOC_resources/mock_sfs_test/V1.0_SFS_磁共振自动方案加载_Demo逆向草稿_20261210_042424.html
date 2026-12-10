@@ -1,0 +1,1046 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700&display=swap');
+  body { font-family: 'Noto Sans KR', sans-serif; font-size: 11pt; line-height: 1.8;
+          color: #1a1a1a; margin: 0; padding: 0; }
+  h1 { font-size: 20pt; border-bottom: 2px solid #1f4e79; padding-bottom: 8px;
+        margin-top: 40px; color: #1f4e79; }
+  h2 { font-size: 15pt; border-left: 4px solid #1f4e79; padding-left: 10px; margin-top: 30px; }
+  h3 { font-size: 12pt; color: #444; margin-top: 20px; }
+  table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 10pt; }
+  th { background: #1f4e79; color: white; padding: 8px 12px; text-align: left; }
+  td { border: 1px solid #ccc; padding: 7px 12px; vertical-align: top; }
+  tr:nth-child(even) td { background: #f5f7fa; }
+  code { background: #eef2f7; padding: 2px 5px; border-radius: 3px; font-size: 9.5pt; }
+  pre { background: #1e1e1e; color: #d4d4d4; padding: 14px; border-radius: 6px;
+         font-size: 9pt; overflow-x: auto; }
+  pre code { background: transparent; color: inherit; padding: 0; }
+  blockquote { border-left: 4px solid #c47a00; background:#fff8ec; margin:16px 0;
+               padding:8px 16px; color:#7a5200; }
+  /* 브라우저 화면 전용 여백 — weasyprint(PDF)는 print 매체라 무시하고 @page 여백을 쓴다 */
+  @media screen {
+    body { max-width: 860px; margin: 0 auto; padding: 32px 24px; }
+  }
+  @page {
+    size: A4;
+    margin: 20mm 18mm 20mm 20mm;
+    @top-center { content: "V1.0 SFS 磁共振自动方案加载 Demo 逆向草稿"; font-size: 9pt; color: #888; }
+    @bottom-right { content: counter(page) " / " counter(pages); font-size: 9pt; color: #888; }
+  }
+</style>
+</head>
+<body>
+<h1 id="demo_sfs_">磁共振自动方案加载 Demo_SFS_逆向草稿</h1>
+<blockquote>
+<p>本文为基于完整 HTML Demo 的逆向 SFS 实验稿，不是已评审、已批准或可直接用于开发的正式 SFS。文中“Demo已实现”仅表示当前快照中存在可观察或可追溯的原型行为。</p>
+<p>输入快照：<code>磁共振自动方案加载_v4.html</code><br />
+SHA-256：<code>e7ab6448706ad841323180da350aee17df292d22410b15cd61a71401a479b213</code><br />
+快照规模：2,352 行 / 263,211 bytes<br />
+分析日期：2026-12-10</p>
+</blockquote>
+<p><strong>版本记录/History</strong></p>
+<table>
+<thead>
+<tr>
+<th><strong>版本号/Version</strong></th>
+<th>日期/date</th>
+<th><strong>修订人/Author</strong></th>
+<th><strong>修订描述/Change Contents</strong></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>01</td>
+<td>20261210</td>
+<td>AI逆向分析草稿</td>
+<td>基于 <code>磁共振自动方案加载_v4.html</code> 建立 Demo 逆向 SFS 草稿，记录界面、交互、校验和待确认项</td>
+</tr>
+</tbody>
+</table>
+<p><strong>评审记录/Review</strong></p>
+<table>
+<thead>
+<tr>
+<th>日期</th>
+<th>评审人员</th>
+<th>关键评审结论</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>20261210</td>
+<td>待指定</td>
+<td>本稿尚未进行产品、临床、设备、开发或测试评审；所有生产系统能力和医学规则均需后续确认</td>
+</tr>
+</tbody>
+</table>
+<h1 id="_1">需求目标</h1>
+<h2 id="_2">发布限制</h2>
+<table>
+<thead>
+<tr>
+<th>软件版本</th>
+<th>V1.0 Demo逆向草稿</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>支持产品</td>
+<td>磁共振工作站自动方案加载功能（Demo范围，待确认）</td>
+</tr>
+</tbody>
+</table>
+<h2 id="_3">功能清单</h2>
+<table>
+<thead>
+<tr>
+<th>序号</th>
+<th>模块</th>
+<th>子功能</th>
+<th>功能概述</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>患者接诊</td>
+<td>患者队列与患者切换</td>
+<td>支持从 Demo 患者队列选择患者，或通过“下一位”切换患者</td>
+</tr>
+<tr>
+<td>2</td>
+<td>患者接诊</td>
+<td>当前患者信息</td>
+<td>显示患者身份、检查项目、科室、申请医生、年龄、体重和身高等信息</td>
+</tr>
+<tr>
+<td>3</td>
+<td>自动方案加载</td>
+<td>规则匹配</td>
+<td>根据患者检查项目、申请科室等因素匹配自动加载规则；匹配优先级以当前 Demo 代码为准，正式规则待确认</td>
+</tr>
+<tr>
+<td>4</td>
+<td>自动方案加载</td>
+<td>自动加载扫描界面</td>
+<td>展示匹配规则、患者数据、检查数据和已加载扫描协议</td>
+</tr>
+<tr>
+<td>5</td>
+<td>扫描操作</td>
+<td>正常扫描界面</td>
+<td>按检查部位浏览协议组，选择、添加和移除扫描协议</td>
+</tr>
+<tr>
+<td>6</td>
+<td>扫描操作</td>
+<td>开始检查</td>
+<td>校验体重和有效协议后，显示“检查已开始”模拟结果并记录 Demo 历史</td>
+</tr>
+<tr>
+<td>7</td>
+<td>规则管理</td>
+<td>规则库浏览</td>
+<td>浏览规则库、目录和规则，支持搜索、卡片视图和列表视图</td>
+</tr>
+<tr>
+<td>8</td>
+<td>规则管理</td>
+<td>目录和规则库维护</td>
+<td>支持创建目录、创建规则库、删除目录或规则</td>
+</tr>
+<tr>
+<td>9</td>
+<td>规则配置</td>
+<td>检查要求因素</td>
+<td>配置检查项目、性别、年龄、申请科室和申请医生等匹配因素</td>
+</tr>
+<tr>
+<td>10</td>
+<td>规则配置</td>
+<td>协议方案编辑</td>
+<td>通过协议管理器添加协议，支持协议分组、删除、排序和拖拽调整</td>
+</tr>
+<tr>
+<td>11</td>
+<td>规则配置</td>
+<td>规则保存校验</td>
+<td>校验保存位置、检查项目、规则名称、协议数量、年龄条件和同名规则</td>
+</tr>
+<tr>
+<td>12</td>
+<td>规则配置</td>
+<td>Excel候选项导入</td>
+<td>从本地 <code>.xlsx/.xlsm</code> 文件读取工作表和列，将检查项目或申请科室值导入候选项</td>
+</tr>
+<tr>
+<td>13</td>
+<td>历史扫描</td>
+<td>历史记录查看</td>
+<td>查看历史扫描记录、患者数据和已选协议；历史记录为只读展示</td>
+</tr>
+<tr>
+<td>14</td>
+<td>交互辅助</td>
+<td>菜单、弹窗和键盘操作</td>
+<td>支持工作站菜单、技师菜单、上下文菜单、Escape关闭和焦点管理</td>
+</tr>
+<tr>
+<td>15</td>
+<td>本地数据</td>
+<td>浏览器本地存储</td>
+<td>使用浏览器 <code>localStorage</code> 保存 Demo 规则、目录、候选项和历史扫描</td>
+</tr>
+</tbody>
+</table>
+<h1 id="_4">功能描述</h1>
+<h2 id="_5">患者接诊与自动方案加载</h2>
+<table>
+<thead>
+<tr>
+<th>模块</th>
+<th>元素</th>
+<th>交互行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>顶部导航栏</td>
+<td>“下一位”按钮</td>
+<td>点击后切换到 Demo 患者列表中的下一位患者；到列表末尾后循环至第一位</td>
+</tr>
+<tr>
+<td>顶部导航栏</td>
+<td>当前患者</td>
+<td>点击后打开当前患者；若已有自动规则匹配，则进入自动加载扫描界面，否则进入正常扫描界面</td>
+</tr>
+<tr>
+<td>工作站菜单</td>
+<td>RIS 患者队列</td>
+<td>打开“RIS 患者队列·模拟”弹窗，展示 Demo 内置患者；点击患者后打开对应检查流程</td>
+</tr>
+<tr>
+<td>技师菜单</td>
+<td>自动流程配置</td>
+<td>进入自动方案加载配置界面</td>
+</tr>
+<tr>
+<td>患者流程</td>
+<td>规则匹配</td>
+<td>系统根据患者字段和规则因素筛选规则；当前 Demo 选择有效协议数大于零、匹配因素较多且更新时间较近的规则</td>
+</tr>
+<tr>
+<td>自动加载扫描界面</td>
+<td>患者数据和检查数据</td>
+<td>展示患者身份、检查号、检查项目、申请科室、开单医师、体重、身高、安全模式、MROC、语言、患者摆位等信息</td>
+</tr>
+<tr>
+<td>自动加载扫描界面</td>
+<td>可编辑字段</td>
+<td>点击自动字段进入行内编辑；体重必须为大于零的有效数值；出生日期不得晚于检查日期</td>
+</tr>
+<tr>
+<td>自动加载扫描界面</td>
+<td>预登记</td>
+<td>点击“预登记”显示 Demo 提示；真实 RIS 或设备登记行为未在当前快照中实现</td>
+</tr>
+<tr>
+<td>自动加载扫描界面</td>
+<td>开始检查</td>
+<td>校验体重；校验通过后写入 Demo 历史记录并显示“检查已开始”弹窗</td>
+</tr>
+</tbody>
+</table>
+<h2 id="_6">正常扫描界面</h2>
+<table>
+<thead>
+<tr>
+<th>模块</th>
+<th>元素</th>
+<th>交互行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>扫描部位</td>
+<td>人体部位按钮</td>
+<td>点击头、颈、胸、心脏、上肢、腹部、脊柱、髋部、盆腔、膝部、血管等部位，切换协议目录</td>
+</tr>
+<tr>
+<td>检查协议</td>
+<td>协议组</td>
+<td>点击协议组标题展开或折叠；空协议组显示“此方案没有序列”</td>
+</tr>
+<tr>
+<td>检查协议</td>
+<td>单个协议</td>
+<td>点击协议后选中或取消选中；支持按当前 Demo 逻辑进行连续选择</td>
+</tr>
+<tr>
+<td>检查协议</td>
+<td>整组选择</td>
+<td>点击协议组选择按钮，选择或取消该组中的全部协议</td>
+</tr>
+<tr>
+<td>已选协议</td>
+<td>添加选中协议</td>
+<td>将选中的协议加入已选列表；同一协议不会重复添加</td>
+</tr>
+<tr>
+<td>已选协议</td>
+<td>移除协议</td>
+<td>选择已添加协议后点击移除，或使用上下文菜单删除单行协议</td>
+</tr>
+<tr>
+<td>操作区域</td>
+<td>保存为自动加载规则</td>
+<td>至少有一条有效协议且不是历史记录时可用；打开规则配置编辑器</td>
+</tr>
+<tr>
+<td>操作区域</td>
+<td>开始检查</td>
+<td>至少有一条有效协议且不是历史记录时可用；开始前校验体重</td>
+</tr>
+<tr>
+<td>操作区域</td>
+<td>预登记</td>
+<td>显示当前患者已预登记的 Demo 提示；真实业务动作待确认</td>
+</tr>
+</tbody>
+</table>
+<h2 id="_7">自动方案加载配置</h2>
+<table>
+<thead>
+<tr>
+<th>模块</th>
+<th>元素</th>
+<th>交互行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>规则库侧栏</td>
+<td>规则库列表</td>
+<td>显示默认科室规则库和用户创建的规则库；点击后切换当前位置</td>
+</tr>
+<tr>
+<td>规则库侧栏</td>
+<td>最近访问</td>
+<td>显示最近访问目录；点击后打开目录</td>
+</tr>
+<tr>
+<td>目录工具栏</td>
+<td>返回/前进</td>
+<td>按照目录访问轨迹切换目录</td>
+</tr>
+<tr>
+<td>目录工具栏</td>
+<td>卡片/列表视图</td>
+<td>切换规则和目录的展示布局</td>
+</tr>
+<tr>
+<td>目录工具栏</td>
+<td>搜索当前目录</td>
+<td>按目录名或规则名过滤当前目录；无结果时显示对应空状态</td>
+</tr>
+<tr>
+<td>目录内容</td>
+<td>目录</td>
+<td>点击进入子目录；支持创建和删除</td>
+</tr>
+<tr>
+<td>目录内容</td>
+<td>规则</td>
+<td>点击打开规则编辑器</td>
+</tr>
+<tr>
+<td>目录内容</td>
+<td>新建目录</td>
+<td>弹出目录创建窗口；目录名不能为空、不能包含路径分隔符，当前位置不能重名</td>
+</tr>
+<tr>
+<td>目录内容</td>
+<td>新建规则</td>
+<td>打开空白规则配置编辑器</td>
+</tr>
+<tr>
+<td>目录内容</td>
+<td>新建规则库</td>
+<td>弹出规则库创建窗口；规则库名不能为空、不能包含路径分隔符，不能重名</td>
+</tr>
+<tr>
+<td>目录内容</td>
+<td>删除</td>
+<td>删除前显示确认窗口；删除目录时同时处理其子目录和规则</td>
+</tr>
+</tbody>
+</table>
+<h2 id="_8">规则配置</h2>
+<table>
+<thead>
+<tr>
+<th>模块</th>
+<th>元素</th>
+<th>交互行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>检查要求</td>
+<td>配置 X 因素</td>
+<td>可选择或移除检查项目、性别、年龄、申请科室和申请医生等因素；检查项目为必选因素</td>
+</tr>
+<tr>
+<td>检查要求</td>
+<td>检查项目/申请科室</td>
+<td>支持输入或从候选项中选择多个值；也支持手动添加当前候选项中不存在的值</td>
+</tr>
+<tr>
+<td>检查要求</td>
+<td>性别</td>
+<td>支持男、女和空值选择</td>
+</tr>
+<tr>
+<td>检查要求</td>
+<td>年龄</td>
+<td>支持等于、小于、小于等于、大于、大于等于和区间条件；支持岁、月、天单位</td>
+</tr>
+<tr>
+<td>检查要求</td>
+<td>年龄校验</td>
+<td>下限必须为整数且不超过该单位最大值；区间结束值必须大于或等于起始值且不超过最大值</td>
+</tr>
+<tr>
+<td>扫描方案</td>
+<td>协议管理器</td>
+<td>按部位选择协议组和协议；点击“附加”将选中协议加入规则方案</td>
+</tr>
+<tr>
+<td>扫描方案</td>
+<td>协议分组</td>
+<td>支持将协议组织成分组；支持展开、折叠、删除和调整顺序</td>
+</tr>
+<tr>
+<td>扫描方案</td>
+<td>拖拽排序</td>
+<td>支持拖拽协议组或协议调整规则方案顺序；具体跨组复制规则以 Demo 行为为准</td>
+</tr>
+<tr>
+<td>规则信息</td>
+<td>保存位置</td>
+<td>选择规则库或目录作为规则保存位置</td>
+</tr>
+<tr>
+<td>规则信息</td>
+<td>规则名称</td>
+<td>输入规则名称；新规则可根据检查项目自动生成默认名称</td>
+</tr>
+<tr>
+<td>规则信息</td>
+<td>保存</td>
+<td>校验通过后保存规则；保存后显示“规则已保存”</td>
+</tr>
+<tr>
+<td>规则信息</td>
+<td>取消</td>
+<td>关闭编辑器并放弃本次未保存修改</td>
+</tr>
+</tbody>
+</table>
+<h2 id="excel">Excel 候选项导入</h2>
+<table>
+<thead>
+<tr>
+<th>模块</th>
+<th>元素</th>
+<th>交互行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>导入弹窗</td>
+<td>文件选择</td>
+<td>仅接受 <code>.xlsx</code> 或 <code>.xlsm</code> 文件</td>
+</tr>
+<tr>
+<td>导入弹窗</td>
+<td>工作簿读取</td>
+<td>在浏览器端读取工作簿 ZIP/XML 内容；读取过程中显示“正在读取工作簿…”</td>
+</tr>
+<tr>
+<td>导入弹窗</td>
+<td>工作表</td>
+<td>选择工作表；系统读取首个非空行作为表头</td>
+</tr>
+<tr>
+<td>导入弹窗</td>
+<td>列映射</td>
+<td>分别为检查项目和申请科室选择对应列，或选择“不导入”</td>
+</tr>
+<tr>
+<td>导入弹窗</td>
+<td>值处理</td>
+<td>去除空白值和重复值，将非空值写入对应候选项列表</td>
+</tr>
+<tr>
+<td>导入弹窗</td>
+<td>导入</td>
+<td>至少选择一列且对应列有值时可用；导入成功后关闭弹窗并显示导入数量</td>
+</tr>
+</tbody>
+</table>
+<h2 id="_9">历史扫描</h2>
+<table>
+<thead>
+<tr>
+<th>模块</th>
+<th>元素</th>
+<th>交互行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>顶部导航栏</td>
+<td>历史扫描</td>
+<td>展开历史扫描记录托盘；显示 Demo 内置记录和当前已记录扫描</td>
+</tr>
+<tr>
+<td>历史扫描托盘</td>
+<td>历史记录</td>
+<td>按记录顺序显示患者、检查号、年龄和检查时间</td>
+</tr>
+<tr>
+<td>历史扫描托盘</td>
+<td>打开记录</td>
+<td>点击记录进入历史扫描界面；患者资料、扫描协议和扫描字段只读</td>
+</tr>
+<tr>
+<td>历史扫描界面</td>
+<td>检查部位</td>
+<td>可切换历史记录展示的检查部位；不修改历史记录本身</td>
+</tr>
+<tr>
+<td>历史扫描界面</td>
+<td>关闭</td>
+<td>关闭历史记录并返回当前工作流</td>
+</tr>
+</tbody>
+</table>
+<h2 id="_10">异常场景</h2>
+<table>
+<thead>
+<tr>
+<th>序号</th>
+<th>场景</th>
+<th>交互行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>患者未匹配自动规则</td>
+<td>进入正常扫描界面，由用户手动选择协议</td>
+</tr>
+<tr>
+<td>2</td>
+<td>自动规则没有有效协议</td>
+<td>该规则不参与匹配；具体业务提示待确认</td>
+</tr>
+<tr>
+<td>3</td>
+<td>开始检查时体重为空或无效</td>
+<td>提示“请输入有效体重”，不进入“检查已开始”状态</td>
+</tr>
+<tr>
+<td>4</td>
+<td>规则未选择保存位置</td>
+<td>提示“请选择规则保存路径。”</td>
+</tr>
+<tr>
+<td>5</td>
+<td>规则未选择检查项目</td>
+<td>提示“请至少选择一项检查项目。”</td>
+</tr>
+<tr>
+<td>6</td>
+<td>规则名称为空</td>
+<td>提示“请输入规则名称。”</td>
+</tr>
+<tr>
+<td>7</td>
+<td>规则没有扫描协议</td>
+<td>提示“请至少添加一条扫描协议。”</td>
+</tr>
+<tr>
+<td>8</td>
+<td>年龄条件无效</td>
+<td>提示每条年龄条件需填写有效整数，且区间结束值须大于或等于起始值</td>
+</tr>
+<tr>
+<td>9</td>
+<td>目录或规则库名称非法</td>
+<td>名称为空、包含路径分隔符或同级重名时提示错误</td>
+</tr>
+<tr>
+<td>10</td>
+<td>规则名称重复</td>
+<td>提示“此目录已有同名规则，请更换名称。”</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Excel 文件格式错误</td>
+<td>提示请选择 <code>.xlsx</code> 或 <code>.xlsm</code> 格式的 Excel 工作簿</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Excel 工作簿损坏或缺少数据</td>
+<td>提示工作簿无效、损坏、缺少工作表或没有可用表头</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Excel 映射列无有效值</td>
+<td>提示对应列没有可导入的值</td>
+</tr>
+<tr>
+<td>14</td>
+<td>浏览器本地存储失败</td>
+<td>提示浏览器无法保存本地数据，请检查浏览器存储设置</td>
+</tr>
+<tr>
+<td>15</td>
+<td>目录无内容</td>
+<td>无搜索条件时显示“此目录暂无内容”；有搜索条件无结果时显示“没有符合搜索条件的目录或规则”</td>
+</tr>
+</tbody>
+</table>
+<h2 id="_11">数据埋点</h2>
+<table>
+<thead>
+<tr>
+<th>序号</th>
+<th>埋点事件</th>
+<th>事件属性</th>
+<th>触发方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>患者切换</td>
+<td>患者索引、检查项目、切换方式</td>
+<td>点击“下一位”或患者队列中的患者</td>
+</tr>
+<tr>
+<td>2</td>
+<td>自动规则匹配</td>
+<td>患者检查项目、匹配结果、规则标识</td>
+<td>打开患者并执行规则匹配</td>
+</tr>
+<tr>
+<td>3</td>
+<td>协议选择</td>
+<td>检查部位、协议组、协议标识、选择方式</td>
+<td>选择、整组选择、添加或移除协议</td>
+</tr>
+<tr>
+<td>4</td>
+<td>规则保存</td>
+<td>规则标识、规则名称、因素、协议数量、保存结果</td>
+<td>点击保存并完成校验</td>
+</tr>
+<tr>
+<td>5</td>
+<td>规则校验失败</td>
+<td>校验类型、界面位置、错误类型</td>
+<td>规则保存校验失败</td>
+</tr>
+<tr>
+<td>6</td>
+<td>开始检查</td>
+<td>患者标识、协议数量、校验结果、触发时间</td>
+<td>点击“开始检查”</td>
+</tr>
+<tr>
+<td>7</td>
+<td>历史扫描查看</td>
+<td>历史记录标识、查看时间</td>
+<td>打开或关闭历史扫描记录</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Excel导入</td>
+<td>文件扩展名、工作表、映射字段、导入数量、结果</td>
+<td>完成 Excel 导入</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>以上埋点为正式系统建议项，不是当前 Demo 已实现的埋点。当前快照未发现统计 SDK、网络上报或埋点调用；是否采集患者相关字段、如何脱敏和审计，需另行确认。</p>
+</blockquote>
+<h1 id="_12">字段资源</h1>
+<table>
+<thead>
+<tr>
+<th>模块</th>
+<th>子模块</th>
+<th>中文</th>
+<th>英文</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>患者接诊</td>
+<td>顶部导航</td>
+<td>下一位</td>
+<td>Next Patient</td>
+</tr>
+<tr>
+<td></td>
+<td>顶部导航</td>
+<td>当前患者</td>
+<td>Current Patient</td>
+</tr>
+<tr>
+<td></td>
+<td>顶部导航</td>
+<td>历史扫描</td>
+<td>Scan History</td>
+</tr>
+<tr>
+<td></td>
+<td>患者队列</td>
+<td>RIS 患者队列·模拟</td>
+<td>RIS Patient Queue · Demo</td>
+</tr>
+<tr>
+<td>扫描操作</td>
+<td>患者数据</td>
+<td>患者ID</td>
+<td>Patient ID</td>
+</tr>
+<tr>
+<td></td>
+<td>患者数据</td>
+<td>患者姓名</td>
+<td>Patient Name</td>
+</tr>
+<tr>
+<td></td>
+<td>患者数据</td>
+<td>性别</td>
+<td>Sex</td>
+</tr>
+<tr>
+<td></td>
+<td>患者数据</td>
+<td>年龄</td>
+<td>Age</td>
+</tr>
+<tr>
+<td></td>
+<td>患者数据</td>
+<td>体重</td>
+<td>Weight</td>
+</tr>
+<tr>
+<td></td>
+<td>患者数据</td>
+<td>身高</td>
+<td>Height</td>
+</tr>
+<tr>
+<td></td>
+<td>患者数据</td>
+<td>安全模式</td>
+<td>Safety Mode</td>
+</tr>
+<tr>
+<td></td>
+<td>患者数据</td>
+<td>植入物模式</td>
+<td>MROC</td>
+</tr>
+<tr>
+<td></td>
+<td>检查数据</td>
+<td>检查号</td>
+<td>Exam Number</td>
+</tr>
+<tr>
+<td></td>
+<td>检查数据</td>
+<td>检查项目</td>
+<td>Exam</td>
+</tr>
+<tr>
+<td></td>
+<td>检查数据</td>
+<td>申请科室</td>
+<td>Department</td>
+</tr>
+<tr>
+<td></td>
+<td>检查数据</td>
+<td>开单医师</td>
+<td>Ordering Physician</td>
+</tr>
+<tr>
+<td></td>
+<td>检查数据</td>
+<td>操作技师</td>
+<td>Technician</td>
+</tr>
+<tr>
+<td></td>
+<td>检查数据</td>
+<td>检查描述</td>
+<td>Description</td>
+</tr>
+<tr>
+<td></td>
+<td>检查数据</td>
+<td>图像备注</td>
+<td>Image Note</td>
+</tr>
+<tr>
+<td></td>
+<td>检查数据</td>
+<td>患者摆位</td>
+<td>Patient Position</td>
+</tr>
+<tr>
+<td>扫描操作</td>
+<td>协议</td>
+<td>检查协议</td>
+<td>Scan Protocol</td>
+</tr>
+<tr>
+<td></td>
+<td>协议</td>
+<td>请从上方选择并添加协议</td>
+<td>Please select and add protocols above</td>
+</tr>
+<tr>
+<td></td>
+<td>操作</td>
+<td>保存为自动加载规则</td>
+<td>Save as Auto-load Rule</td>
+</tr>
+<tr>
+<td></td>
+<td>操作</td>
+<td>预登记</td>
+<td>Pre-register</td>
+</tr>
+<tr>
+<td></td>
+<td>操作</td>
+<td>开始检查</td>
+<td>Start Exam</td>
+</tr>
+<tr>
+<td>规则管理</td>
+<td>规则库</td>
+<td>自动方案加载</td>
+<td>Auto Protocol Loading</td>
+</tr>
+<tr>
+<td></td>
+<td>规则库</td>
+<td>规则库</td>
+<td>Rule Library</td>
+</tr>
+<tr>
+<td></td>
+<td>规则库</td>
+<td>最近访问</td>
+<td>Recent</td>
+</tr>
+<tr>
+<td></td>
+<td>规则库</td>
+<td>新建目录</td>
+<td>New Folder</td>
+</tr>
+<tr>
+<td></td>
+<td>规则库</td>
+<td>新建规则</td>
+<td>New Rule</td>
+</tr>
+<tr>
+<td></td>
+<td>规则库</td>
+<td>新建规则库</td>
+<td>New Rule Library</td>
+</tr>
+<tr>
+<td></td>
+<td>规则库</td>
+<td>搜索当前目录</td>
+<td>Search Current Directory</td>
+</tr>
+<tr>
+<td>规则配置</td>
+<td>因素</td>
+<td>检查要求</td>
+<td>Exam Requirements</td>
+</tr>
+<tr>
+<td></td>
+<td>因素</td>
+<td>配置 X 因素</td>
+<td>Configure Factors</td>
+</tr>
+<tr>
+<td></td>
+<td>因素</td>
+<td>检查项目</td>
+<td>Exam</td>
+</tr>
+<tr>
+<td></td>
+<td>因素</td>
+<td>申请科室</td>
+<td>Department</td>
+</tr>
+<tr>
+<td></td>
+<td>因素</td>
+<td>申请医生</td>
+<td>Ordering Physician</td>
+</tr>
+<tr>
+<td></td>
+<td>因素</td>
+<td>年龄</td>
+<td>Age</td>
+</tr>
+<tr>
+<td></td>
+<td>因素</td>
+<td>性别</td>
+<td>Sex</td>
+</tr>
+<tr>
+<td></td>
+<td>规则配置</td>
+<td>规则名称</td>
+<td>Rule Name</td>
+</tr>
+<tr>
+<td></td>
+<td>规则配置</td>
+<td>保存位置</td>
+<td>Save Location</td>
+</tr>
+<tr>
+<td></td>
+<td>规则配置</td>
+<td>协议管理器</td>
+<td>Protocol Manager</td>
+</tr>
+<tr>
+<td></td>
+<td>规则配置</td>
+<td>添加协议</td>
+<td>Add Protocol</td>
+</tr>
+<tr>
+<td></td>
+<td>规则配置</td>
+<td>导入 Excel 下拉选项</td>
+<td>Import Excel Options</td>
+</tr>
+<tr>
+<td>Excel导入</td>
+<td>文件选择</td>
+<td>选择 Excel 文件</td>
+<td>Select Excel File</td>
+</tr>
+<tr>
+<td></td>
+<td>Excel导入</td>
+<td>工作表</td>
+<td>Worksheet</td>
+</tr>
+<tr>
+<td></td>
+<td>Excel导入</td>
+<td>导入</td>
+<td>Import</td>
+</tr>
+<tr>
+<td>异常场景</td>
+<td>校验</td>
+<td>请输入有效体重</td>
+<td>Please enter a valid weight</td>
+</tr>
+<tr>
+<td></td>
+<td>校验</td>
+<td>请选择规则保存路径。</td>
+<td>Please select a rule save path.</td>
+</tr>
+<tr>
+<td></td>
+<td>校验</td>
+<td>请至少选择一项检查项目。</td>
+<td>Please select at least one exam.</td>
+</tr>
+<tr>
+<td></td>
+<td>校验</td>
+<td>请输入规则名称。</td>
+<td>Please enter a rule name.</td>
+</tr>
+<tr>
+<td></td>
+<td>校验</td>
+<td>请至少添加一条扫描协议。</td>
+<td>Please add at least one scan protocol.</td>
+</tr>
+<tr>
+<td></td>
+<td>空状态</td>
+<td>此目录暂无内容</td>
+<td>This directory is empty.</td>
+</tr>
+<tr>
+<td></td>
+<td>空状态</td>
+<td>没有符合搜索条件的目录或规则</td>
+<td>No matching folders or rules.</td>
+</tr>
+</tbody>
+</table>
+<h1 id="_13">界面设计</h1>
+<h2 id="_14">设计输入</h2>
+<p>当前 Demo 为单文件 HTML 快照，包含内联 CSS、内联 JavaScript、内嵌协议参考数据和运行时模板。工作台基准尺寸约为 <code>1476px × 923px</code>，浏览器窗口变化时按比例缩放。</p>
+<h2 id="_15">界面组成</h2>
+<ol>
+<li>顶部黑色导航栏：工作站菜单、下一位患者、当前患者、历史扫描、技师菜单和品牌区域；</li>
+<li>正常扫描工作区：患者数据、检查数据、人体部位、协议目录、已选协议和操作按钮；</li>
+<li>自动加载扫描卡片：自动规则、患者数据、检查数据和已加载方案；</li>
+<li>自动方案加载窗口：规则库侧栏、目录工具栏、搜索框、规则卡片和列表；</li>
+<li>规则配置窗口：检查要求、扫描方案、规则名称、保存位置和操作按钮；</li>
+<li>协议管理器、患者队列、因素配置、Excel 导入及删除确认弹窗；</li>
+<li>历史扫描托盘和操作反馈提示。</li>
+</ol>
+<p>界面截图、设计稿、品牌资源和最终双语翻译未随当前 HTML 快照提供，需在正式 SFS 中补充。</p>
+<h1 id="_16">需求边界与待确认事项</h1>
+<ol>
+<li>当前 Demo 未发现真实 RIS、PACS、扫描设备或后端 API 调用；这些集成不能从本稿推导为已实现。</li>
+<li>当前数据主要为内置演示数据和浏览器 <code>localStorage</code>；正式系统的数据模型、同步、并发、审计和保留策略待确认。</li>
+<li>“自动方案加载”的规则优先级、冲突处理、发布审批、版本管理和回滚策略待确认。</li>
+<li>协议名称中的分隔标记、<code>Pause</code>、扫描时长和设备参数的正式业务含义待确认。</li>
+<li>登录、技师角色、规则维护权限和退出登录行为未在当前快照中形成真实权限系统，待确认。</li>
+<li>患者数据、Excel 文件和本地缓存的安全、脱敏、加密和清理要求待确认。</li>
+<li>医疗安全、临床验证、设备兼容性和法规要求不属于当前 Demo 可证明范围，必须由对应负责人评审。</li>
+<li>本文没有冻结正式软件版本、支持产品、验收编号或发布计划。</li>
+</ol>
+</body>
+</html>

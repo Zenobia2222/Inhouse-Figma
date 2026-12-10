@@ -86,6 +86,15 @@ def get_project_sessions_dir(user_ldap: str, project_id: str) -> Path:
 #   <NAS>/assets/elements/<sha256>.png
 #   <NAS>/workspaces/<user_ldap>/<project_id>/versions/v{N}/index.html
 # ---------------------------------------------------------------------------
+def get_project_sfs_dir(user_ldap: str, project_id: str, run_id: str) -> Path:
+    u = _assert_safe_segment(user_ldap, "user_ldap")
+    p = _assert_safe_segment(project_id, "project_id")
+    r = _assert_safe_segment(run_id, "sfs_run_id")
+    d = _assert_within(settings.work_path, settings.work_path / u / p / "sfs" / r)
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def get_nas_elements_dir() -> Path:
     d = settings.nas_path / "assets" / "elements"
     d.mkdir(parents=True, exist_ok=True)

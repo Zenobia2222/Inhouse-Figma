@@ -1,0 +1,26 @@
+{
+  "nodes": [
+    {"id":"entry","label":"工作台 / 患者队列","guard":"public"},
+    {"id":"normal","label":"正常扫描界面","guard":"public"},
+    {"id":"auto","label":"自动加载扫描","guard":"public"},
+    {"id":"library","label":"自动方案加载配置","guard":"public"},
+    {"id":"editor","label":"规则配置编辑器","guard":"public"},
+    {"id":"manager","label":"协议管理器","guard":"public"},
+    {"id":"history","label":"历史扫描","guard":"public"},
+    {"id":"started","label":"检查已开始 / Demo模拟","guard":"public"}
+  ],
+  "edges": [
+    {"from":"entry","to":"normal","label":"无匹配规则"},
+    {"from":"entry","to":"auto","label":"匹配规则"},
+    {"from":"normal","to":"library","label":"自动流程配置"},
+    {"from":"normal","to":"started","label":"开始检查"},
+    {"from":"auto","to":"normal","label":"配置本次检查"},
+    {"from":"auto","to":"started","label":"开始检查"},
+    {"from":"library","to":"editor","label":"新建/编辑规则"},
+    {"from":"editor","to":"manager","label":"添加协议"},
+    {"from":"editor","to":"library","label":"保存规则"},
+    {"from":"entry","to":"history","label":"历史扫描"},
+    {"from":"history","to":"normal","label":"查看记录 / 只读"}
+  ],
+  "entry": ["entry"]
+}

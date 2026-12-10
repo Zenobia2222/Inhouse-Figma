@@ -150,6 +150,52 @@ class RunEvent(Base):
     run: Mapped["Run"] = relationship(back_populates="events")
 
 
+class SfsRun(Base):
+    __tablename__ = "sfs_runs"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("sfs"))
+    project_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    user_ldap: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    version_num: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    include_session: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    instruction: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="running", index=True, nullable=False)
+    markdown: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    facts_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    manifest_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    warnings_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    error_message_safe: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    project: Mapped["Project"] = relationship()
+    events: Mapped[list["SfsRunEvent"]] = relationship(
+        back_populates="run", cascade="all, delete-orphan", order_by="SfsRunEvent.seq"
+    )
+
+
+class SfsRunEvent(Base):
+    __tablename__ = "sfs_run_events"
+    __table_args__ = (
+        UniqueConstraint("run_id", "seq", name="uq_sfs_run_event_seq"),
+        Index("ix_sfs_run_events_run_seq", "run_id", "seq"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("sfs_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    card_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    run: Mapped["SfsRun"] = relationship(back_populates="events")
+
+
 class UserSetting(Base):
     """Per-LDAP-user Fernet-encrypted BYOK API key storage (US-11)."""
 

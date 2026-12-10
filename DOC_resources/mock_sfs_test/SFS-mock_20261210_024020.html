@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700&display=swap');
+  body { font-family: 'Noto Sans KR', sans-serif; font-size: 11pt; line-height: 1.8;
+          color: #1a1a1a; margin: 0; padding: 0; }
+  h1 { font-size: 20pt; border-bottom: 2px solid #1f4e79; padding-bottom: 8px;
+        margin-top: 40px; color: #1f4e79; }
+  h2 { font-size: 15pt; border-left: 4px solid #1f4e79; padding-left: 10px; margin-top: 30px; }
+  h3 { font-size: 12pt; color: #444; margin-top: 20px; }
+  table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 10pt; }
+  th { background: #1f4e79; color: white; padding: 8px 12px; text-align: left; }
+  td { border: 1px solid #ccc; padding: 7px 12px; vertical-align: top; }
+  tr:nth-child(even) td { background: #f5f7fa; }
+  code { background: #eef2f7; padding: 2px 5px; border-radius: 3px; font-size: 9.5pt; }
+  pre { background: #1e1e1e; color: #d4d4d4; padding: 14px; border-radius: 6px;
+         font-size: 9pt; overflow-x: auto; }
+  pre code { background: transparent; color: inherit; padding: 0; }
+  blockquote { border-left: 4px solid #c47a00; background:#fff8ec; margin:16px 0;
+               padding:8px 16px; color:#7a5200; }
+  /* 브라우저 화면 전용 여백 — weasyprint(PDF)는 print 매체라 무시하고 @page 여백을 쓴다 */
+  @media screen {
+    body { max-width: 860px; margin: 0 auto; padding: 32px 24px; }
+  }
+  @page {
+    size: A4;
+    margin: 20mm 18mm 20mm 20mm;
+    @top-center { content: "SFS Mock：磁共振自动方案加载 Demo"; font-size: 9pt; color: #888; }
+    @bottom-right { content: counter(page) " / " counter(pages); font-size: 9pt; color: #888; }
+  }
+</style>
+</head>
+<body>
+<h1 id="sfs-mock-demo">SFS Mock：磁共振自动方案加载 Demo</h1>
+<blockquote>
+<p><strong>实验稿，不是正式 SFS</strong></p>
+<p>输入：<code>DOC_resources/磁共振自动方案加载_v4.html</code><br />
+快照 SHA-256：<code>e7ab6448706ad841323180da350aee17df292d22410b15cd61a71401a479b213</code><br />
+生成方式：整体 HTML 快照 + reverse-spec / reverse-prd 确定性提取 + 人工补充源码核对<br />
+分析时间：2026-12-10</p>
+</blockquote>
+<h2 id="1">1. 文档目的与证据边界</h2>
+<p>本稿用于验证：一个包含完整界面、内联样式、内联脚本和嵌入式参考数据的单 HTML Demo，能否被组织成可审查的 SFS 草稿。</p>
+<p>本稿只描述当前 Demo 可观察或可从源码直接追溯的行为。下列内容不应被视为已实现的生产能力：</p>
+<ul>
+<li>后端 RIS、PACS 或扫描设备的真实连接；</li>
+<li>真实患者数据同步、权限认证和持久化服务；</li>
+<li>自动方案匹配算法在生产环境中的准确性或临床有效性；</li>
+<li>医疗业务规则、协议安全性和操作流程的正式批准。</li>
+</ul>
+<p>来源标签：</p>
+<table>
+<thead>
+<tr>
+<th>标签</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>实现行为</code></td>
+<td>在 HTML/JavaScript 中有直接证据</td>
+</tr>
+<tr>
+<td><code>Demo行为</code></td>
+<td>当前原型中可以操作或观察，但不代表生产集成</td>
+</tr>
+<tr>
+<td><code>推断</code></td>
+<td>根据界面和代码语义作出的解释</td>
+</tr>
+<tr>
+<td><code>待确认</code></td>
+<td>需要产品、临床或工程负责人确认</td>
+</tr>
+</tbody>
+</table>
+<h2 id="2">2. 分析对象与逆向工具结果</h2>
+<table>
+<thead>
+<tr>
+<th>项目</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>输入形态</td>
+<td>单文件 HTML 快照</td>
+</tr>
+<tr>
+<td>文件规模</td>
+<td>2,352 行，263,211 bytes</td>
+</tr>
+<tr>
+<td>外部资源</td>
+<td>当前资源目录未发现配套文件；主要 CSS/JS 内联</td>
+</tr>
+<tr>
+<td>页面路由</td>
+<td>0（单页 Demo，无路由定义）</td>
+</tr>
+<tr>
+<td>组件</td>
+<td>0（原生 HTML/模板函数，未使用可识别框架组件）</td>
+</tr>
+<tr>
+<td>API 调用</td>
+<td>0（未发现 <code>fetch</code>/XHR API）</td>
+</tr>
+<tr>
+<td>确定性规则</td>
+<td>9 条被 Skill 提取器识别</td>
+</tr>
+<tr>
+<td>消息/文案原材料</td>
+<td>185 条；其中部分是动态模板或解析噪声</td>
+</tr>
+<tr>
+<td>状态使用</td>
+<td>0（提取器未识别，源码实际存在集中状态）</td>
+</tr>
+<tr>
+<td>流程节点/边</td>
+<td>0/0（流程提取器未识别 <code>data-action</code> 委托与状态渲染）</td>
+</tr>
+</tbody>
+</table>
+<h3 id="21">2.1 解析覆盖率警告</h3>
+<p>两个 Skill 共享同一确定性 <code>extract.py</code>。对本 Demo 的结果显示：提取器能扫描文件并产生文案、部分条件和快照信息，但没有把实际页面、状态、事件和流程识别出来。因此本实验不能把 <code>_facts.md</code> 直接当作完整 SFS 事实库。</p>
+<p>主要原因：</p>
+<ol>
+<li>页面通过模板字符串和 <code>innerHTML</code> 动态生成；</li>
+<li>事件通过 <code>document.addEventListener</code> + <code>data-action</code> 统一分派；</li>
+<li>状态由 <code>data</code>、<code>state</code>、<code>state.scan</code>、<code>state.editor</code> 等对象运行时组合；</li>
+<li>业务参考数据放在 <code>script#reference-data</code> 的 JSON 中；</li>
+<li>规则、错误提示和控件属性大量位于函数返回的 HTML 模板中；</li>
+<li>不存在传统路由、框架组件或 API 调用模式。</li>
+</ol>
+<h2 id="3-demo">3. 产品/界面范围（Demo行为）</h2>
+<p>该 Demo 模拟磁共振工作站中的患者接诊、扫描协议选择、自动方案匹配、规则库配置和历史扫描查看。界面使用固定比例工作台，包含顶部患者/队列区域、扫描工作区、规则库窗口、编辑器、协议管理器和多个弹窗。</p>
+<h3 id="31">3.1 主要角色</h3>
+<table>
+<thead>
+<tr>
+<th>角色</th>
+<th>依据</th>
+<th>状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MRI 技师/操作员</td>
+<td>顶部“Leo 技师菜单”、操作技师字段、扫描操作控件</td>
+<td><code>推断</code>，角色未通过认证系统实现</td>
+</tr>
+<tr>
+<td>规则配置人员</td>
+<td>规则库、规则编辑、因素配置、协议管理</td>
+<td><code>推断</code>，可能与技师为同一角色</td>
+</tr>
+<tr>
+<td>患者队列使用者</td>
+<td>RIS 患者队列和患者切换界面</td>
+<td><code>Demo行为</code></td>
+</tr>
+<tr>
+<td>临床/业务审核者</td>
+<td>需要审核协议和规则适配性</td>
+<td><code>待确认</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="4">4. 页面与界面模块</h2>
+<p>由于没有路由，该 Demo 的“页面”应按运行时视图和覆盖层记录，而不是按文件记录。</p>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>界面/模块</th>
+<th>进入方式</th>
+<th>主要用途</th>
+<th>证据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>UI-01</td>
+<td>空白工作台</td>
+<td>初始渲染或退出操作员菜单</td>
+<td>展示工作台背景</td>
+<td><code>state.view === 'blank'</code>，约 884、1346、1836 行</td>
+</tr>
+<tr>
+<td>UI-02</td>
+<td>正常扫描界面</td>
+<td>当前患者、队列患者或关闭配置后进入</td>
+<td>查看患者/检查数据，选择部位和扫描协议，开始检查</td>
+<td><code>normalScan()</code>，约 1148-1173 行</td>
+</tr>
+<tr>
+<td>UI-03</td>
+<td>自动加载扫描界面</td>
+<td>打开患者后匹配到规则</td>
+<td>展示自动加载规则、患者信息和协议</td>
+<td><code>autoScan()</code> / <code>makeAutoScan()</code>，约 1127-1132、1207-1210 行</td>
+</tr>
+<tr>
+<td>UI-04</td>
+<td>自动方案加载配置</td>
+<td>技师菜单中的“自动流程配置”</td>
+<td>浏览规则库和规则</td>
+<td><code>library()</code>，约 1009-1027 行</td>
+</tr>
+<tr>
+<td>UI-05</td>
+<td>规则配置编辑器</td>
+<td>新建或编辑规则，或从当前扫描保存</td>
+<td>配置检查要求因素、协议计划、名称和保存位置</td>
+<td><code>editorWindow()</code>，约 1094-1103 行</td>
+</tr>
+<tr>
+<td>UI-06</td>
+<td>协议管理器</td>
+<td>编辑器中点击“添加协议”</td>
+<td>按部位浏览协议组并附加协议</td>
+<td><code>managerWindow()</code>，约 1104-1109 行</td>
+</tr>
+<tr>
+<td>UI-07</td>
+<td>历史扫描托盘/界面</td>
+<td>顶部“历史扫描”后选择记录</td>
+<td>回看历史患者和协议，历史数据为只读</td>
+<td><code>historyTray()</code>、<code>openHistory()</code></td>
+</tr>
+<tr>
+<td>UI-08</td>
+<td>RIS 患者队列弹窗</td>
+<td>工作站或技师菜单中的患者队列</td>
+<td>选择 Demo 内置患者</td>
+<td><code>modalMarkup()</code> 的 <code>queue</code> 分支</td>
+</tr>
+<tr>
+<td>UI-09</td>
+<td>因素配置弹窗</td>
+<td>编辑器中的配置 X 因素</td>
+<td>增删检查项目、性别、年龄、科室、医生等因素</td>
+<td></td>
+</tr>
+<tr>
+<td>UI-10</td>
+<td>Excel 导入弹窗</td>
+<td>编辑器中的导入 Excel 下拉选项</td>
+<td>读取本地 <code>.xlsx/.xlsm</code>，选择工作表及列，导入因素候选项</td>
+<td></td>
+</tr>
+<tr>
+<td>UI-11</td>
+<td>目录/规则库/删除确认弹窗</td>
+<td>规则库工具栏或上下文菜单</td>
+<td>创建、删除目录和规则库</td>
+<td></td>
+</tr>
+<tr>
+<td>UI-12</td>
+<td>操作员/工作站菜单</td>
+<td>顶部按钮</td>
+<td>进入患者队列、当前患者、自动配置或退出</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2 id="5">5. 核心用户流程</h2>
+<h3 id="51">5.1 患者接诊与自动方案加载</h3>
+<ol>
+<li>用户点击“下一位”或从 RIS 患者队列选择患者。</li>
+<li>Demo 根据患者的检查项目、科室等字段调用 <code>matchingRule(person)</code>。</li>
+<li>若存在匹配规则，进入自动加载扫描界面；否则进入正常扫描界面。</li>
+<li>自动界面显示患者资料、检查资料、安全模式、植入物状态、语种、摆位和已加载规则。</li>
+<li>用户可编辑部分自动字段，预登记，或开始检查。</li>
+<li>开始检查前检查体重是否为大于 0 的有效数值。</li>
+<li>通过后写入浏览器本地历史并显示“检查已开始”弹窗。</li>
+</ol>
+<p>来源：<code>openPatient()</code>、<code>matchingRule()</code>、<code>autoScan()</code>、<code>saveAutoField()</code>、<code>start</code> action、<code>recordScan()</code>。</p>
+<h3 id="52">5.2 正常扫描协议选择</h3>
+<ol>
+<li>进入正常扫描界面。</li>
+<li>用户选择身体部位；界面切换到对应协议目录和推荐组。</li>
+<li>用户展开协议组并选择单个协议或整组协议。</li>
+<li>点击“添加选中协议”将协议加入已选列表；重复协议不会重复添加。</li>
+<li>用户可以从已选列表移除协议。</li>
+<li>具备至少一条有效协议后，“保存为自动加载规则”和“开始检查”可用。</li>
+<li>用户可预登记，或开始检查。</li>
+</ol>
+<p>来源：<code>changeRegion()</code>、<code>toggleGroup()</code>、<code>pickGroup()</code>、<code>pickProtocol()</code>、<code>appendScanProtocols()</code>、<code>removeScanProtocols()</code>。</p>
+<h3 id="53">5.3 自动方案规则配置</h3>
+<ol>
+<li>从技师菜单进入自动方案加载配置。</li>
+<li>在规则库中浏览目录或规则，使用搜索框过滤当前目录。</li>
+<li>用户可以切换卡片/列表视图、前进/返回目录、创建目录或规则库。</li>
+<li>新建或编辑规则时配置检查项目等因素。</li>
+<li>从协议管理器按部位选择协议或协议组并附加到规则。</li>
+<li>在编辑器中拖拽排序协议、创建协议分组、移动或删除协议。</li>
+<li>输入规则名称、保存位置并保存。</li>
+<li>系统校验保存位置、检查项目、规则名称、协议数量、年龄条件和同名规则。</li>
+<li>保存后写入浏览器本地数据。</li>
+</ol>
+<p>来源：<code>library()</code>、<code>openEditor()</code>、<code>openManager()</code>、<code>storeRule()</code>、拖拽事件处理器。</p>
+<h3 id="54">5.4 历史扫描查看</h3>
+<ol>
+<li>用户点击顶部历史扫描。</li>
+<li>Demo 展示内置或已记录的历史扫描记录。</li>
+<li>用户选择一条记录，显示历史扫描界面。</li>
+<li>可切换历史记录中的检查部位；历史输入控件保持只读或禁用。</li>
+<li>用户关闭历史记录后返回当前工作流。</li>
+</ol>
+<p>来源：<code>history</code>、<code>history-record</code>、<code>openHistory()</code>、<code>normalScan(..., record)</code>。</p>
+<h3 id="55-excel">5.5 Excel 候选项导入</h3>
+<ol>
+<li>用户在规则编辑器点击导入 Excel。</li>
+<li>选择 <code>.xlsx</code> 或 <code>.xlsm</code> 文件。</li>
+<li>Demo 在浏览器内读取 ZIP/XML 内容，解析工作表和首个非空行表头。</li>
+<li>用户选择工作表，以及检查项目和申请科室对应列。</li>
+<li>系统去除空白和重复值，将非空列内容写入本地候选项。</li>
+<li>文件扩展名、工作簿结构、表头和空列错误通过弹窗提示。</li>
+</ol>
+<p>来源：<code>readExcel()</code>、<code>importFile()</code>、<code>applyExcel()</code>。</p>
+<h2 id="6">6. 功能规格草稿</h2>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>功能要求</th>
+<th>来源/状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>FR-001</td>
+<td>系统应允许用户在 Demo 患者队列中切换患者。</td>
+<td><code>Demo行为</code>：<code>patient-open</code>、<code>next</code></td>
+</tr>
+<tr>
+<td>FR-002</td>
+<td>系统应依据患者字段和规则因素筛选可匹配的自动加载规则，并优先选择因素数量更多、更新时间更近的规则。</td>
+<td><code>实现行为</code>：<code>matchingRule()</code></td>
+</tr>
+<tr>
+<td>FR-003</td>
+<td>系统应展示自动加载的患者信息、检查数据和协议方案。</td>
+<td><code>Demo行为</code>：<code>autoScan()</code></td>
+</tr>
+<tr>
+<td>FR-004</td>
+<td>系统应允许用户按检查部位浏览、展开和选择扫描协议。</td>
+<td><code>实现行为</code>：<code>region</code>、<code>group-toggle</code>、<code>protocol-pick</code></td>
+</tr>
+<tr>
+<td>FR-005</td>
+<td>系统应避免向已选协议列表重复添加相同协议。</td>
+<td><code>实现行为</code>：<code>addProtocols()</code></td>
+</tr>
+<tr>
+<td>FR-006</td>
+<td>系统应允许用户将当前扫描协议保存为自动加载规则。</td>
+<td><code>Demo行为</code>：<code>scan-save</code> -&gt; <code>openEditor()</code></td>
+</tr>
+<tr>
+<td>FR-007</td>
+<td>系统应允许配置规则因素：检查项目、性别、年龄、申请科室和申请医生。</td>
+<td><code>Demo行为</code>：<code>factorKeys</code> / <code>factors</code></td>
+</tr>
+<tr>
+<td>FR-008</td>
+<td>系统应允许按单值、枚举、多值和年龄条件编辑因素。</td>
+<td><code>实现行为</code>：<code>factorField()</code>、<code>normalizeAge()</code></td>
+</tr>
+<tr>
+<td>FR-009</td>
+<td>系统应允许在规则配置中附加、删除、分组、排序扫描协议。</td>
+<td><code>实现行为</code>：编辑器与拖拽处理器</td>
+</tr>
+<tr>
+<td>FR-010</td>
+<td>系统保存规则前应校验保存位置、检查项目、规则名称、协议数量、年龄条件和同名规则。</td>
+<td><code>实现行为</code>：<code>storeRule()</code></td>
+</tr>
+<tr>
+<td>FR-011</td>
+<td>系统应支持目录、规则库和规则的创建、浏览、搜索和删除。</td>
+<td><code>Demo行为</code>：规则库 actions</td>
+</tr>
+<tr>
+<td>FR-012</td>
+<td>系统应支持导入 <code>.xlsx/.xlsm</code> 文件中的检查项目和申请科室候选值。</td>
+<td><code>Demo行为</code>：Excel 解析代码</td>
+</tr>
+<tr>
+<td>FR-013</td>
+<td>系统应将规则、目录、候选项和历史扫描写入浏览器 <code>localStorage</code>。</td>
+<td><code>实现行为</code>：<code>commit()</code> / <code>storageKey</code></td>
+</tr>
+<tr>
+<td>FR-014</td>
+<td>系统应允许查看历史扫描并禁止修改历史记录字段。</td>
+<td><code>Demo行为</code>：<code>openHistory()</code> / <code>record</code> 分支</td>
+</tr>
+<tr>
+<td>FR-015</td>
+<td>系统开始检查前应验证体重为大于 0 的有限数值。</td>
+<td><code>实现行为</code>：<code>start</code> action</td>
+</tr>
+<tr>
+<td>FR-016</td>
+<td>系统应支持键盘 Escape 关闭上下文菜单、下拉框、弹窗、编辑器、菜单或历史视图。</td>
+<td><code>实现行为</code>：<code>keydown</code> handler</td>
+</tr>
+<tr>
+<td>FR-017</td>
+<td>系统应支持上下文菜单、键盘快捷键和可见焦点样式。</td>
+<td><code>Demo行为</code>：<code>contextmenu</code>、<code>ContextMenu</code>/<code>Shift+F10</code>、CSS</td>
+</tr>
+<tr>
+<td>FR-018</td>
+<td>系统应在浏览器窗口尺寸变化时按比例缩放工作台。</td>
+<td><code>实现行为</code>：<code>resize()</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="7">7. 校验与异常</h2>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>场景</th>
+<th>当前 Demo 行为</th>
+<th>状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>VAL-001</td>
+<td>未选择保存位置</td>
+<td>提示“请选择规则保存路径。”</td>
+<td><code>实现行为</code></td>
+</tr>
+<tr>
+<td>VAL-002</td>
+<td>未选择检查项目</td>
+<td>提示“请至少选择一项检查项目。”</td>
+<td><code>实现行为</code></td>
+</tr>
+<tr>
+<td>VAL-003</td>
+<td>规则名称为空</td>
+<td>提示“请输入规则名称。”</td>
+<td><code>实现行为</code></td>
+</tr>
+<tr>
+<td>VAL-004</td>
+<td>未添加扫描协议</td>
+<td>提示“请至少添加一条扫描协议。”</td>
+<td><code>实现行为</code></td>
+</tr>
+<tr>
+<td>VAL-005</td>
+<td>年龄条件非法</td>
+<td>提示整数、区间结束值及起始值约束</td>
+<td><code>实现行为</code></td>
+</tr>
+<tr>
+<td>VAL-006</td>
+<td>规则同名</td>
+<td>提示“此目录已有同名规则，请更换名称。”</td>
+<td><code>实现行为</code></td>
+</tr>
+<tr>
+<td>VAL-007</td>
+<td>目录名称为空/含路径分隔符/重复</td>
+<td>对应目录校验提示</td>
+<td><code>实现行为</code></td>
+</tr>
+<tr>
+<td>VAL-008</td>
+<td>规则库名称为空/含路径分隔符/重复</td>
+<td>对应规则库校验提示</td>
+<td><code>实现行为</code></td>
+</tr>
+<tr>
+<td>VAL-009</td>
+<td>自动字段体重为空或非法</td>
+<td>提示“请输入体重”或有效体重提示</td>
+<td><code>实现行为</code></td>
+</tr>
+<tr>
+<td>VAL-010</td>
+<td>自动字段出生日期非法或晚于检查日期</td>
+<td>提示日期校验错误</td>
+<td><code>实现行为</code></td>
+</tr>
+<tr>
+<td>VAL-011</td>
+<td>Excel 文件格式不支持</td>
+<td>仅接受 <code>.xlsx</code> 或 <code>.xlsm</code></td>
+<td><code>实现行为</code></td>
+</tr>
+<tr>
+<td>VAL-012</td>
+<td>Excel 没有可用工作表/表头/列值</td>
+<td>弹窗显示对应错误</td>
+<td><code>实现行为</code></td>
+</tr>
+<tr>
+<td>VAL-013</td>
+<td>浏览器无法保存本地数据</td>
+<td>提示浏览器存储设置错误</td>
+<td><code>实现行为</code></td>
+</tr>
+<tr>
+<td>VAL-014</td>
+<td>规则目录为空</td>
+<td>显示“此目录暂无内容”；有查询但无结果时显示“没有符合搜索条件的目录或规则”。</td>
+<td><code>实现行为</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="8">8. 数据与持久化</h2>
+<h3 id="81-demo">8.1 Demo 内置数据</h3>
+<p>源码内嵌患者列表、身体部位、协议组、检查项目、默认科室、演示规则和历史扫描记录。协议参考数据通过 <code>script#reference-data</code> JSON 嵌入。</p>
+<h3 id="82">8.2 浏览器本地数据</h3>
+<ul>
+<li>存储键：<code>mr-protocol-loader-v1</code>；</li>
+<li>数据版本：当前种子数据版本为 <code>2</code>；</li>
+<li>写入操作：规则、目录、规则库、候选项和历史扫描；</li>
+<li>无服务端 API、无网络同步证据；</li>
+<li><code>待确认</code>：正式系统是否应接入真实 RIS/PACS/设备服务，以及数据保留、权限和审计要求。</li>
+</ul>
+<h2 id="9">9. 安全、权限与医疗边界</h2>
+<p>源码未发现登录认证、权限校验、服务端 API 或审计接口。顶部“退出登录”在当前 Demo 中只是切换到空白视图，不能证明存在真实认证。</p>
+<p>以下是正式产品必须补充确认的事项：</p>
+<ol>
+<li>患者数据是否为脱敏演示数据；</li>
+<li>正式系统的身份认证、角色和最小权限；</li>
+<li>规则库、协议和患者数据的访问审计；</li>
+<li>Excel 导入的文件安全、大小限制和恶意文件处理；</li>
+<li>协议配置变更的审核、发布和回滚；</li>
+<li>自动加载规则的临床验证、版本管理和风险控制；</li>
+<li>本地缓存是否允许保存患者信息，以及加密和清理策略。</li>
+</ol>
+<p>以上均为 <code>待确认</code>，不能从当前 Demo 推导为已实现能力。</p>
+<h2 id="10">10. 追溯矩阵（实验版）</h2>
+<table>
+<thead>
+<tr>
+<th>需求/规则</th>
+<th>主要源码证据</th>
+<th>确认状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>FR-002 规则匹配</td>
+<td><code>matchingRule()</code>，约 978-985 行</td>
+<td>源码已支持，业务含义待确认</td>
+</tr>
+<tr>
+<td>FR-004 协议选择</td>
+<td><code>groupRows()</code>、<code>protocolRow()</code>、<code>pickProtocol()</code></td>
+<td>源码已支持</td>
+</tr>
+<tr>
+<td>FR-010 保存校验</td>
+<td><code>storeRule()</code>，约 1487-1513 行</td>
+<td>源码已支持</td>
+</tr>
+<tr>
+<td>FR-013 本地持久化</td>
+<td><code>load()</code>、<code>commit()</code>，约 866-913 行</td>
+<td>Demo 已支持，生产策略待确认</td>
+</tr>
+<tr>
+<td>FR-015 开始检查</td>
+<td><code>actions.start</code>，约 1940-1943 行</td>
+<td>Demo 已支持，真实设备动作未实现</td>
+</tr>
+<tr>
+<td>FR-016 键盘关闭</td>
+<td><code>keydown</code> handler，约 2172-2223 行</td>
+<td>源码已支持</td>
+</tr>
+<tr>
+<td>FR-018 响应式缩放</td>
+<td><code>resize()</code>，约 2339-2349 行</td>
+<td>源码已支持</td>
+</tr>
+<tr>
+<td>VAL-012 Excel 错误</td>
+<td><code>readExcel()</code>、<code>importFile()</code>、<code>applyExcel()</code></td>
+<td>源码已支持</td>
+</tr>
+</tbody>
+</table>
+<h2 id="11">11. 待确认项与实验结论</h2>
+<h3 id="111">11.1 待确认项</h3>
+<ul>
+<li>“自动方案加载”在正式业务中的规则优先级和冲突处理是否与 Demo 完全一致；</li>
+<li>协议分隔标记（例如 <code>______contrast______</code>、<code>Pause</code>）的业务含义；</li>
+<li>患者字段、检查项目、部位与真实 RIS 数据模型的映射；</li>
+<li>正式系统是否支持多用户、多设备和并发编辑；</li>
+<li>规则发布前是否需要审批、版本冻结和回滚；</li>
+<li>所有医学、设备和安全约束；</li>
+<li>SFS 目标读者、双语要求、编号规则和验收模板。</li>
+</ul>
+<h3 id="112-skill">11.2 本轮 Skill 试用结论</h3>
+<ol>
+<li><strong>可以复用的部分</strong>：输入快照、哈希、硬编码 Secret 扫描、消息目录框架、源码追溯思想，以及 PRD/政策文档的章节组织方式。</li>
+<li><strong>不能直接作为事实层的部分</strong>：本轮 <code>_facts.md</code> 的页面、组件、状态、流程统计。它对该 Demo 明显漏报，且消息表中混入了模板片段和 JavaScript 语句。</li>
+<li><strong>最关键的适配方向</strong>：针对单 HTML Demo 增加 DOM/模板/事件/状态事实提取器，尤其识别 <code>data-action</code>、<code>actions</code> 映射、<code>render()</code> 分支、<code>state</code> 字段、<code>localStorage</code> 和模板函数。</li>
+<li><strong>对 SFS 生成的建议</strong>：把两个 Skill 作为文档模板和质量规则参考，不直接接入生产 SFS 生成链路；先建立适合完整 Demo 快照的内部 <code>static-facts</code> 与 <code>interaction-facts</code> 契约。</li>
+<li><strong>本轮没有修改源 Demo，也没有把实验稿写入正式 US/SFS/DesignSpec。</strong></li>
+</ol>
+</body>
+</html>

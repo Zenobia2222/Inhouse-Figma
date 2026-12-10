@@ -6,6 +6,7 @@ import { ChatTracePane } from './components/ChatTracePane'
 import { DesignDeconstructModal } from './components/DesignDeconstructModal'
 import { ElementLibraryModal } from './components/ElementLibraryModal'
 import { ImportHtmlModal } from './components/ImportHtmlModal'
+import { SfsGeneratorModal } from './components/SfsGeneratorModal'
 import { LoginPage } from './components/LoginPage'
 import { PreviewCanvas } from './components/PreviewCanvas'
 import { loadV0DirectPrompt, PromptConfigModal } from './components/PromptConfigModal'
@@ -99,6 +100,7 @@ export default function App() {
   const [byokModalOpen, setByokModalOpen] = useState(false)
   const [promptModalOpen, setPromptModalOpen] = useState(false)
   const [importModalOpen, setImportModalOpen] = useState(false)
+  const [sfsModalOpen, setSfsModalOpen] = useState(false)
 
   // Resizable split-pane ratio (left artboard canvas % of main stage)
   const [leftRatio, setLeftRatio] = useState<number>(() => {
@@ -604,6 +606,7 @@ export default function App() {
           setCreateFormOpen(true)
         }}
         onOpenImportHtml={() => setImportModalOpen(true)}
+        onOpenSfsGenerator={() => setSfsModalOpen(true)}
         onOpenElements={() => setElementModalMode('manage')}
         onOpenPromptModal={() => setPromptModalOpen(true)}
         onOpenByokModal={() => setByokModalOpen(true)}
@@ -640,6 +643,7 @@ export default function App() {
             onToggleQuickElement={handleToggleQuickElement}
             onOpenFullElements={() => setElementModalMode('manage')}
             onOpenImportHtml={() => setImportModalOpen(true)}
+            onOpenSfsGenerator={() => setSfsModalOpen(true)}
             onOpenByokModal={() => setByokModalOpen(true)}
           />
         )}
@@ -908,6 +912,16 @@ export default function App() {
         status={byokStatus}
         onClose={() => setByokModalOpen(false)}
         onUpdated={(next) => setByokStatus(next)}
+      />
+
+      <SfsGeneratorModal
+        open={sfsModalOpen}
+        project={activeProject}
+        versions={versions}
+        selectedVersion={selectedVersion}
+        previewHtml={previewHtml}
+        runs={runs}
+        onClose={() => setSfsModalOpen(false)}
       />
 
       <PromptConfigModal

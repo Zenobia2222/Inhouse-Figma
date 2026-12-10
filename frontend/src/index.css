@@ -627,3 +627,45 @@
 ::-webkit-scrollbar-thumb:hover {
   background: var(--pf-scroll-thumb-hover);
 }
+
+.sfs-markdown-preview {
+  color: var(--pf-text);
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+.sfs-markdown-preview h1,
+.sfs-markdown-preview h2,
+.sfs-markdown-preview h3 {
+  margin: 1.2em 0 0.55em;
+  font-weight: 650;
+  color: var(--pf-text);
+}
+
+.sfs-markdown-preview table {
+  width: 100%;
+  margin: 1em 0;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.sfs-markdown-preview th,
+.sfs-markdown-preview td {
+  padding: 8px 10px;
+  border: 1px solid var(--pf-border);
+  vertical-align: top;
+  text-align: left;
+}
+
+.sfs-markdown-preview th {
+  background: var(--pf-bg-subtle);
+  font-weight: 600;
+}
+
+.sfs-markdown-preview blockquote {
+  margin: 1em 0;
+  padding: 0.6em 1em;
+  border-left: 3px solid var(--pf-accent);
+  background: var(--pf-accent-soft);
+  color: var(--pf-text-secondary);
+}

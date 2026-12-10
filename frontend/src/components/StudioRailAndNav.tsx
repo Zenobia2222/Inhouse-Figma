@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import {
   Blocks,
   Check,
+  FileText,
   FileUp,
   FolderKanban,
   History,
@@ -37,6 +38,7 @@ interface StudioRailAndNavProps {
   onToggleQuickElement: (el: SharedElement) => void
   onOpenFullElements: () => void
   onOpenImportHtml: () => void
+  onOpenSfsGenerator: () => void
   onOpenByokModal: () => void
 }
 
@@ -60,6 +62,7 @@ export const StudioRailAndNav: React.FC<StudioRailAndNavProps> = ({
   onToggleQuickElement,
   onOpenFullElements,
   onOpenImportHtml,
+  onOpenSfsGenerator,
   onOpenByokModal,
 }) => {
   const [newName, setNewName] = useState('')
@@ -133,8 +136,18 @@ export const StudioRailAndNav: React.FC<StudioRailAndNavProps> = ({
           </button>
           <button
             type="button"
-            onClick={onOpenByokModal}
+            disabled={!activeProject || activeProject.is_running}
+            onClick={onOpenSfsGenerator}
+            title="生成 SFS 文档"
+            className="pf-btn-ghost w-10 h-10 flex flex-col items-center justify-center gap-0.5 text-[10px] disabled:opacity-35 cursor-pointer"
+          >
+            <FileText className="w-4 h-4" />
+            <span>SFS</span>
+          </button>
+          <button
+            type="button"
             title="个人 API 密钥（BYOK）"
+            onClick={onOpenByokModal}
             className="pf-btn-ghost relative w-10 h-10 flex flex-col items-center justify-center gap-0.5 text-[10px] cursor-pointer"
           >
             <KeyRound className="w-4 h-4" />

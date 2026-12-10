@@ -5,6 +5,7 @@ import {
   ChevronDown,
   FileText,
   FileUp,
+  FileText,
   FolderPlus,
   KeyRound,
   LayoutTemplate,
@@ -37,6 +38,7 @@ interface TopBarProps {
   onSelectProject: (id: string) => void
   onCreateQuickProject: () => void
   onOpenImportHtml: () => void
+  onOpenSfsGenerator: () => void
   onOpenElements: () => void
   onOpenPromptModal: () => void
   onOpenByokModal: () => void
@@ -58,6 +60,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectProject,
   onCreateQuickProject,
   onOpenImportHtml,
+  onOpenSfsGenerator,
   onOpenElements,
   onOpenPromptModal,
   onOpenByokModal,
@@ -165,6 +168,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <FileUp className="w-3.5 h-3.5" style={{ color: 'var(--pf-info-text)' }} />
                 导入已有 HTML
               </button>
+              <button
+                disabled={!activeProject || activeProject.is_running}
+                onClick={() => {
+                  setMenuOpen(false)
+                  onOpenSfsGenerator()
+                }}
+                className="pf-btn-ghost w-full px-2.5 py-2 text-left text-xs flex items-center gap-2.5 disabled:opacity-40 cursor-pointer"
+                style={{ color: 'var(--pf-text)' }}
+              >
+                <FileText className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+                生成 SFS 文档
+              </button>
               <div className="my-1 border-t" style={{ borderColor: 'var(--pf-divider)' }} />
               <div className="px-2.5 py-1 text-[10px] font-medium" style={{ color: 'var(--pf-text-muted)' }}>
                 团队资产与配置
@@ -252,6 +267,18 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* Right: Actions + 4-Archetype Shell Lab + Focus Mode + User */}
       <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          disabled={!activeProject || activeProject.is_running}
+          onClick={onOpenSfsGenerator}
+          title="根据版本产物和可选会话上下文生成 SFS 草稿"
+          className="pf-btn hidden lg:inline-flex h-7 px-2.5 disabled:opacity-40 text-xs items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          style={{ borderRadius: pillRadius }}
+        >
+          <FileText className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+          生成 SFS
+        </button>
+
         <button
           type="button"
           disabled={!activeProject || activeProject.is_running}

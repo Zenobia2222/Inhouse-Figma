@@ -324,3 +324,32 @@ export interface RunDonePayload {
   result_version: number | null
   error_message_safe: string | null
 }
+
+export type SfsSource = 'latest' | 'version' | 'html' | 'folder'
+export type SfsRunStatus = 'running' | 'success' | 'failed' | 'cancelled'
+
+export interface SfsRunItem {
+  id: string
+  project_id: string
+  source: SfsSource
+  version_num: number | null
+  include_session: boolean
+  instruction: string
+  status: SfsRunStatus
+  markdown: string | null
+  facts: Record<string, unknown> | null
+  manifest: Record<string, unknown> | null
+  warnings: string[]
+  events: StandardTraceEvent[]
+  error_message_safe: string | null
+  created_at: string
+  finished_at: string | null
+}
+
+export interface SfsDonePayload {
+  run_id: string
+  status: SfsRunStatus
+  markdown?: string | null
+  warnings?: string[]
+  error_message_safe: string | null
+}

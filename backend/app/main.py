@@ -18,7 +18,7 @@ mimetypes.add_type("image/svg+xml", ".svg")
 mimetypes.add_type("application/wasm", ".wasm")
 
 import httpx
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -48,7 +48,8 @@ from app.deconstruct import (
 from app.runners.cc_cli import _GEN_SECURITY_CONTRACT, _default_gen_rules_prompt
 from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness
 from app.llm_probe import list_gateway_models, ping_model
-from app.models import Project, ProjectDesign, ProjectVersion, Run, SharedElement, UserSetting, utcnow
+from app.models import Project, ProjectDesign, ProjectVersion, Run, SharedElement, SfsRun, UserSetting, utcnow
+from app.sfs_manager import sfs_manager
 from app.profiles import list_experiment_profiles
 from app.run_manager import run_manager
 from app.visual_editor import (
@@ -91,6 +92,8 @@ from app.schemas import (
     RunOut,
     RunRetryRequest,
     RuntimeConfigOut,
+    SfsRunCreate,
+    SfsRunOut,
     SetBaselineRequest,
     StandardTraceEvent,
     UserApiKeyOut,
@@ -245,9 +248,44 @@ def _serialize_run(r: Run) -> RunOut:
     )
 
 
-# ---------------------------------------------------------------------------
-# Health
-# ---------------------------------------------------------------------------
+def _serialize_sfs_run(r: SfsRun) -> SfsRunOut:
+    try:
+        facts = json.loads(r.facts_json or "null")
+    except Exception:
+        facts = None
+    try:
+        manifest = json.loads(r.manifest_json or "null")
+    except Exception:
+        manifest = None
+    try:
+        warnings = json.loads(r.warnings_json or "[]")
+    except Exception:
+        warnings = []
+    events: list[StandardTraceEvent] = []
+    for row in sorted(r.events, key=lambda x: x.seq):
+        try:
+            events.append(StandardTraceEvent.model_validate_json(row.payload_json))
+        except Exception:
+            continue
+    return SfsRunOut(
+        id=r.id,
+        project_id=r.project_id,
+        source=r.source,
+        version_num=r.version_num,
+        include_session=r.include_session,
+        instruction=r.instruction,
+        status=r.status,
+        markdown=r.markdown,
+        facts=facts,
+        manifest=manifest,
+        warnings=warnings,
+        events=events,
+        error_message_safe=r.error_message_safe,
+        created_at=_as_utc(r.created_at) or r.created_at,
+        finished_at=_as_utc(r.finished_at),
+    )
+
+
 @app.get("/api/health")
 async def health():
     return {
@@ -1309,6 +1347,68 @@ async def list_project_runs(
         .order_by(Run.created_at.asc())
     )
     return [_serialize_run(r) for r in res.scalars().all()]
+
+
+@app.post("/api/projects/{project_id}/sfs-runs", response_model=SfsRunOut, status_code=status.HTTP_202_ACCEPTED)
+async def create_sfs_run(
+    project_id: str,
+    request: Request,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    content_type = request.headers.get("content-type", "")
+    uploads: list[tuple[str, bytes]] = []
+    if content_type.startswith("multipart/form-data"):
+        form = await request.form()
+        source = str(form.get("source") or "")
+        raw_version = form.get("version_num")
+        version_num = int(raw_version) if raw_version not in (None, "") else None
+        include_session = str(form.get("include_session") or "false").lower() == "true"
+        instruction = str(form.get("instruction") or "")
+        for item in form.getlist("files"):
+            if hasattr(item, "read"):
+                uploads.append((str(getattr(item, "filename", "") or "input.html"), await item.read()))
+    else:
+        body = SfsRunCreate.model_validate(await request.json())
+        source = body.source
+        version_num = body.version_num
+        include_session = body.include_session
+        instruction = body.instruction
+    run = await sfs_manager.start_run(
+        db=db,
+        user_ldap=user.ldap_username,
+        project_id=project_id,
+        source=source,
+        version_num=version_num,
+        include_session=include_session,
+        instruction=instruction,
+        files=uploads,
+    )
+    return _serialize_sfs_run(run)
+
+
+@app.get("/api/sfs-runs/{run_id}", response_model=SfsRunOut)
+async def get_sfs_run(
+    run_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    run = await sfs_manager.get_run(db, user.ldap_username, run_id)
+    return _serialize_sfs_run(run)
+
+
+@app.get("/api/sfs-runs/{run_id}/stream")
+async def stream_sfs_run(
+    run_id: str,
+    afterSeq: int = Query(default=0, ge=0),
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await sfs_manager.get_run(db, user.ldap_username, run_id)
+    return EventSourceResponse(
+        sfs_manager.stream(run_id, after_seq=afterSeq),
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/projects/{project_id}/runs", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED)

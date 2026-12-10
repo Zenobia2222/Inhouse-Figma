@@ -281,7 +281,7 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
                 "未在当前容器 PATH 中检测到 Claude Code CLI (`claude`)。请使用最新 Docker 镜像或在配置中切换引擎。"
             )
 
-        full_prompt = _build_cc_prompt(ctx)
+        full_prompt = ctx.prompt if ctx.task_kind == "sfs" else _build_cc_prompt(ctx)
 
         allowed_tools = (ctx.allowed_tools or "Read,Write,Edit,Glob,Grep").strip()
         cmd = [
@@ -420,7 +420,7 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
                             )
                             tool_call_count += 1
                             idx_path = ctx.project_dir / "index.html"
-                            if tool_call_count >= 14 and idx_path.exists() and idx_path.stat().st_size > 200:
+                            if ctx.task_kind != "sfs" and tool_call_count >= 14 and idx_path.exists() and idx_path.stat().st_size > 200:
                                 early_converged = True
                                 await emit(
                                     "thinking",

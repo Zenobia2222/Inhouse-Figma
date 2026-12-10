@@ -348,7 +348,51 @@ class TargetComponentIn(BaseModel):
     text_preview: str = Field(default="", max_length=200)
 
 
+class SfsRunCreate(BaseModel):
+    source: Literal["latest", "version", "html", "folder"]
+    version_num: Optional[int] = Field(default=None, ge=1)
+    include_session: bool = False
+    instruction: str = Field(default="", max_length=4000)
+
+
+class SfsRunOut(BaseModel):
+    id: str
+    project_id: str
+    source: Literal["latest", "version", "html", "folder"]
+    version_num: Optional[int] = None
+    include_session: bool
+    instruction: str
+    status: Literal["running", "success", "failed", "cancelled"]
+    markdown: Optional[str] = None
+    facts: Optional[dict] = None
+    manifest: Optional[dict] = None
+    warnings: list[str] = Field(default_factory=list)
+    events: list[StandardTraceEvent] = Field(default_factory=list)
+    error_message_safe: Optional[str] = None
+    created_at: datetime
+    finished_at: Optional[datetime] = None
+
+
+class SfsDonePayload(BaseModel):
+    run_id: str
+    status: Literal["running", "success", "failed", "cancelled"]
+    markdown: Optional[str] = None
+    warnings: list[str] = Field(default_factory=list)
+    error_message_safe: Optional[str] = None
+
+
 # --- Runs & StandardTraceEvent ---
+class StandardTraceEvent(BaseModel):
+    run_id: str
+    seq: int = Field(..., ge=1)
+    card_type: Literal["thinking", "read", "edit", "validate"]
+    status: Literal["running", "success", "error"]
+    title: str
+    detail: str = ""
+    duration_ms: int = 0
+    timestamp: str
+
+
 class RunCreate(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=5000)
     element_ids: list[str] = Field(default_factory=list, max_length=50)
@@ -366,17 +410,6 @@ class RunCreate(BaseModel):
 
 class RunRetryRequest(BaseModel):
     exclude_element_ids: list[str] = Field(default_factory=list)
-
-
-class StandardTraceEvent(BaseModel):
-    run_id: str
-    seq: int = Field(..., ge=1)
-    card_type: Literal["thinking", "read", "edit", "validate"]
-    status: Literal["running", "success", "error"]
-    title: str
-    detail: str = ""
-    duration_ms: int = 0
-    timestamp: str
 
 
 class AttachedElementSnapshot(BaseModel):
