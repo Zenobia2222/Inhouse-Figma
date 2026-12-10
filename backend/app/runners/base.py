@@ -46,6 +46,10 @@ class AgentRunContext:
     small_model: str = ""
     extra_prompt: str = ""
     target_components: list[dict] = field(default_factory=list)
+    # --- Phase 4 Dual-Track Multi-Screen Harness context ---
+    generation_mode: Literal["single_page", "multi_screen"] = "single_page"
+    project_design_count: int = 0
+    has_modular_src: bool = False
 
 
 class SafeWorkspaceTools:

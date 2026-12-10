@@ -4,7 +4,7 @@ import asyncio
 import json
 import time
 from datetime import datetime, timezone
-from typing import AsyncIterator, Optional
+from typing import AsyncIterator, Literal, Optional
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select, update
@@ -67,6 +67,25 @@ class RunEventBus:
                     q.put_nowait(message)
                 except Exception:
                     pass
+
+
+def determine_generation_mode(
+    project_design_count: int,
+    run_reference_count: int,
+    baseline_version: int,
+    has_modular_src: bool,
+) -> Literal["single_page", "multi_screen"]:
+    """Phase 4 Dual-Track auto-routing (Design Spec 1.1):
+    Enable multi_screen if ANY of the 4 conditions holds; otherwise keep Phase 3 single_page.
+    """
+    if (
+        project_design_count >= 2
+        or run_reference_count >= 2
+        or (baseline_version > 0 and run_reference_count >= 1)
+        or has_modular_src
+    ):
+        return "multi_screen"
+    return "single_page"
 
 
 class ConcurrentRunManager:
@@ -305,7 +324,12 @@ class ConcurrentRunManager:
                 "base_width": getattr(e, "base_width", None),
                 "base_height": getattr(e, "base_height", None),
                 "image_hash": e.image_hash,
-                "image_url": f"/api/elements/assets/{e.image_hash}.png",
+                "file_ext": "svg" if str(getattr(e, "nas_image_path", "") or "").lower().endswith(".svg") else "png",
+                "image_url": (
+                    f"/api/elements/assets/{e.image_hash}.svg"
+                    if str(getattr(e, "nas_image_path", "") or "").lower().endswith(".svg")
+                    else f"/api/elements/assets/{e.image_hash}.png"
+                ),
                 "auto_matched": was_auto_matched,
             }
             for e in selected_elements
@@ -430,9 +454,14 @@ class ConcurrentRunManager:
         revert_note = proj.pending_revert_note
         if effective_baseline < proj.current_version and effective_baseline > 0 and not revert_note:
             revert_note = (
-                f"用户已 Focus 到历史版本 V{effective_baseline} 继续迭代。"
-                f"磁盘上的 index.html 已还原为 V{effective_baseline}，请以此作为唯一事实基准产出新版本。"
+                f"用户已将工作区代码回退至 V{effective_baseline}，之前更新版本中的修改已撤销，"
+                f"请以当前磁盘中的最新代码作为唯一事实基准继续执行本次修改。"
             )
+
+        des_count_res = await db.execute(
+            select(func.count(ProjectDesign.id)).where(ProjectDesign.project_id == project_id)
+        )
+        project_design_count = int(des_count_res.scalar_one() or 0)
 
         # Launch decoupled background asyncio task (survives HTTP disconnect / browser refresh!)
         # Resolve Phase 4 multi-reference design metadata from project_designs pool
@@ -489,6 +518,7 @@ class ConcurrentRunManager:
                 profile_skill_prompt=exp_profile.skill_markdown,
                 harness_opts=harness_opts,
                 target_components=list(target_components or []),
+                project_design_count=project_design_count,
             ),
             name=f"proto-run-{run.id}",
         )
@@ -536,6 +566,7 @@ class ConcurrentRunManager:
         reference_images: Optional[list[dict]] = None,
         harness_opts: Optional[dict] = None,
         target_components: Optional[list[dict]] = None,
+        project_design_count: int = 0,
     ) -> None:
         self._seq_counters[run_id] = 0
         self._seq_locks[run_id] = asyncio.Lock()
@@ -571,6 +602,15 @@ class ConcurrentRunManager:
             user_home_dir = _Path(settings.cc_home_root) / user_ldap
             user_home_dir.mkdir(parents=True, exist_ok=True)
 
+            modular_src_present = has_modular_workspace_sources(workdir)
+            run_ref_count = len(manifest.get("reference_images") or []) or (1 if manifest.get("reference_image_path") else 0)
+            generation_mode = determine_generation_mode(
+                project_design_count=project_design_count,
+                run_reference_count=run_ref_count,
+                baseline_version=baseline_version,
+                has_modular_src=modular_src_present,
+            )
+
             ctx = AgentRunContext(
                 run_id=run_id,
                 project_id=project_id,
@@ -599,6 +639,9 @@ class ConcurrentRunManager:
                 profile_skill_prompt=profile_skill_prompt,
                 user_home_dir=user_home_dir,
                 target_components=list(target_components or []),
+                generation_mode=generation_mode,
+                project_design_count=project_design_count,
+                has_modular_src=modular_src_present,
                 **(harness_opts or {}),
             )
 
