@@ -455,3 +455,226 @@ async def test_sketch_gradient_text_and_portrait_framing():
         assert prev.status_code == 200
         assert "background-clip:text" in prev.text
         assert "object-fit:cover;object-position:top center" in prev.text
+
+
+@pytest.mark.asyncio
+async def test_sketch_symbol_master_expansion_and_overrides():
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        await _login(client, "zhangsan")
+        p = await client.post("/api/projects", json={"name": "Sketch Symbol 展开测试"})
+        assert p.status_code in (200, 201)
+        project_id = p.json()["id"]
+
+        page_id = "PAGE-SYM"
+        ab_id = "AB-SYM-01"
+        sym_id = "SYM-BTN-PRIMARY"
+        doc_json = {"pages": [{"_ref": f"pages/{page_id}"}]}
+        page_json = {
+            "_class": "page",
+            "do_objectID": page_id,
+            "name": "SymbolsAndMain",
+            "layers": [
+                {
+                    "_class": "symbolMaster",
+                    "do_objectID": "MASTER-01",
+                    "symbolID": sym_id,
+                    "name": "PrimaryButton",
+                    "frame": {"x": 0, "y": 0, "width": 120, "height": 40},
+                    "layers": [
+                        {
+                            "_class": "rectangle",
+                            "do_objectID": "BG-RECT",
+                            "name": "Bg",
+                            "isVisible": True,
+                            "fixedRadius": 8,
+                            "frame": {"x": 0, "y": 0, "width": 120, "height": 40},
+                            "style": {
+                                "fills": [{"isEnabled": True, "fillType": 0, "color": {"red": 0, "green": 0.5, "blue": 1, "alpha": 1}}]
+                            },
+                        },
+                        {
+                            "_class": "text",
+                            "do_objectID": "BTN-LABEL",
+                            "name": "Label",
+                            "isVisible": True,
+                            "frame": {"x": 10, "y": 8, "width": 100, "height": 24},
+                            "attributedString": {
+                                "string": "默认按钮",
+                                "attributes": [
+                                    {
+                                        "location": 0,
+                                        "length": 4,
+                                        "attributes": {
+                                            "MSAttributedStringFontAttribute": {"attributes": {"name": "PingFangSC-Medium", "size": 14}},
+                                            "MSAttributedStringColorAttribute": {"red": 1, "green": 1, "blue": 1, "alpha": 1},
+                                        },
+                                    }
+                                ],
+                            },
+                        },
+                    ],
+                },
+                {
+                    "_class": "artboard",
+                    "do_objectID": ab_id,
+                    "name": "Symbol画板",
+                    "isVisible": True,
+                    "frame": {"x": 0, "y": 0, "width": 800, "height": 600},
+                    "backgroundColor": {"red": 0.1, "green": 0.1, "blue": 0.1, "alpha": 1},
+                    "layers": [
+                        {
+                            "_class": "symbolInstance",
+                            "do_objectID": "INST-1",
+                            "name": "BtnPreReg",
+                            "symbolID": sym_id,
+                            "isVisible": True,
+                            "frame": {"x": 40, "y": 500, "width": 160, "height": 40},
+                            "overrideValues": [
+                                {"_class": "overrideValue", "overrideName": "BTN-LABEL_stringValue", "value": "预登记"},
+                            ],
+                        },
+                        {
+                            "_class": "symbolInstance",
+                            "do_objectID": "INST-2",
+                            "name": "BtnStart",
+                            "symbolID": sym_id,
+                            "isVisible": True,
+                            "frame": {"x": 220, "y": 500, "width": 180, "height": 40},
+                            "overrideValues": [
+                                {"_class": "overrideValue", "overrideName": "BTN-LABEL_stringValue", "value": "开始检查"},
+                            ],
+                        },
+                    ],
+                },
+            ],
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("document.json", json.dumps(doc_json))
+            zf.writestr(f"pages/{page_id}.json", json.dumps(page_json))
+
+        imp = await client.post(
+            f"/api/projects/{project_id}/sketch/import",
+            files={"file": ("symbols.sketch", buf.getvalue(), "application/octet-stream")},
+        )
+        assert imp.status_code == 200
+
+        from app.sketch_parser import load_sketch_artboard_bundle
+        _meta, spec_md, _assets = load_sketch_artboard_bundle("zhangsan", project_id, ab_id)
+        assert "预登记" in spec_md
+        assert "开始检查" in spec_md
+        assert "默认按钮" not in spec_md
+
+        comp = await client.post(
+            f"/api/projects/{project_id}/sketch/compile",
+            json={"artboard_id": ab_id},
+        )
+        assert comp.status_code == 200
+        prev = await client.get(f"/api/projects/{project_id}/versions/1/preview")
+        assert prev.status_code == 200
+        assert "预登记" in prev.text
+        assert "开始检查" in prev.text
+
+
+@pytest.mark.asyncio
+async def test_sketch_complex_vector_auto_exports_svg_asset():
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        await _login(client, "zhangsan")
+        p = await client.post("/api/projects", json={"name": "Sketch 矢量自动导出SVG测试"})
+        assert p.status_code in (200, 201)
+        project_id = p.json()["id"]
+
+        page_id = "PAGE-SVG"
+        ab_id = "AB-SVG-01"
+        tri_pts = [
+            {"curveMode": 1, "point": "{0.5, 0}", "curveFrom": "{0.5, 0}", "curveTo": "{0.5, 0}"},
+            {"curveMode": 1, "point": "{1, 1}", "curveFrom": "{1, 1}", "curveTo": "{1, 1}"},
+            {"curveMode": 1, "point": "{0, 1}", "curveFrom": "{0, 1}", "curveTo": "{0, 1}"},
+        ]
+        doc_json = {"pages": [{"_ref": f"pages/{page_id}"}]}
+        page_json = {
+            "_class": "page",
+            "do_objectID": page_id,
+            "name": "VectorPage",
+            "layers": [
+                {
+                    "_class": "artboard",
+                    "do_objectID": ab_id,
+                    "name": "矢量画板",
+                    "isVisible": True,
+                    "frame": {"x": 0, "y": 0, "width": 760, "height": 600},
+                    "backgroundColor": {"red": 0.25, "green": 0.25, "blue": 0.25, "alpha": 1},
+                    "layers": [
+                        {
+                            "_class": "shapeGroup",
+                            "do_objectID": "SG-BRAIN",
+                            "name": "大脑图标",
+                            "isVisible": True,
+                            "frame": {"x": 40, "y": 40, "width": 92, "height": 93},
+                            "style": {
+                                "fills": [{"isEnabled": True, "fillType": 0, "color": {"red": 0.0, "green": 0.9, "blue": 0.9, "alpha": 0.5}}]
+                            },
+                            "layers": [
+                                {"_class": "shapePath", "name": "L", "isVisible": True, "isClosed": True, "frame": {"x": 0, "y": 0, "width": 44, "height": 90}, "points": tri_pts},
+                                {"_class": "shapePath", "name": "R", "isVisible": True, "isClosed": True, "frame": {"x": 48, "y": 0, "width": 44, "height": 90}, "points": tri_pts},
+                            ],
+                        },
+                        {
+                            "_class": "group",
+                            "do_objectID": "GRP-LOGO",
+                            "name": "品牌Logo",
+                            "isVisible": True,
+                            "frame": {"x": 200, "y": 40, "width": 120, "height": 32},
+                            "layers": [
+                                {"_class": "rectangle", "name": "r1", "isVisible": True, "fixedRadius": 4, "frame": {"x": 0, "y": 0, "width": 24, "height": 24}, "style": {"fills": [{"isEnabled": True, "fillType": 0, "color": {"red": 1, "green": 1, "blue": 1, "alpha": 1}}]}},
+                                {"_class": "oval", "name": "o1", "isVisible": True, "frame": {"x": 30, "y": 0, "width": 24, "height": 24}, "style": {"fills": [{"isEnabled": True, "fillType": 0, "color": {"red": 0, "green": 0.6, "blue": 1, "alpha": 1}}]}},
+                                {"_class": "rectangle", "name": "r2", "isVisible": True, "fixedRadius": 2, "frame": {"x": 60, "y": 4, "width": 50, "height": 16}, "style": {"fills": [{"isEnabled": True, "fillType": 0, "color": {"red": 1, "green": 1, "blue": 1, "alpha": 0.8}}]}},
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("document.json", json.dumps(doc_json))
+            zf.writestr(f"pages/{page_id}.json", json.dumps(page_json))
+
+        imp = await client.post(
+            f"/api/projects/{project_id}/sketch/import",
+            files={"file": ("vectors.sketch", buf.getvalue(), "application/octet-stream")},
+        )
+        assert imp.status_code == 200
+
+        from app.sketch_parser import load_sketch_artboard_bundle
+        from app.storage import resolve_project_asset_image_path_and_ext
+        from app.validator import build_preview_html, validate_html_artifact
+
+        _meta, spec_md, mounted_assets = load_sketch_artboard_bundle("zhangsan", project_id, ab_id)
+        assert "无损矢量图标 SVG 资产映射" in spec_md
+        assert "大脑图标" in spec_md
+        assert "品牌Logo" in spec_md
+        assert len(mounted_assets) == 2
+
+        for asset in mounted_assets:
+            ch = asset["crop_hash"]
+            path, ext = resolve_project_asset_image_path_and_ext("zhangsan", project_id, ch)
+            assert ext == "svg"
+            assert path.exists()
+            svg_txt = path.read_text(encoding="utf-8")
+            assert svg_txt.startswith("<svg xmlns=")
+
+        # Verify validator + preview inlining work end-to-end with exported ./assets/<hash>.svg
+        h0 = mounted_assets[0]["crop_hash"]
+        test_html = f'<!DOCTYPE html><html><body><main><h1>Mini PR 临床扫描准备面板</h1><p>头血管筛查协议卡片与无损矢量图标复用验收测试</p><img src="./assets/{h0}.svg" alt="icon"/></main></body></html>'
+        val = validate_html_artifact(
+            test_html,
+            asset_resolver=lambda h: resolve_project_asset_image_path_and_ext("zhangsan", project_id, h)[0],
+        )
+        assert val.ok is True
+        assert h0 in val.referenced_hashes
+        inlined = build_preview_html(
+            val.normalized_html,
+            asset_resolver=lambda h: resolve_project_asset_image_path_and_ext("zhangsan", project_id, h)[0],
+        )
+        assert "data:image/svg+xml;base64," in inlined

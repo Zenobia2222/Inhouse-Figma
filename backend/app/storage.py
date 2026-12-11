@@ -405,7 +405,7 @@ def _copy_tree_filtered(src_root: Path, dst_root: Path) -> None:
         if item.is_dir():
             _copy_tree_filtered(item, target)
         elif item.is_file():
-            shutil.copy2(item, target)
+            shutil.copyfile(item, target)
 
 
 def commit_workspace_src_to_nas_version(
@@ -498,6 +498,9 @@ def resolve_project_asset_image_path_and_ext(
     crop_path = get_nas_deconstruct_asset_path(user_ldap, project_id, "crops", image_hash)
     if crop_path.exists():
         return crop_path, "png"
+    svg_crop_path = crop_path.with_suffix(".svg")
+    if svg_crop_path.exists():
+        return svg_crop_path, "svg"
     return resolve_element_asset_path_and_ext(image_hash, variant=variant)
 
 
@@ -588,7 +591,7 @@ def _write_ai_reference_copy(src_png: Path, dst_png: Path, max_edge: int = REFER
         im.load()
         orig_w, orig_h = im.size
         if max(orig_w, orig_h) <= max_edge:
-            shutil.copy2(src_png, dst_png)
+            shutil.copyfile(src_png, dst_png)
             return orig_w, orig_h, orig_w, orig_h
         scale = max_edge / float(max(orig_w, orig_h))
         ai_w = max(1, int(round(orig_w * scale)))
@@ -631,7 +634,7 @@ def prepare_run_element_snapshot(
             src_asset, file_ext = resolve_project_asset_image_path_and_ext(user_ldap, project_id, img_hash)
             dst_asset = ctx_dir / f"{img_hash}.{file_ext}"
             if src_asset.exists():
-                shutil.copy2(src_asset, dst_asset)
+                shutil.copyfile(src_asset, dst_asset)
         local_rel = f".context/elements/{img_hash}.{file_ext}" if has_image else None
         entry = {
             "element_id": item["element_id"],

@@ -10,7 +10,8 @@ import zipfile
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+import copy
+from typing import Any, Callable
 
 from PIL import Image
 
@@ -167,10 +168,337 @@ def _summarize_style(layer: dict[str, Any]) -> tuple[str, list[str], int | None]
     return ", ".join(bits), fill_colors, radius
 
 
+
+# ---------------------------------------------------------------------------
+# Symbol Master Indexing & Recursive symbolInstance Expansion
+# ---------------------------------------------------------------------------
+
+def _collect_symbol_masters(pages: list[tuple[str, dict[str, Any]]]) -> dict[str, dict[str, Any]]:
+    """Index all embedded `symbolMaster` definitions across every Sketch page by `symbolID`."""
+    masters: dict[str, dict[str, Any]] = {}
+
+    def walk(node: dict[str, Any]) -> None:
+        if node.get("_class") == "symbolMaster":
+            sid = str(node.get("symbolID") or "").strip()
+            if sid:
+                masters[sid] = node
+        for ch in node.get("layers") or []:
+            if isinstance(ch, dict):
+                walk(ch)
+
+    for _pname, pdata in pages:
+        walk(pdata)
+    return masters
+
+
+def _scale_layer_tree(node: dict[str, Any], sx: float, sy: float) -> None:
+    """Proportionally scale a cloned symbol master subtree to match instance dimensions."""
+    fr = node.get("frame")
+    if isinstance(fr, dict):
+        fr["x"] = float(fr.get("x") or 0) * sx
+        fr["y"] = float(fr.get("y") or 0) * sy
+        fr["width"] = float(fr.get("width") or 0) * sx
+        fr["height"] = float(fr.get("height") or 0) * sy
+    for ch in node.get("layers") or []:
+        if isinstance(ch, dict):
+            _scale_layer_tree(ch, sx, sy)
+
+
+def _apply_symbol_overrides(
+    layers: list[dict[str, Any]],
+    direct_overrides: dict[tuple[str, str], Any],
+    nested_overrides: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Apply Sketch `overrideValues` (stringValue, image, symbolID, nested) onto cloned master layers."""
+    for layer in layers:
+        if not isinstance(layer, dict):
+            continue
+        oid = str(layer.get("do_objectID") or "")
+        cls = layer.get("_class")
+
+        if cls == "text" and (oid, "stringValue") in direct_overrides:
+            new_text = str(direct_overrides[(oid, "stringValue")] or "")
+            attr_str = layer.get("attributedString")
+            if not isinstance(attr_str, dict):
+                attr_str = {"string": new_text, "attributes": []}
+                layer["attributedString"] = attr_str
+            else:
+                attr_str["string"] = new_text
+                attrs = attr_str.get("attributes") or []
+                if attrs and isinstance(attrs[0], dict):
+                    attrs[0]["location"] = 0
+                    attrs[0]["length"] = len(new_text)
+                    attr_str["attributes"] = [attrs[0]]
+
+        elif cls == "bitmap" and (oid, "image") in direct_overrides:
+            ov_img = direct_overrides[(oid, "image")]
+            if isinstance(ov_img, dict) and ov_img.get("_ref"):
+                layer["image"] = ov_img
+
+        elif cls == "symbolInstance":
+            if (oid, "symbolID") in direct_overrides:
+                new_sid = str(direct_overrides[(oid, "symbolID")] or "")
+                if not new_sid:
+                    layer["isVisible"] = False
+                else:
+                    layer["symbolID"] = new_sid
+            if oid in nested_overrides:
+                existing = list(layer.get("overrideValues") or [])
+                layer["overrideValues"] = existing + nested_overrides[oid]
+
+        sub = layer.get("layers")
+        if isinstance(sub, list) and sub:
+            _apply_symbol_overrides(sub, direct_overrides, nested_overrides)
+
+
+def _expand_symbols(
+    node: dict[str, Any],
+    masters: dict[str, dict[str, Any]],
+    depth: int = 0,
+) -> dict[str, Any]:
+    """Recursively expand `symbolInstance` nodes into concrete `group` subtrees (max depth 6)."""
+    if not isinstance(node, dict):
+        return node
+    cls = node.get("_class")
+    if cls == "symbolInstance" and depth < 6:
+        sid = str(node.get("symbolID") or "").strip()
+        master = masters.get(sid)
+        if not master:
+            return node
+        inst_fr = node.get("frame") or {}
+        m_fr = master.get("frame") or {}
+        iw = float(inst_fr.get("width") or 0)
+        ih = float(inst_fr.get("height") or 0)
+        mw = float(m_fr.get("width") or 0)
+        mh = float(m_fr.get("height") or 0)
+
+        cloned_layers = copy.deepcopy(master.get("layers") or [])
+
+        # Parse overrideValues
+        direct_ov: dict[tuple[str, str], Any] = {}
+        nested_ov: dict[str, list[dict[str, Any]]] = {}
+        for ov in node.get("overrideValues") or []:
+            if not isinstance(ov, dict):
+                continue
+            ov_name = str(ov.get("overrideName") or "")
+            if "_" not in ov_name:
+                continue
+            path_part, prop = ov_name.rsplit("_", 1)
+            if "/" in path_part:
+                head, rest = path_part.split("/", 1)
+                nested_ov.setdefault(head, []).append(
+                    {"overrideName": f"{rest}_{prop}", "value": ov.get("value")}
+                )
+            else:
+                direct_ov[(path_part, prop)] = ov.get("value")
+
+        if direct_ov or nested_ov:
+            _apply_symbol_overrides(cloned_layers, direct_ov, nested_ov)
+
+        if mw > 0.5 and mh > 0.5 and iw > 0.5 and ih > 0.5:
+            sx, sy = iw / mw, ih / mh
+            if abs(sx - 1.0) > 0.01 or abs(sy - 1.0) > 0.01:
+                for ch in cloned_layers:
+                    if isinstance(ch, dict):
+                        _scale_layer_tree(ch, sx, sy)
+
+        expanded_children = [_expand_symbols(ch, masters, depth + 1) for ch in cloned_layers]
+        return {
+            "_class": "group",
+            "do_objectID": node.get("do_objectID") or "",
+            "name": node.get("name") or master.get("name") or "Symbol",
+            "isVisible": node.get("isVisible", True),
+            "frame": copy.deepcopy(inst_fr),
+            "style": copy.deepcopy(node.get("style") or {}),
+            "rotation": node.get("rotation", 0),
+            "isFlippedHorizontal": node.get("isFlippedHorizontal", False),
+            "isFlippedVertical": node.get("isFlippedVertical", False),
+            "layers": expanded_children,
+        }
+
+    layers = node.get("layers")
+    if isinstance(layers, list) and layers:
+        new_layers = [_expand_symbols(ch, masters, depth) for ch in layers]
+        if any(a is not b for a, b in zip(new_layers, layers)):
+            cloned = dict(node)
+            cloned["layers"] = new_layers
+            return cloned
+    return node
+
+
+# ---------------------------------------------------------------------------
+# Complex Vector Auto-Export to Standalone Content-Addressed SVG Assets
+# ---------------------------------------------------------------------------
+
+def _count_vector_primitives(node: dict[str, Any]) -> int:
+    if node.get("isVisible") is False:
+        return 0
+    cls = node.get("_class")
+    if cls in ("shapePath", "oval", "rectangle"):
+        return 1
+    if cls in ("shapeGroup", "group"):
+        return sum(_count_vector_primitives(ch) for ch in (node.get("layers") or []) if isinstance(ch, dict))
+    return 0
+
+
+def _has_text_or_bitmap(node: dict[str, Any]) -> bool:
+    if node.get("isVisible") is False:
+        return False
+    cls = node.get("_class")
+    if cls in ("text", "bitmap"):
+        return True
+    return any(_has_text_or_bitmap(ch) for ch in (node.get("layers") or []) if isinstance(ch, dict))
+
+
+def _render_vector_node_to_svg_inner(
+    renderer: "_DeterministicSketchRenderer",
+    node: dict[str, Any],
+    ox: float,
+    oy: float,
+    defs: list[str],
+) -> str:
+    """Recursively serialize a pure-vector Sketch subtree into pure SVG elements (no HTML wrappers)."""
+    if not node.get("isVisible", True):
+        return ""
+    cls = node.get("_class")
+    fr = node.get("frame") or {}
+    x = ox + float(fr.get("x", 0))
+    y = oy + float(fr.get("y", 0))
+    w = float(fr.get("width", 0))
+    h = float(fr.get("height", 0))
+    if w <= 0.05 and h <= 0.05 and cls != "group":
+        return ""
+
+    st = node.get("style") or {}
+    op = float((st.get("contextSettings") or {}).get("opacity", 1.0))
+    op_attr = f' opacity="{op:.3f}"' if op < 0.999 else ""
+
+    t_parts: list[str] = []
+    rot = float(node.get("rotation", 0) or 0)
+    fh = bool(node.get("isFlippedHorizontal"))
+    fv = bool(node.get("isFlippedVertical"))
+    cx, cy = x + w / 2.0, y + h / 2.0
+    if abs(rot) > 0.01 or fh or fv:
+        t_parts.append(f"translate({cx:.2f},{cy:.2f})")
+        if abs(rot) > 0.01:
+            t_parts.append(f"rotate({-rot:.2f})")
+        if fh or fv:
+            t_parts.append(f"scale({-1 if fh else 1},{-1 if fv else 1})")
+        t_parts.append(f"translate({-cx:.2f},{-cy:.2f})")
+    tr_attr = f' transform="{" ".join(t_parts)}"' if t_parts else ""
+
+    if cls == "group":
+        inner = "".join(
+            _render_vector_node_to_svg_inner(renderer, ch, x, y, defs)
+            for ch in (node.get("layers") or [])
+            if isinstance(ch, dict)
+        )
+        if not inner:
+            return ""
+        return f"<g{op_attr}{tr_attr}>{inner}</g>" if (op_attr or tr_attr) else inner
+
+    # Compute fill & stroke attributes
+    fill_attr = "none"
+    enabled_fills = [f for f in (st.get("fills") or []) if isinstance(f, dict) and f.get("isEnabled")]
+    if enabled_fills:
+        f = enabled_fills[-1]
+        fop = float((f.get("contextSettings") or {}).get("opacity", 1.0))
+        if int(f.get("fillType", 0) or 0) == 0:
+            fill_attr = _css_rgba(f.get("color"), fop)
+        elif int(f.get("fillType", 0) or 0) == 1:
+            gid = renderer._next_id()
+            defs.append(_gradient_svg_def(gid, f.get("gradient") or {}, fop))
+            fill_attr = f"url(#{gid})"
+
+    stroke_attr = "none"
+    stroke_w = 0.0
+    enabled_borders = [b for b in (st.get("borders") or []) if isinstance(b, dict) and b.get("isEnabled")]
+    if enabled_borders:
+        b = enabled_borders[-1]
+        stroke_w = float(b.get("thickness", 1) or 1)
+        bop = float((b.get("contextSettings") or {}).get("opacity", 1.0))
+        if int(b.get("fillType", 0) or 0) == 0:
+            stroke_attr = _css_rgba(b.get("color"), bop)
+        else:
+            gid = renderer._next_id()
+            defs.append(_gradient_svg_def(gid, b.get("gradient") or {}, bop))
+            stroke_attr = f"url(#{gid})"
+
+    stroke_str = (
+        f' stroke="{stroke_attr}" stroke-width="{stroke_w:.2f}" stroke-linecap="round" stroke-linejoin="round"'
+        if stroke_attr != "none"
+        else ""
+    )
+
+    if cls == "shapeGroup":
+        winding = "evenodd" if st.get("windingRule") == 1 else "nonzero"
+        local_root = {
+            **node,
+            "frame": {"x": x, "y": y, "width": w, "height": h},
+            "rotation": 0,
+            "isFlippedHorizontal": False,
+            "isFlippedVertical": False,
+        }
+        geom = renderer._collect_shape_elements(local_root, 0.0, 0.0, defs, winding)
+        if not geom:
+            return ""
+        return f'<g fill="{fill_attr}"{stroke_str}{op_attr}{tr_attr}>{geom}</g>'
+
+    if cls == "shapePath":
+        winding = "evenodd" if st.get("windingRule") == 1 else "nonzero"
+        d = _points_to_svg_path(node.get("points") or [], w, h, bool(node.get("isClosed", True)))
+        if not d:
+            return ""
+        local_tr = f"translate({x:.2f},{y:.2f})"
+        full_tr = f'{" ".join(t_parts)} {local_tr}'.strip()
+        return f'<path d="{d}" fill="{fill_attr}" fill-rule="{winding}"{stroke_str}{op_attr} transform="{full_tr}"/>'
+
+    if cls == "rectangle":
+        rx = float(node.get("fixedRadius") or 0)
+        rx_attr = f' rx="{rx:.2f}" ry="{rx:.2f}"' if rx > 0 else ""
+        return (
+            f'<rect x="{x:.2f}" y="{y:.2f}" width="{w:.2f}" height="{h:.2f}"{rx_attr} '
+            f'fill="{fill_attr}"{stroke_str}{op_attr}{tr_attr}/>'
+        )
+
+    if cls == "oval":
+        return (
+            f'<ellipse cx="{x + w / 2.0:.2f}" cy="{y + h / 2.0:.2f}" rx="{w / 2.0:.2f}" ry="{h / 2.0:.2f}" '
+            f'fill="{fill_attr}"{stroke_str}{op_attr}{tr_attr}/>'
+        )
+
+    return ""
+
+
+def _render_standalone_svg(node: dict[str, Any]) -> str | None:
+    """Export a complex `shapeGroup` or pure-vector icon `group` into a clean standalone SVG document."""
+    fr = node.get("frame") or {}
+    w = float(fr.get("width") or 0)
+    h = float(fr.get("height") or 0)
+    if w <= 0.5 or h <= 0.5:
+        return None
+    local_node = {
+        **node,
+        "frame": {"x": 0.0, "y": 0.0, "width": w, "height": h},
+    }
+    renderer = _DeterministicSketchRenderer({})
+    defs: list[str] = []
+    body = _render_vector_node_to_svg_inner(renderer, local_node, 0.0, 0.0, defs)
+    if not body or not body.strip():
+        return None
+    pad = 2.0
+    defs_html = f"<defs>{''.join(defs)}</defs>" if defs else ""
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w:.2f}" height="{h:.2f}" '
+        f'viewBox="{-pad:.1f} {-pad:.1f} {w + 2 * pad:.2f} {h + 2 * pad:.2f}">'
+        f"{defs_html}{body}</svg>"
+    )
+
 def _compile_artboard_spec(
     artboard: dict[str, Any],
     page_name: str,
     ref_to_asset: dict[str, dict[str, Any]],
+    svg_saver: Callable[[str], str] | None = None,
 ) -> tuple[dict[str, Any], str, list[dict[str, Any]]]:
     """
     Compile one Sketch artboard into:
@@ -194,6 +522,7 @@ def _compile_artboard_spec(
     tree_lines: list[str] = []
     text_entries: list[tuple[int, int, int, int, int | None, str | None, str]] = []
     bitmap_entries: list[dict[str, Any]] = []
+    svg_entries: list[dict[str, Any]] = []
     total_visible_layers = 0
 
     def walk(node: dict[str, Any], ox: float, oy: float, depth: int) -> None:
@@ -279,6 +608,41 @@ def _compile_artboard_spec(
                     )
             return
 
+        # Auto-export complex vector shapeGroups & pure-vector icon groups to standalone SVG assets
+        if svg_saver is not None and (
+            (cls == "shapeGroup" and _count_vector_primitives(node) >= 2 and max(w, h) >= 8)
+            or (
+                cls == "group"
+                and not _has_text_or_bitmap(node)
+                and _count_vector_primitives(node) >= 3
+                and 12 <= max(w, h) <= 320
+            )
+        ):
+            svg_xml = _render_standalone_svg(node)
+            if svg_xml:
+                svg_hash = svg_saver(svg_xml)
+                prim_cnt = _count_vector_primitives(node)
+                x_pct = round(max(0.0, min(100.0, (x / ab_w) * 100.0)), 2)
+                y_pct = round(max(0.0, min(100.0, (y / ab_h) * 100.0)), 2)
+                w_pct = round(max(0.1, min(100.0, (w / ab_w) * 100.0)), 2)
+                h_pct = round(max(0.1, min(100.0, (h / ab_h) * 100.0)), 2)
+                svg_entries.append(
+                    {
+                        "name": name or "矢量图标",
+                        "crop_hash": svg_hash,
+                        "export_path": f"./assets/{svg_hash}.svg",
+                        "rect": [ix, iy, iw, ih],
+                        "bbox_rel": {"x_pct": x_pct, "y_pct": y_pct, "w_pct": w_pct, "h_pct": h_pct},
+                        "prim_count": prim_cnt,
+                    }
+                )
+                if depth <= 4 and len(tree_lines) < MAX_SPEC_LAYERS_PER_ARTBOARD:
+                    indent = "  " * (depth - 1)
+                    tree_lines.append(
+                        f"{indent}- [svg-icon] '{name}' ({ix},{iy},{iw}x{ih}, {prim_cnt} paths) -> `./assets/{svg_hash}.svg`"
+                    )
+                return
+
         children = node.get("layers") or []
         if cls in ("group", "rectangle", "oval", "shapeGroup"):
             if depth <= 3 and len(tree_lines) < MAX_SPEC_LAYERS_PER_ARTBOARD:
@@ -322,6 +686,21 @@ def _compile_artboard_spec(
             "base_height": b["rect"][3],
             "bbox_rel": b["bbox_rel"],
         }
+    for sv in svg_entries:
+        chash = sv["crop_hash"]
+        if chash in mounted_assets_map:
+            continue
+        mounted_assets_map[chash] = {
+            "crop_hash": chash,
+            "name": sv["name"],
+            "category": "Sketch矢量图标",
+            "appearance_desc": f"Sketch 原生导出的精确矢量 SVG（{sv['prim_count']} 条路径，{sv['rect'][2]}×{sv['rect'][3]}px）",
+            "effect_desc": "",
+            "interaction_desc": "",
+            "base_width": sv["rect"][2],
+            "base_height": sv["rect"][3],
+            "bbox_rel": sv["bbox_rel"],
+        }
 
     # Assemble compact Markdown Spec
     md_lines: list[str] = [
@@ -348,6 +727,15 @@ def _compile_artboard_spec(
             )
     else:
         md_lines.append("- 本画板无独立位图，全部为矢量/容器/文字元素。")
+
+    if svg_entries:
+        md_lines.extend(["", '## 2.5 无损矢量图标 SVG 资产映射（必须用 `<img src="./assets/<hash>.svg">` 1:1 复用，严禁手写简化 SVG）'])
+        for idx, sv in enumerate(svg_entries, start=1):
+            rx, ry, rw, rh = sv["rect"]
+            md_lines.append(
+                f"{idx}. 「{sv['name']}」({sv['prim_count']} 路径) -> `<img src=\"{sv['export_path']}\">` | 画板坐标 `({rx},{ry}) {rw}×{rh}px` "
+                f"(`left:{sv['bbox_rel']['x_pct']}%, top:{sv['bbox_rel']['y_pct']}%, w:{sv['bbox_rel']['w_pct']}%, h:{sv['bbox_rel']['h_pct']}%`)"
+            )
 
     md_lines.extend(["", "## 3. 顶层分区与核心结构树（画板内相对坐标，重建时请转为 Flexbox/Grid 文档流）"])
     md_lines.extend(tree_lines[:MAX_SPEC_LAYERS_PER_ARTBOARD])
@@ -439,22 +827,43 @@ def import_sketch_for_project(
                 "size_bytes": len(png_bytes),
             }
 
-        # 2. Parse all artboards across all pages
-        sketch_dir = get_nas_sketch_dir(user_ldap, project_id)
-        ab_dir = sketch_dir / "artboards"
-        ab_dir.mkdir(parents=True, exist_ok=True)
-
-        artboards_summary: list[dict[str, Any]] = []
+        # 2. Load all pages & index embedded Symbol Masters for recursive expansion
+        parsed_pages: list[tuple[str, dict[str, Any]]] = []
         for pf in page_files:
             try:
                 pdata = json.loads(zf.read(pf))
             except Exception:
                 continue
-            pname = str(pdata.get("name") or Path(pf).stem)
+            parsed_pages.append((str(pdata.get("name") or Path(pf).stem), pdata))
+        symbol_masters = _collect_symbol_masters(parsed_pages)
+
+        exported_svg_hashes: set[str] = set()
+
+        def _save_svg_asset(svg_xml: str) -> str:
+            svg_bytes = svg_xml.encode("utf-8")
+            shash = hashlib.sha256(svg_bytes).hexdigest()
+            if shash not in exported_svg_hashes:
+                target_svg = get_nas_deconstruct_asset_path(user_ldap, project_id, "crops", shash).with_suffix(".svg")
+                if not target_svg.exists():
+                    atomic_write_bytes(target_svg, svg_bytes)
+                exported_svg_hashes.add(shash)
+            return shash
+
+        # 3. Parse & expand all artboards across all pages
+        sketch_dir = get_nas_sketch_dir(user_ldap, project_id)
+        ab_dir = sketch_dir / "artboards"
+        ab_dir.mkdir(parents=True, exist_ok=True)
+
+        artboards_summary: list[dict[str, Any]] = []
+        for pname, pdata in parsed_pages:
             for layer in pdata.get("layers") or []:
                 if not isinstance(layer, dict) or layer.get("_class") != "artboard":
                     continue
-                summary, spec_md, mounted_assets = _compile_artboard_spec(layer, pname, ref_to_asset)
+                if symbol_masters:
+                    layer = _expand_symbols(layer, symbol_masters, depth=0)
+                summary, spec_md, mounted_assets = _compile_artboard_spec(
+                    layer, pname, ref_to_asset, svg_saver=_save_svg_asset
+                )
                 ab_id = summary["id"]
                 atomic_write_bytes(ab_dir / f"{ab_id}.md", spec_md.encode("utf-8"))
                 atomic_write_bytes(

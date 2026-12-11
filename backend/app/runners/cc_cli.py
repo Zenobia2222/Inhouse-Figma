@@ -296,7 +296,7 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             "**语义化高保真还原铁律**：\n"
             "1. **语义化 Flex/Grid 布局**：以 Sketch 画板尺寸为基准构建响应式居中视口容器，内部使用现代 Flexbox/Grid 与 CSS 变量（`--bg-*`, `--accent-*`）组织结构，**禁止整页退化为僵硬的逐像素绝对定位死图**。\n"
             "2. **像素级视觉还原**：严格使用 Spec 中的精确背景色、渐变（含 `grad(...,op=...)` 半透明毛玻璃与 `backdrop-filter: blur(...)`）、边框、圆角、字号与字重；遇到 `[渐变文字:...]` 标注时，**必须**使用 `background: linear-gradient(...); -webkit-background-clip: text; color: transparent;` 还原文字渐变。\n"
-            "3. **零编造文案与真实素材**：所有文字内容必须 100% 照抄下方文案清单；位图素材直接使用 `<img src=\"./assets/<hash>.png\">`（竖向人像放入偏方框槽位时用 `object-fit: cover; object-position: top center` 避免拉伸变形）；小图标用清晰内联 `<svg>` 还原。\n"
+            "3. **零编造文案与真实素材**：所有文字内容必须 100% 照抄下方文案清单；位图素材直接使用 `<img src=\"./assets/<hash>.png\">`（竖向人像放入偏方框槽位时用 `object-fit: cover; object-position: top center` 避免拉伸变形）；**Spec 中已自动导出为 `./assets/<hash>.svg` 的复杂矢量图标与品牌 Logo 必须直接用 `<img src=\"./assets/<hash>.svg\">` 1:1 复用，严禁手写简化 SVG 替代**；仅对未导出的极简线条图标使用内联 `<svg>`。\n"
             "4. **交互闭环**：为页面中的按钮、开关、选择器、输入框与弹窗实现真实可用的前端状态交互（不破坏原始视觉层级）。\n\n"
             + ctx.sketch_spec_markdown.strip()
         )
