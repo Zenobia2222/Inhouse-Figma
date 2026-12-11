@@ -678,3 +678,120 @@ async def test_sketch_complex_vector_auto_exports_svg_asset():
             asset_resolver=lambda h: resolve_project_asset_image_path_and_ext("zhangsan", project_id, h)[0],
         )
         assert "data:image/svg+xml;base64," in inlined
+
+
+@pytest.mark.asyncio
+async def test_sketch_draft_prompt_uses_spec_warnings_and_optional_ref_png(monkeypatch):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        await _login(client, "zhangsan")
+        # Save BYOK key so /sketch/draft-prompt resolves key cleanly
+        await client.put("/api/user/settings", json={"api_key": "sk-test-draft-prompt-key"})
+        p = await client.post("/api/projects", json={"name": "Sketch 自动写Prompt测试"})
+        assert p.status_code in (200, 201)
+        project_id = p.json()["id"]
+
+        # Import Sketch with distorted bitmap
+        big_png = _make_rgba_png(1600, 900)
+        page_id = "PAGE-DP"
+        ab_id = "AB-DP-01"
+        doc_json = {"pages": [{"_ref": f"pages/{page_id}"}]}
+        page_json = {
+            "_class": "page",
+            "do_objectID": page_id,
+            "name": "DraftPromptPage",
+            "layers": [
+                {
+                    "_class": "artboard",
+                    "do_objectID": ab_id,
+                    "name": "PR主界面",
+                    "isVisible": True,
+                    "frame": {"x": 0, "y": 0, "width": 1920, "height": 1200},
+                    "backgroundColor": {"red": 0.92, "green": 0.92, "blue": 0.92, "alpha": 1},
+                    "layers": [
+                        {
+                            "_class": "bitmap",
+                            "do_objectID": "BMP-DIST",
+                            "name": "畸变顶栏图",
+                            "isVisible": True,
+                            "frame": {"x": 0, "y": 0, "width": 386, "height": 66},
+                            "image": {"_ref": "images/big.png"},
+                            "style": {"contextSettings": {"opacity": 1.0, "blendMode": 0}},
+                        },
+                        {
+                            "_class": "text",
+                            "do_objectID": "TXT-DP",
+                            "name": "主按钮",
+                            "isVisible": True,
+                            "frame": {"x": 1600, "y": 1100, "width": 160, "height": 44},
+                            "attributedString": {"string": "开始检查", "attributes": []},
+                        },
+                    ],
+                }
+            ],
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("document.json", json.dumps(doc_json))
+            zf.writestr(f"pages/{page_id}.json", json.dumps(page_json))
+            zf.writestr("images/big.png", big_png)
+
+        imp = await client.post(
+            f"/api/projects/{project_id}/sketch/import",
+            files={"file": ("pr.sketch", buf.getvalue(), "application/octet-stream")},
+        )
+        assert imp.status_code == 200
+
+        # Upload a reference PNG as well
+        ref_up = await client.post(
+            f"/api/projects/{project_id}/deconstruct/image",
+            files={"file": ("ref.png", _make_rgba_png(800, 600), "image/png")},
+        )
+        assert ref_up.status_code == 200
+        ref_hash = ref_up.json()["source_hash"]
+
+        captured_payload: dict = {}
+
+        class _FakeResp:
+            status_code = 200
+            text = ""
+            def json(self):
+                return {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "```text\n一、视觉与布局铁律\n重构 1920×1200 浅色 PR 主界面，替换畸变顶栏。\n\n二、可演示的临床交互\n点击开始检查弹出校验。\n```",
+                        }
+                    ]
+                }
+
+        async def _fake_post(endpoint, headers, body):
+            captured_payload["endpoint"] = endpoint
+            captured_payload["body"] = body
+            return _FakeResp()
+
+        import app.deconstruct as dc_mod
+        monkeypatch.setattr(dc_mod, "_post_gateway_messages", _fake_post)
+
+        resp = await client.post(
+            f"/api/projects/{project_id}/sketch/draft-prompt",
+            json={
+                "artboard_id": ab_id,
+                "reference_image_hash": ref_hash,
+                "user_hint": "体重必填校验",
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["artboard_name"] == "PR主界面"
+        assert data["used_reference_image"] is True
+        assert "一、视觉与布局铁律" in data["prompt"]
+        assert not data["prompt"].startswith("```")
+        assert any("畸变顶栏图" in w for w in data["warnings"])
+
+        # Verify vision image + Spec + warnings + user hint were all sent to the model
+        content_blocks = captured_payload["body"]["messages"][0]["content"]
+        assert any(b.get("type") == "image" for b in content_blocks)
+        text_block = next(b["text"] for b in content_blocks if b.get("type") == "text")
+        assert "畸变顶栏图" in text_block
+        assert "体重必填校验" in text_block
+        assert "开始检查" in text_block

@@ -487,3 +487,18 @@ class SketchStatusOut(BaseModel):
 
 class SketchCompileRequest(BaseModel):
     artboard_id: str = Field(..., min_length=1, max_length=64)
+
+
+class SketchDraftPromptRequest(BaseModel):
+    artboard_id: str = Field(..., min_length=1, max_length=64)
+    reference_image_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
+    user_hint: Optional[str] = Field(default=None, max_length=500)
+
+
+class SketchDraftPromptOut(BaseModel):
+    prompt: str
+    artboard_name: str
+    used_reference_image: bool = False
+    model_id: str = ""
+    latency_ms: int = 0
+    warnings: list[str] = Field(default_factory=list)

@@ -1636,3 +1636,152 @@ def compile_sketch_artboard_html(
     renderer = _DeterministicSketchRenderer(ref_to_asset)
     ab_name, html_doc = renderer.compile_artboard_document(ab_layer)
     return ab_name, html_doc, renderer.warnings, sorted(renderer.used_hashes)
+
+
+# ---------------------------------------------------------------------------
+# AI Reconstruction Prompt Planner (Sketch Spec + Warnings + Optional Ref PNG)
+# ---------------------------------------------------------------------------
+
+_SKETCH_PROMPT_PLANNER_SYSTEM = """你是资深医疗/企业级前端架构师与原型设计总监。
+你的任务是根据一份 Sketch 画板的精确源码 Spec（含尺寸、配色、渐变、精确文案、无损位图与自动导出的 SVG 图标清单）、可选的视觉参考截图，以及畸变位图检测告警，直接生成一段**可直接粘贴给 AI 编程助手（Claude Code）执行的高保真语义重建 Prompt**。
+
+严格要求：
+1. **直接输出 Prompt 正文**，严禁添加任何开场白（如“好的，以下是...”）、结束语或 Markdown 代码块围栏（不要用 ``` 包裹）。
+2. 全文严格控制在 **900~1800 字**之间（精炼、高信息密度、可直接执行），分两大板块：
+   - **一、视觉与布局铁律（100% 还原原稿）**：
+     - 明确基准画板尺寸、整体深浅主题底色与容器形态，要求使用语义化 Flexbox/Grid 布局（严禁整页退化为绝对定位死图）。
+     - 按空间分区（顶栏 / 左栏 / 中栏 / 右栏 / 底部操作栏等）拆解核心视觉结构，保留关键色值、渐变文字（如 Spec 标注了 `[渐变文字:...]` 则明确要求 `background-clip: text`）、毛玻璃/半透明卡片、选中态高亮光晕等细节。
+     - 若 Spec 含自动导出的 SVG 矢量图标/Logo，明确要求直接用 `<img src="./assets/<hash>.svg">` 1:1 复用；若含竖向人像位图，明确要求 `object-fit: cover; object-position: top center`。
+     - 若下方提供了【畸变位图告警】，**必须**专门写一条修正指令：严禁使用拉伸畸变的底层截图位图，改用干净的原生 Flex 控件重构该区域。
+     - 强调 100% 照抄原稿精确文案，不编造无关字段。
+   - **二、可演示的临床/业务交互（不破坏原始视觉层级）**：
+     - 结合画板中真实存在的输入框、下拉选择、胶囊开关、人体部位、手风琴列表、方案卡片与主操作按钮，设计 3~5 条高完成度、可真实点击演示的前端交互闭环（含必填项校验、状态切换反馈或轻量弹窗/抽屉）。
+3. 严禁虚构画板中不存在的页面模块，所有字段名与按钮文案必须与 Spec/参考图保持一致。"""
+
+
+async def draft_sketch_reconstruction_prompt(
+    user_ldap: str,
+    project_id: str,
+    artboard_id: str,
+    *,
+    api_key: str,
+    gateway_base_url: str,
+    model_id: str,
+    reference_image_hash: str | None = None,
+    user_hint: str | None = None,
+) -> tuple[str, str, bool, int, list[str]]:
+    """Generate a structured high-fidelity CC reconstruction prompt from Sketch Spec (+ optional ref PNG).
+    Returns (prompt_text, artboard_name, used_reference_image, latency_ms, warnings).
+    """
+    import base64
+    import time
+    import httpx
+    from app.deconstruct import (
+        VISION_MAX_EDGE,
+        _extract_anthropic_text,
+        _normalize_messages_endpoint,
+        _post_gateway_messages,
+    )
+    from app.sanitizer import sanitize_text
+
+    ab_meta, spec_md, _mounted_assets = load_sketch_artboard_bundle(user_ldap, project_id, artboard_id)
+    ab_name = str(ab_meta.get("name") or "未命名画板")
+
+    compile_warnings: list[str] = []
+    try:
+        _, _, compile_warnings, _ = compile_sketch_artboard_html(user_ldap, project_id, artboard_id)
+    except Exception:
+        compile_warnings = []
+
+    user_content: list[dict[str, Any]] = []
+    used_ref = False
+    if reference_image_hash:
+        try:
+            ref_path = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", reference_image_hash)
+            if ref_path.exists():
+                raw_png = ref_path.read_bytes()
+                with Image.open(io.BytesIO(raw_png)) as im:
+                    im.load()
+                    w, h = im.size
+                    if max(w, h) > VISION_MAX_EDGE:
+                        scale = VISION_MAX_EDGE / float(max(w, h))
+                        resized = im.resize(
+                            (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                            Image.Resampling.LANCZOS,
+                        )
+                        vbuf = io.BytesIO()
+                        resized.save(vbuf, format="PNG", compress_level=6)
+                        raw_png = vbuf.getvalue()
+                user_content.append(
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/png",
+                            "data": base64.b64encode(raw_png).decode("ascii"),
+                        },
+                    }
+                )
+                used_ref = True
+        except Exception:
+            used_ref = False
+
+    warn_block = ""
+    if compile_warnings:
+        warn_block = "\n\n【畸变位图自动检测告警（请在 Prompt 中明确要求用原生控件替换）】\n" + "\n".join(
+            f"- {w}" for w in compile_warnings
+        )
+
+    hint_block = ""
+    clean_hint = sanitize_text(user_hint or "").strip()
+    if clean_hint:
+        hint_block = f"\n\n【用户额外补充需求（请自然融入重建 Prompt）】\n{clean_hint}"
+
+    ref_note = (
+        "上方附带了该画板的视觉参考原图，请结合图像视觉层级与下方 Sketch 源码 Spec 共同规划。"
+        if used_ref
+        else "本次未附带参考 PNG，请完全基于下方 Sketch 源码 Spec 规划。"
+    )
+    user_text = (
+        f"请为画板「{ab_name}」（{ab_meta.get('width')}×{ab_meta.get('height')}px）生成一段可直接发给 Claude Code 执行的高保真交互重建 Prompt。\n"
+        f"{ref_note}"
+        f"{warn_block}"
+        f"{hint_block}\n\n"
+        f"【Sketch 源码精确 Spec】\n{spec_md[:14000]}"
+    )
+    user_content.append({"type": "text", "text": user_text})
+
+    endpoint = _normalize_messages_endpoint(gateway_base_url)
+    headers = {
+        "x-api-key": api_key,
+        "Authorization": f"Bearer {api_key}",
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    body = {
+        "model": model_id,
+        "max_tokens": 2800,
+        "system": _SKETCH_PROMPT_PLANNER_SYSTEM,
+        "messages": [{"role": "user", "content": user_content}],
+    }
+
+    t0 = time.monotonic()
+    try:
+        resp = await _post_gateway_messages(endpoint, headers, body)
+    except httpx.TimeoutException:
+        raise ValueError("生成重建提示词超时（超过 60 秒），请稍后重试")
+    except Exception as exc:
+        raise ValueError(f"连接模型网关失败: {sanitize_text(str(exc), 300)}")
+
+    if resp.status_code >= 400:
+        raise ValueError(f"模型网关返回错误 HTTP {resp.status_code}: {sanitize_text(resp.text, 300)}")
+
+    raw_text = _extract_anthropic_text(resp.json()).strip()
+    if raw_text.startswith("```"):
+        raw_text = re.sub(r"^```[a-zA-Z0-9_-]*\n?", "", raw_text)
+        raw_text = re.sub(r"\n?```$", "", raw_text).strip()
+    if not raw_text:
+        raise ValueError("模型未返回有效提示词内容，请重试")
+
+    latency_ms = int((time.monotonic() - t0) * 1000)
+    return raw_text[:4800], ab_name, used_ref, latency_ms, compile_warnings

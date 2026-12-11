@@ -19,6 +19,7 @@ import {
   type ExperimentProfile,
   type ImportHtmlOut,
   type Project,
+  type ProjectDesign,
   type ProjectVersion,
   type RunItem,
   type RuntimeConfig,
@@ -94,6 +95,10 @@ export default function App() {
   const [selectedSketchArtboardId, setSelectedSketchArtboardId] = useState<string | null>(null)
   const [importingSketch, setImportingSketch] = useState(false)
   const [compilingSketch, setCompilingSketch] = useState(false)
+  const [draftingSketchPrompt, setDraftingSketchPrompt] = useState(false)
+  const [projectDesigns, setProjectDesigns] = useState<ProjectDesign[]>([])
+  const [selectedDesignIds, setSelectedDesignIds] = useState<string[]>([])
+  const [uploadingDesigns, setUploadingDesigns] = useState(false)
   const [sseState, setSseState] = useState<'idle' | 'connected' | 'reconnecting'>('idle')
 
   // Figma/Linear Studio Chrome state
@@ -297,17 +302,21 @@ export default function App() {
 
       setSketchStatus(null)
       setSelectedSketchArtboardId(null)
+      setProjectDesigns([])
+      setSelectedDesignIds([])
       try {
-        const [proj, vers, runList, skStatus] = await Promise.all([
+        const [proj, vers, runList, skStatus, designList] = await Promise.all([
           api.getProject(projectId),
           api.listVersions(projectId),
           api.listRuns(projectId),
           api.getProjectSketch(projectId).catch(() => null),
+          api.listProjectDesigns(projectId).catch(() => []),
         ])
         setProjects((prev) => prev.map((p) => (p.id === proj.id ? proj : p)))
         setVersions(vers)
         setRuns(runList)
         setSketchStatus(skStatus)
+        setProjectDesigns(designList)
         if (skStatus?.imported && skStatus.artboards.length > 0) {
           setSelectedSketchArtboardId(skStatus.artboards[0].id)
         }
@@ -469,6 +478,9 @@ export default function App() {
           bbox_rel: pa.bbox_rel,
         })),
         reference_image_hash: effectiveRefHash,
+        reference_image_hashes: projectDesigns
+          .filter((d) => selectedDesignIds.includes(d.id))
+          .map((d) => d.image_hash),
         target_components: selectedCanvasTargets,
         sketch_artboard_id: selectedSketchArtboardId || null,
       })
@@ -478,6 +490,7 @@ export default function App() {
       setSelectedCanvasTargets([])
       setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
       setReferenceImage(null)
+      setSelectedDesignIds([])
       setRuns((prev) => [...prev, newRun])
       setProjects((prev) =>
         prev.map((p) =>
@@ -498,6 +511,49 @@ export default function App() {
         return
       }
       toast(err instanceof Error ? err.message : '提交任务失败', 'error')
+    }
+  }
+
+  const handleUploadProjectDesigns = async (files: File[]) => {
+    if (!activeProjectId || files.length === 0) return
+    setUploadingDesigns(true)
+    try {
+      const created = await api.uploadProjectDesigns(activeProjectId, files)
+      setProjectDesigns((prev) => [...prev, ...created])
+      toast(`已上传 ${created.length} 张设计稿至项目设计稿池`, 'success')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '上传设计稿失败', 'error')
+    } finally {
+      setUploadingDesigns(false)
+    }
+  }
+
+  const handleToggleSelectDesign = (designId: string) => {
+    setSelectedDesignIds((prev) =>
+      prev.includes(designId) ? prev.filter((id) => id !== designId) : [...prev, designId],
+    )
+  }
+
+  const handleRenameProjectDesign = async (designId: string, name: string) => {
+    if (!activeProjectId) return
+    try {
+      const updated = await api.renameProjectDesign(activeProjectId, designId, name)
+      setProjectDesigns((prev) => prev.map((d) => (d.id === updated.id ? updated : d)))
+      toast('设计稿已重命名', 'success')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '重命名失败', 'error')
+    }
+  }
+
+  const handleDeleteProjectDesign = async (designId: string) => {
+    if (!activeProjectId) return
+    try {
+      await api.deleteProjectDesign(activeProjectId, designId)
+      setProjectDesigns((prev) => prev.filter((d) => d.id !== designId))
+      setSelectedDesignIds((prev) => prev.filter((id) => id !== designId))
+      toast('已移除设计稿', 'info')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '删除设计稿失败', 'error')
     }
   }
 
@@ -540,6 +596,39 @@ export default function App() {
       toast(err instanceof Error ? err.message : 'Sketch 1:1 直出失败', 'error')
     } finally {
       setCompilingSketch(false)
+    }
+  }
+
+  const handleDraftSketchPrompt = async (artboardId: string): Promise<boolean> => {
+    if (!activeProjectId) return false
+    setDraftingSketchPrompt(true)
+    try {
+      const existingDraft = promptDraft.trim()
+      const userHint = existingDraft.length > 0 && existingDraft.length <= 300 ? existingDraft : null
+      const res = await api.draftSketchPrompt(
+        activeProjectId,
+        artboardId,
+        referenceImage?.hash ?? null,
+        userHint,
+      )
+      setPromptDraft(res.prompt)
+      toast(
+        res.used_reference_image
+          ? `已结合参考 PNG 与 Sketch Spec 生成重建提示词（${(res.latency_ms / 1000).toFixed(1)}s），已自动切至「从零重构」`
+          : `已基于 Sketch Spec 生成重建提示词（${(res.latency_ms / 1000).toFixed(1)}s），已自动切至「从零重构」`,
+        'success',
+      )
+      return true
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 400 && err.message.includes('API_KEY_REQUIRED')) {
+        toast('请先配置您的个人 API Key 后再生成重建提示词', 'error')
+        setByokModalOpen(true)
+        return false
+      }
+      toast(err instanceof Error ? err.message : '生成重建提示词失败', 'error')
+      return false
+    } finally {
+      setDraftingSketchPrompt(false)
     }
   }
 
@@ -733,13 +822,22 @@ export default function App() {
                   attachedPrivateAssets={attachedPrivateAssets}
                   selectedCanvasTargets={selectedCanvasTargets}
                   referenceImageUrl={referenceImage?.url ?? null}
+                  projectDesigns={projectDesigns}
+                  selectedDesignIds={selectedDesignIds}
+                  uploadingDesigns={uploadingDesigns}
+                  onUploadProjectDesigns={handleUploadProjectDesigns}
+                  onToggleSelectDesign={handleToggleSelectDesign}
+                  onRenameProjectDesign={handleRenameProjectDesign}
+                  onDeleteProjectDesign={handleDeleteProjectDesign}
                   sketchStatus={sketchStatus}
                   selectedSketchArtboardId={selectedSketchArtboardId}
                   importingSketch={importingSketch}
                   compilingSketch={compilingSketch}
+                  draftingSketchPrompt={draftingSketchPrompt}
                   onSelectSketchArtboard={setSelectedSketchArtboardId}
                   onImportSketchFile={handleImportSketchFile}
                   onCompileSketchArtboard={handleCompileSketchArtboard}
+                  onDraftSketchPrompt={handleDraftSketchPrompt}
                   onUploadReferencePng={handleUploadReferencePng}
                   onPromptDraftChange={setPromptDraft}
                   onSelectProfileId={setSelectedProfileId}
@@ -869,13 +967,22 @@ export default function App() {
                   attachedPrivateAssets={attachedPrivateAssets}
                   selectedCanvasTargets={selectedCanvasTargets}
                   referenceImageUrl={referenceImage?.url ?? null}
+                  projectDesigns={projectDesigns}
+                  selectedDesignIds={selectedDesignIds}
+                  uploadingDesigns={uploadingDesigns}
+                  onUploadProjectDesigns={handleUploadProjectDesigns}
+                  onToggleSelectDesign={handleToggleSelectDesign}
+                  onRenameProjectDesign={handleRenameProjectDesign}
+                  onDeleteProjectDesign={handleDeleteProjectDesign}
                   sketchStatus={sketchStatus}
                   selectedSketchArtboardId={selectedSketchArtboardId}
                   importingSketch={importingSketch}
                   compilingSketch={compilingSketch}
+                  draftingSketchPrompt={draftingSketchPrompt}
                   onSelectSketchArtboard={setSelectedSketchArtboardId}
                   onImportSketchFile={handleImportSketchFile}
                   onCompileSketchArtboard={handleCompileSketchArtboard}
+                  onDraftSketchPrompt={handleDraftSketchPrompt}
                   onUploadReferencePng={handleUploadReferencePng}
                   onPromptDraftChange={setPromptDraft}
                   onSelectProfileId={setSelectedProfileId}

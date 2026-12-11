@@ -490,7 +490,15 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
                             : 'bg-[#121625]/90 border-white/[0.08] hover:border-white/20'
                         }`}
                       >
-                        <div className="relative aspect-[16/10] bg-[#0a0d16] overflow-hidden border-b border-white/[0.06] flex items-center justify-center">
+                        <div
+                          className="relative aspect-[16/10] bg-[#161b2a] overflow-hidden border-b border-white/[0.06] flex items-center justify-center p-2"
+                          style={{
+                            backgroundImage:
+                              'linear-gradient(45deg, rgba(255,255,255,0.06) 25%, transparent 25%, transparent 75%, rgba(255,255,255,0.06) 75%), linear-gradient(45deg, rgba(255,255,255,0.06) 25%, transparent 25%, transparent 75%, rgba(255,255,255,0.06) 75%)',
+                            backgroundSize: '14px 14px',
+                            backgroundPosition: '0 0, 7px 7px',
+                          }}
+                        >
                           <img
                             src={`${el.image_url}?variant=thumb`}
                             alt={el.name}
@@ -515,6 +523,11 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
                               <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/35 text-cyan-200 backdrop-blur-md flex items-center gap-1">
                                 <Sparkles className="w-2.5 h-2.5" />
                                 预置
+                              </span>
+                            )}
+                            {(el.file_ext === 'svg' || el.image_url.toLowerCase().endsWith('.svg')) && (
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 backdrop-blur-md">
+                                SVG
                               </span>
                             )}
                             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-black/60 border border-white/15 text-slate-300">

@@ -170,6 +170,7 @@ export interface SharedElement {
   description: string
   image_hash: string
   image_url: string
+  file_ext?: string
   creator_ldap: string
   can_edit: boolean
   version: number
@@ -373,4 +374,25 @@ export interface SketchStatusOut {
   imported_at?: string | null
   asset_count: number
   artboards: SketchArtboardSummary[]
+}
+
+export interface SketchDraftPromptOut {
+  prompt: string
+  artboard_name: string
+  used_reference_image: boolean
+  model_id: string
+  latency_ms: number
+  warnings: string[]
+}
+
+export interface ProjectDesign {
+  id: string
+  project_id: string
+  name: string
+  image_hash: string
+  width: number
+  height: number
+  sort_order: number
+  image_url: string
+  created_at: string
 }

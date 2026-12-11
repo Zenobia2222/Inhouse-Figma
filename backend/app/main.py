@@ -97,6 +97,8 @@ from app.schemas import (
     SetBaselineRequest,
     SketchArtboardSummary,
     SketchCompileRequest,
+    SketchDraftPromptOut,
+    SketchDraftPromptRequest,
     SketchStatusOut,
     StandardTraceEvent,
     UserApiKeyOut,
@@ -107,6 +109,7 @@ from app.schemas import (
 from app.seed_elements import seed_preset_elements
 from app.sketch_parser import (
     compile_sketch_artboard_html,
+    draft_sketch_reconstruction_prompt,
     import_sketch_for_project,
     load_project_sketch_index,
     load_sketch_artboard_bundle,
@@ -1644,6 +1647,65 @@ async def compile_project_sketch_artboard(
             created_at=_as_utc(ver_row.created_at) or ver_row.created_at,
         ),
         warnings=all_warnings,
+    )
+
+
+
+@app.post("/api/projects/{project_id}/sketch/draft-prompt", response_model=SketchDraftPromptOut)
+async def draft_project_sketch_prompt(
+    project_id: str,
+    body: SketchDraftPromptRequest,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Use configured Vision/LLM to draft a structured high-fidelity CC reconstruction prompt from Sketch Spec + optional reference PNG."""
+    await _require_owned_project(db, project_id, user)
+
+    user_setting = await db.get(UserSetting, user.ldap_username)
+    if user_setting:
+        try:
+            resolved_key = decrypt_api_key(user_setting.api_key_encrypted)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"API_KEY_REQUIRED: {exc}")
+    elif settings.require_byok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="API_KEY_REQUIRED: 请先在右上角配置您的个人 API Key 后再生成重建提示词",
+        )
+    else:
+        resolved_key = settings.llm_api_key
+
+    harness = parse_harness(user_setting.harness_json if user_setting else None)
+    model_id, api_key, gateway = _resolve_deconstruct(user_setting, harness, resolved_key)
+    if not api_key:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="API_KEY_REQUIRED: 未配置可用 API Key，请先在右上角配置",
+        )
+
+    try:
+        prompt_text, ab_name, used_ref, latency_ms, warnings = await draft_sketch_reconstruction_prompt(
+            user.ldap_username,
+            project_id,
+            body.artboard_id,
+            api_key=api_key,
+            gateway_base_url=gateway,
+            model_id=model_id,
+            reference_image_hash=body.reference_image_hash,
+            user_hint=body.user_hint,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return SketchDraftPromptOut(
+        prompt=prompt_text,
+        artboard_name=ab_name,
+        used_reference_image=used_ref,
+        model_id=model_id,
+        latency_ms=latency_ms,
+        warnings=warnings,
     )
 
 

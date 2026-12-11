@@ -10,12 +10,14 @@ import type {
   ModelProbeOut,
   PrivateAssetIn,
   Project,
+  ProjectDesign,
   ProjectVersion,
   RunDonePayload,
   RunItem,
   RuntimeConfig,
   SelectedCanvasTarget,
   SharedElement,
+  SketchDraftPromptOut,
   SketchStatusOut,
   StandardTraceEvent,
   SfsRunItem,
@@ -129,6 +131,25 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ filename, html }),
     }),
+  listProjectDesigns: (projectId: string) =>
+    request<ProjectDesign[]>(`/api/projects/${projectId}/designs`),
+  uploadProjectDesigns: async (projectId: string, files: File[]): Promise<ProjectDesign[]> => {
+    const fd = new FormData()
+    files.forEach((f) => fd.append('files', f))
+    return request<ProjectDesign[]>(`/api/projects/${projectId}/designs`, {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  renameProjectDesign: (projectId: string, designId: string, name: string) =>
+    request<ProjectDesign>(`/api/projects/${projectId}/designs/${designId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }),
+  deleteProjectDesign: (projectId: string, designId: string) =>
+    request<{ ok: boolean }>(`/api/projects/${projectId}/designs/${designId}`, {
+      method: 'DELETE',
+    }),
   getProjectSketch: (projectId: string) =>
     request<SketchStatusOut>(`/api/projects/${projectId}/sketch`),
   importProjectSketch: async (projectId: string, file: File): Promise<SketchStatusOut> => {
@@ -143,6 +164,20 @@ export const api = {
     request<ImportHtmlOut>(`/api/projects/${projectId}/sketch/compile`, {
       method: 'POST',
       body: JSON.stringify({ artboard_id: artboardId }),
+    }),
+  draftSketchPrompt: (
+    projectId: string,
+    artboardId: string,
+    referenceImageHash?: string | null,
+    userHint?: string | null,
+  ) =>
+    request<SketchDraftPromptOut>(`/api/projects/${projectId}/sketch/draft-prompt`, {
+      method: 'POST',
+      body: JSON.stringify({
+        artboard_id: artboardId,
+        reference_image_hash: referenceImageHash ?? null,
+        user_hint: userHint ?? null,
+      }),
     }),
 
   // Shared Elements
@@ -326,6 +361,7 @@ export const api = {
       profile_id?: string
       private_assets?: PrivateAssetIn[]
       reference_image_hash?: string | null
+      reference_image_hashes?: string[]
       target_components?: SelectedCanvasTarget[]
       sketch_artboard_id?: string | null
     },
@@ -337,6 +373,7 @@ export const api = {
         element_ids,
         private_assets: opts?.private_assets ?? [],
         reference_image_hash: opts?.reference_image_hash ?? null,
+        reference_image_hashes: opts?.reference_image_hashes ?? [],
         target_components: opts?.target_components ?? [],
         sketch_artboard_id: opts?.sketch_artboard_id ?? null,
         base_version: opts?.base_version,

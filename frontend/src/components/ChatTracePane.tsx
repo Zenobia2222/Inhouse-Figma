@@ -2,13 +2,17 @@ import React, { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Blocks,
+  Check,
   CheckCircle2,
   Clock,
   Crosshair,
   FileCode2,
   FileWarning,
+  Eye,
   ImagePlus,
+  Images,
   Layers,
+  Pencil,
   Loader2,
   Lock,
   MessageSquare,
@@ -17,6 +21,7 @@ import {
   Send,
   Sparkles,
   Square,
+  Trash2,
   Undo2,
   X,
   Zap,
@@ -27,6 +32,7 @@ import type {
   CroppedAssetOut,
   ExperimentProfile,
   Project,
+  ProjectDesign,
   RunItem,
   RuntimeConfig,
   SelectedCanvasTarget,
@@ -53,13 +59,22 @@ interface ChatTracePaneProps {
   attachedPrivateAssets: CroppedAssetOut[]
   selectedCanvasTargets?: SelectedCanvasTarget[]
   referenceImageUrl?: string | null
+  projectDesigns?: ProjectDesign[]
+  selectedDesignIds?: string[]
+  uploadingDesigns?: boolean
+  onUploadProjectDesigns?: (files: File[]) => Promise<void>
+  onToggleSelectDesign?: (designId: string) => void
+  onRenameProjectDesign?: (designId: string, name: string) => Promise<void>
+  onDeleteProjectDesign?: (designId: string) => Promise<void>
   sketchStatus?: SketchStatusOut | null
   selectedSketchArtboardId?: string | null
   importingSketch?: boolean
   compilingSketch?: boolean
+  draftingSketchPrompt?: boolean
   onSelectSketchArtboard?: (artboardId: string | null) => void
   onImportSketchFile?: (file: File) => Promise<void>
   onCompileSketchArtboard?: (artboardId: string) => Promise<void>
+  onDraftSketchPrompt?: (artboardId: string) => Promise<boolean>
   onUploadReferencePng?: (file: File) => Promise<void>
   onPromptDraftChange: (val: string) => void
   onSelectProfileId: (id: string) => void
@@ -100,13 +115,22 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   attachedPrivateAssets,
   selectedCanvasTargets = [],
   referenceImageUrl,
+  projectDesigns = [],
+  selectedDesignIds = [],
+  uploadingDesigns = false,
+  onUploadProjectDesigns,
+  onToggleSelectDesign,
+  onRenameProjectDesign,
+  onDeleteProjectDesign,
   sketchStatus,
   selectedSketchArtboardId,
   importingSketch = false,
   compilingSketch = false,
+  draftingSketchPrompt = false,
   onSelectSketchArtboard,
   onImportSketchFile,
   onCompileSketchArtboard,
+  onDraftSketchPrompt,
   onUploadReferencePng,
   onPromptDraftChange,
   onSelectProfileId,
@@ -128,6 +152,8 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const sketchInputRef = useRef<HTMLInputElement | null>(null)
   const refPngInputRef = useRef<HTMLInputElement | null>(null)
+  const designPoolInputRef = useRef<HTMLInputElement | null>(null)
+  const [previewDesign, setPreviewDesign] = useState<ProjectDesign | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [inspectorTab, setInspectorTab] = useState<'chat' | 'context'>('chat')
   const [genMode, setGenMode] = useState<'revise' | 'create'>('revise')
@@ -790,6 +816,181 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
             </div>
           )}
 
+          {project && onUploadProjectDesigns && (
+            <div
+              className="mb-2 px-2.5 py-1.5 rounded-lg border text-[11px] space-y-1.5"
+              style={{
+                backgroundColor: 'var(--pf-bg-subtle)',
+                borderColor: 'var(--pf-border)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
+                  <Images className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+                  <span>设计稿池</span>
+                  <span className="opacity-70">({projectDesigns.length})</span>
+                  {selectedDesignIds.length > 0 && (
+                    <span className="pf-btn-accent-soft px-1.5 py-0.2 text-[10px] rounded-full">
+                      已选 {selectedDesignIds.length}
+                    </span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => designPoolInputRef.current?.click()}
+                  disabled={!project || isRunning || uploadingDesigns}
+                  title="批量上传多张页面/弹窗设计稿（支持多选 PNG/JPG），勾选后可多屏叠加生成"
+                  className="pf-btn px-2 py-0.5 text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
+                >
+                  {uploadingDesigns ? (
+                    <Loader2 className="w-3 h-3 animate-spin" style={{ color: 'var(--pf-accent)' }} />
+                  ) : (
+                    <ImagePlus className="w-3 h-3" style={{ color: 'var(--pf-accent)' }} />
+                  )}
+                  <span>+ 上传设计稿</span>
+                </button>
+              </div>
+
+              {projectDesigns.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  {projectDesigns.map((d) => {
+                    const checked = selectedDesignIds.includes(d.id)
+                    return (
+                      <div
+                        key={d.id}
+                        className={`group relative shrink-0 w-[92px] rounded-md border overflow-hidden transition cursor-pointer ${
+                          checked ? 'ring-1 ring-[var(--pf-accent)]' : ''
+                        }`}
+                        style={{
+                          borderColor: checked ? 'var(--pf-accent)' : 'var(--pf-border)',
+                          backgroundColor: 'var(--pf-bg-elevated)',
+                        }}
+                        onClick={() => onToggleSelectDesign?.(d.id)}
+                        title={`${d.name} (${d.width}×${d.height}) · 点击勾选或取消作为本轮参考图`}
+                      >
+                        <div className="relative h-12 bg-black/25 flex items-center justify-center overflow-hidden">
+                          <img src={d.image_url} alt={d.name} className="w-full h-full object-cover" />
+                          <span
+                            className={`absolute top-1 left-1 w-4 h-4 rounded flex items-center justify-center border text-[9px] ${
+                              checked
+                                ? 'bg-[var(--pf-accent)] border-[var(--pf-accent)] text-white'
+                                : 'bg-black/45 border-white/40 text-transparent'
+                            }`}
+                          >
+                            <Check className="w-2.5 h-2.5" />
+                          </span>
+                          <div
+                            className="absolute top-1 right-1 hidden group-hover:flex items-center gap-0.5 bg-black/70 rounded px-0.5 py-0.5"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setPreviewDesign(d)}
+                              title="查看大图"
+                              className="p-0.5 text-white/85 hover:text-white cursor-pointer"
+                            >
+                              <Eye className="w-2.5 h-2.5" />
+                            </button>
+                            {onRenameProjectDesign && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const nextName = window.prompt('重命名设计稿：', d.name)
+                                  if (nextName && nextName.trim() && nextName.trim() !== d.name) {
+                                    await onRenameProjectDesign(d.id, nextName.trim())
+                                  }
+                                }}
+                                title="重命名"
+                                className="p-0.5 text-white/85 hover:text-white cursor-pointer"
+                              >
+                                <Pencil className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                            {onDeleteProjectDesign && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteProjectDesign(d.id)}
+                                title="删除设计稿"
+                                className="p-0.5 text-rose-300 hover:text-rose-200 cursor-pointer"
+                              >
+                                <Trash2 className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="px-1.5 py-0.5 text-[10px] truncate" style={{ color: 'var(--pf-text)' }}>
+                          {d.name}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+
+              {!hasExistingVersion && projectDesigns.length > 0 && selectedDesignIds.length === 0 && (
+                <div className="text-[10px] leading-snug" style={{ color: 'var(--pf-text-muted)' }}>
+                  💡 建议先勾选 1 张主界面设计稿搭建顶栏与主框架，后续再逐步点选按钮叠加子页与弹窗
+                </div>
+              )}
+              {selectedDesignIds.length > 3 && (
+                <div className="text-[10px] leading-snug" style={{ color: 'var(--pf-warn-text)' }}>
+                  ⚠️ 单轮建议勾选 2~3 张设计稿以获得最佳还原效果（当前已选 {selectedDesignIds.length} 张，仍可直接提交）
+                </div>
+              )}
+            </div>
+          )}
+
+          <input
+            ref={designPoolInputRef}
+            type="file"
+            multiple
+            accept="image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={async (e) => {
+              const list = Array.from(e.target.files || [])
+              e.target.value = ''
+              if (list.length > 0 && onUploadProjectDesigns) {
+                await onUploadProjectDesigns(list)
+              }
+            }}
+          />
+
+          {previewDesign && (
+            <div
+              className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-6"
+              onClick={() => setPreviewDesign(null)}
+            >
+              <div
+                className="relative max-w-[90vw] max-h-[88vh] rounded-xl border overflow-hidden shadow-2xl flex flex-col"
+                style={{ backgroundColor: 'var(--pf-bg-elevated)', borderColor: 'var(--pf-border)' }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div
+                  className="px-3.5 py-2 border-b flex items-center justify-between gap-4 text-xs"
+                  style={{ borderColor: 'var(--pf-border)', color: 'var(--pf-text)' }}
+                >
+                  <span className="font-medium truncate">
+                    {previewDesign.name} ({previewDesign.width}×{previewDesign.height})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewDesign(null)}
+                    className="p-1 rounded hover:opacity-80 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="p-3 overflow-auto flex items-center justify-center bg-black/30">
+                  <img
+                    src={previewDesign.image_url}
+                    alt={previewDesign.name}
+                    className="max-w-full max-h-[76vh] object-contain"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
           {sketchStatus?.imported && sketchStatus.artboards.length > 0 && (
             <div
               className="mb-2 px-2.5 py-1.5 rounded-lg border flex flex-wrap items-center gap-1.5 text-[11px]"
@@ -834,6 +1035,25 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                     <Zap className="w-3 h-3" />
                   )}
                   <span>1秒直出1:1</span>
+                </button>
+              )}
+              {selectedSketchArtboardId && onDraftSketchPrompt && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await onDraftSketchPrompt(selectedSketchArtboardId)
+                    if (ok) setGenMode('create')
+                  }}
+                  disabled={!project || isRunning || compilingSketch || draftingSketchPrompt}
+                  title="结合 Sketch 精确 Spec、畸变检测与已挂载参考 PNG，一键生成结构化高保真重建提示词并自动切至「从零重构」"
+                  className="pf-btn px-2 py-0.5 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
+                >
+                  {draftingSketchPrompt ? (
+                    <Loader2 className="w-3 h-3 animate-spin" style={{ color: 'var(--pf-accent)' }} />
+                  ) : (
+                    <Sparkles className="w-3 h-3" style={{ color: 'var(--pf-accent)' }} />
+                  )}
+                  <span>写重建Prompt</span>
                 </button>
               )}
               {onUploadReferencePng && (

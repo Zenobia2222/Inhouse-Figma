@@ -381,14 +381,8 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
   const actionButtonsEl = (
     <div className="flex items-center gap-1.5 shrink-0">
-      <button
-        type="button"
-        onClick={() => setVisualEditMode((v) => !v)}
-        disabled={!previewHtml || isRunning}
-        title="Route-B 可视化编辑模式：直接拖拽微调控件位置、缩放宽高、重排顺序、双击改文案并写回代码"
-        className={`h-7 px-2.5 disabled:opacity-30 flex items-center gap-1 text-[11px] font-medium whitespace-nowrap transition cursor-pointer ${
-          visualEditMode ? 'pf-btn-accent-soft ring-1 ring-[var(--pf-accent)]' : 'pf-btn'
-        }`}
+      <div
+        className="pf-seg-track h-7 p-0.5 flex items-center gap-0.5 shrink-0"
         style={{
           borderRadius:
             shellLayout === 'floating-figma'
@@ -397,15 +391,52 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                 ? '2px'
                 : 'var(--pf-radius-sm)',
         }}
+        title="原地切换演示交互与可视化编辑模式（不刷新画布，保留当前弹窗与表单状态）"
       >
-        <Move className="w-3.5 h-3.5 shrink-0" style={{ color: visualEditMode ? 'var(--pf-accent)' : undefined }} />
-        <span>{visualEditMode ? '退出拖拽编辑' : '可视化拖拽'}</span>
-        {pendingPatches.length > 0 && (
-          <span className="px-1 py-0.2 rounded-full text-[9px] font-mono bg-[var(--pf-accent)] text-white">
-            {pendingPatches.length}
-          </span>
-        )}
-      </button>
+        <button
+          type="button"
+          onClick={() => setVisualEditMode(false)}
+          disabled={!previewHtml || isRunning}
+          className={`h-6 px-2 text-[11px] flex items-center gap-1 whitespace-nowrap transition cursor-pointer disabled:opacity-30 ${
+            !visualEditMode ? 'pf-seg-active font-medium' : 'pf-seg-idle'
+          }`}
+          style={{
+            borderRadius:
+              shellLayout === 'floating-figma'
+                ? '9999px'
+                : shellLayout === 'clinical-console'
+                  ? '2px'
+                  : 'var(--pf-radius-sm)',
+          }}
+        >
+          <MonitorPlay className="w-3 h-3 shrink-0" />
+          <span>演示模式</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setVisualEditMode(true)}
+          disabled={!previewHtml || isRunning}
+          className={`h-6 px-2 text-[11px] flex items-center gap-1 whitespace-nowrap transition cursor-pointer disabled:opacity-30 ${
+            visualEditMode ? 'pf-seg-active font-medium' : 'pf-seg-idle'
+          }`}
+          style={{
+            borderRadius:
+              shellLayout === 'floating-figma'
+                ? '9999px'
+                : shellLayout === 'clinical-console'
+                  ? '2px'
+                  : 'var(--pf-radius-sm)',
+          }}
+        >
+          <Move className="w-3 h-3 shrink-0" style={{ color: visualEditMode ? 'var(--pf-accent)' : undefined }} />
+          <span>编辑模式</span>
+          {pendingPatches.length > 0 && (
+            <span className="px-1 py-0.2 rounded-full text-[9px] font-mono bg-[var(--pf-accent)] text-white">
+              {pendingPatches.length}
+            </span>
+          )}
+        </button>
+      </div>
 
       <button
         onClick={() => setResetKey((k) => k + 1)}
