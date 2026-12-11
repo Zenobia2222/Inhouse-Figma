@@ -18,6 +18,7 @@ import {
 import { getShellArchetypeMeta, SHELL_ARCHETYPES, SHELL_THEMES } from '../themes'
 import type {
   Project,
+  ProjectPage,
   RuntimeConfig,
   ShellLayout,
   ShellTheme,
@@ -29,12 +30,14 @@ interface TopBarProps {
   user: UserInfo
   projects: Project[]
   activeProject: Project | null
+  activePage?: ProjectPage | null
   runtimeConfig: RuntimeConfig | null
   byokStatus: UserApiKeyStatus | null
   shellLayout: ShellLayout
   shellTheme: ShellTheme
   focusMode: boolean
   onSelectProject: (id: string) => void
+  onSelectPage?: (pageId: string) => void
   onCreateQuickProject: () => void
   onOpenImportHtml: () => void
   onOpenSfsGenerator: () => void
@@ -51,12 +54,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   user,
   projects,
   activeProject,
+  activePage,
   runtimeConfig,
   byokStatus,
   shellLayout,
   shellTheme,
   focusMode,
   onSelectProject,
+  onSelectPage,
   onCreateQuickProject,
   onOpenImportHtml,
   onOpenSfsGenerator,
@@ -86,6 +91,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     return () => document.removeEventListener('mousedown', close)
   }, [])
 
+  const isActiveBusy = Boolean(activePage?.is_running ?? activeProject?.is_running)
   const keyConfigured = Boolean(byokStatus?.configured)
   const lockedModel = byokStatus?.locked_model || runtimeConfig?.locked_model || 'claude-sonnet-4-6'
   const currentArch = getShellArchetypeMeta(shellLayout)
@@ -156,7 +162,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 新建原型项目
               </button>
               <button
-                disabled={!activeProject || activeProject.is_running}
+                disabled={!activeProject || isActiveBusy}
                 onClick={() => {
                   setMenuOpen(false)
                   onOpenImportHtml()
@@ -168,7 +174,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 导入已有 HTML
               </button>
               <button
-                disabled={!activeProject || activeProject.is_running}
+                disabled={!activeProject || isActiveBusy}
                 onClick={() => {
                   setMenuOpen(false)
                   onOpenSfsGenerator()
@@ -222,35 +228,73 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <span className="h-4 w-px hidden md:block" style={{ backgroundColor: 'var(--pf-border)' }} />
 
-        {/* Active Project Selector */}
+        {/* Active Project / Page Breadcrumb Selector */}
         {projects.length > 0 && activeProject ? (
-          <div
-            className="pf-btn flex items-center gap-2 px-2.5 h-7 min-w-0 max-w-[240px]"
-            style={{ borderRadius: pillRadius }}
-          >
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${activeProject.is_running ? 'animate-ping' : ''}`}
-              style={{
-                backgroundColor: activeProject.is_running
-                  ? 'var(--pf-accent)'
-                  : activeProject.current_version > 0
-                    ? 'var(--pf-success-text)'
-                    : 'var(--pf-text-muted)',
-              }}
-            />
-            <select
-              value={activeProject.id}
-              onChange={(e) => onSelectProject(e.target.value)}
-              aria-label="切换项目"
-              className="bg-transparent text-xs font-medium focus:outline-none truncate cursor-pointer pr-1 min-w-0"
-              style={{ color: 'var(--pf-text)' }}
+          <div className="flex items-center gap-1.5 min-w-0">
+            <div
+              className="pf-btn flex items-center gap-1.5 px-2.5 h-7 min-w-0 max-w-[180px]"
+              style={{ borderRadius: pillRadius }}
             >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} {p.current_version > 0 ? `(V${p.current_version})` : '(草稿)'}
-                </option>
-              ))}
-            </select>
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${isActiveBusy ? 'animate-ping' : ''}`}
+                style={{
+                  backgroundColor: isActiveBusy
+                    ? 'var(--pf-accent)'
+                    : (activePage?.current_version ?? activeProject.current_version) > 0
+                      ? 'var(--pf-success-text)'
+                      : 'var(--pf-text-muted)',
+                }}
+              />
+              <select
+                value={activeProject.id}
+                onChange={(e) => onSelectProject(e.target.value)}
+                aria-label="切换项目"
+                className="bg-transparent text-xs font-medium focus:outline-none truncate cursor-pointer pr-1 min-w-0"
+                style={{ color: 'var(--pf-text)' }}
+              >
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {activeProject.pages && activeProject.pages.length > 0 && activePage && onSelectPage && (
+              <>
+                <span className="text-xs select-none opacity-45" style={{ color: 'var(--pf-text-muted)' }}>
+                  /
+                </span>
+                <div
+                  className={`flex items-center gap-1.5 px-2.5 h-7 min-w-0 max-w-[200px] ${
+                    activePage.page_type === 'flow' ? 'pf-btn-accent-soft' : 'pf-btn'
+                  }`}
+                  style={{ borderRadius: pillRadius }}
+                >
+                  <select
+                    value={activePage.id}
+                    onChange={(e) => onSelectPage(e.target.value)}
+                    aria-label="切换页面"
+                    className="bg-transparent text-xs font-medium focus:outline-none truncate cursor-pointer pr-1 min-w-0"
+                    style={{ color: activePage.page_type === 'flow' ? 'var(--pf-accent-text)' : 'var(--pf-text)' }}
+                  >
+                    {activeProject.pages
+                      .filter((pg) => pg.page_type === 'screen')
+                      .map((pg) => (
+                        <option key={pg.id} value={pg.id}>
+                          {pg.name} {pg.current_version > 0 ? `(V${pg.current_version})` : '(草稿)'}
+                        </option>
+                      ))}
+                    {activeProject.pages
+                      .filter((pg) => pg.page_type === 'flow')
+                      .map((pg) => (
+                        <option key={pg.id} value={pg.id}>
+                          🔗 {pg.name} {pg.current_version > 0 ? `(V${pg.current_version})` : '(未装配)'}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </>
+            )}
           </div>
         ) : (
           <button
@@ -268,7 +312,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
-          disabled={!activeProject || activeProject.is_running}
+          disabled={!activeProject || isActiveBusy}
           onClick={onOpenSfsGenerator}
           title="根据版本产物和可选会话上下文生成 SFS 草稿"
           className="pf-btn hidden lg:inline-flex h-7 px-2.5 disabled:opacity-40 text-xs items-center gap-1.5 whitespace-nowrap cursor-pointer"
@@ -280,7 +324,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <button
           type="button"
-          disabled={!activeProject || activeProject.is_running}
+          disabled={!activeProject || isActiveBusy}
           onClick={onOpenImportHtml}
           title="将已有单文件 HTML 导入当前项目"
           className="pf-btn hidden lg:inline-flex h-7 px-2.5 disabled:opacity-40 text-xs items-center gap-1.5 whitespace-nowrap cursor-pointer"

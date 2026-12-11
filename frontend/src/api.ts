@@ -11,6 +11,7 @@ import type {
   PrivateAssetIn,
   Project,
   ProjectDesign,
+  ProjectPage,
   ProjectVersion,
   RunDonePayload,
   RunItem,
@@ -126,6 +127,127 @@ export const api = {
     }),
   deleteProject: (id: string) =>
     request<{ ok: boolean }>(`/api/projects/${id}`, { method: 'DELETE' }),
+
+  // Phase 4 v2.0: Pages (Project 1:N Page) & Page-scoped REST APIs
+  listPages: (projectId: string) => request<ProjectPage[]>(`/api/projects/${projectId}/pages`),
+  createPage: (projectId: string, name: string) =>
+    request<ProjectPage>(`/api/projects/${projectId}/pages`, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  renamePage: (pageId: string, name: string) =>
+    request<ProjectPage>(`/api/pages/${pageId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }),
+  deletePage: (pageId: string) =>
+    request<{ ok: boolean }>(`/api/pages/${pageId}`, { method: 'DELETE' }),
+  importPageHtml: (pageId: string, filename: string, html: string) =>
+    request<ImportHtmlOut>(`/api/pages/${pageId}/import-html`, {
+      method: 'POST',
+      body: JSON.stringify({ filename, html }),
+    }),
+  listPageDesigns: (pageId: string) => request<ProjectDesign[]>(`/api/pages/${pageId}/designs`),
+  uploadPageDesigns: async (pageId: string, files: File[]): Promise<ProjectDesign[]> => {
+    const fd = new FormData()
+    files.forEach((f) => fd.append('files', f))
+    return request<ProjectDesign[]>(`/api/pages/${pageId}/designs`, {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  renamePageDesign: (pageId: string, designId: string, name: string) =>
+    request<ProjectDesign>(`/api/pages/${pageId}/designs/${designId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }),
+  deletePageDesign: (pageId: string, designId: string) =>
+    request<{ ok: boolean }>(`/api/pages/${pageId}/designs/${designId}`, {
+      method: 'DELETE',
+    }),
+  createPageSfsRun: (
+    pageId: string,
+    payload: {
+      source: SfsRunItem['source']
+      version_num?: number
+      include_session: boolean
+      instruction: string
+      files?: File[]
+    },
+  ) => {
+    const files = payload.files
+    if (files?.length) {
+      const fd = new FormData()
+      fd.append('source', payload.source)
+      if (payload.version_num !== undefined) fd.append('version_num', String(payload.version_num))
+      fd.append('include_session', String(payload.include_session))
+      fd.append('instruction', payload.instruction)
+      files.forEach((file) => fd.append('files', file, file.webkitRelativePath || file.name))
+      return request<SfsRunItem>(`/api/pages/${pageId}/sfs-runs`, { method: 'POST', body: fd })
+    }
+    return request<SfsRunItem>(`/api/pages/${pageId}/sfs-runs`, {
+      method: 'POST',
+      body: JSON.stringify({
+        source: payload.source,
+        version_num: payload.version_num,
+        include_session: payload.include_session,
+        instruction: payload.instruction,
+      }),
+    })
+  },
+  listPageRuns: (pageId: string) => request<RunItem[]>(`/api/pages/${pageId}/runs`),
+  createPageRun: (
+    pageId: string,
+    prompt: string,
+    element_ids: string[],
+    opts?: {
+      mode?: 'auto' | 'revise' | 'create'
+      viewport_width?: number
+      viewport_height?: number
+      base_version?: number
+      auto_match_elements?: boolean
+      profile_id?: string
+      private_assets?: PrivateAssetIn[]
+      reference_image_hash?: string | null
+      reference_image_hashes?: string[]
+      source_page_ids?: string[]
+      target_components?: SelectedCanvasTarget[]
+    },
+  ) =>
+    request<RunItem>(`/api/pages/${pageId}/runs`, {
+      method: 'POST',
+      body: JSON.stringify({
+        prompt,
+        element_ids,
+        private_assets: opts?.private_assets ?? [],
+        reference_image_hash: opts?.reference_image_hash ?? null,
+        reference_image_hashes: opts?.reference_image_hashes ?? [],
+        source_page_ids: opts?.source_page_ids ?? [],
+        target_components: opts?.target_components ?? [],
+        base_version: opts?.base_version,
+        auto_match_elements: opts?.auto_match_elements ?? true,
+        profile_id: opts?.profile_id ?? 'clinical-dark',
+        mode: opts?.mode ?? 'auto',
+        viewport_width: opts?.viewport_width ?? 1440,
+        viewport_height: opts?.viewport_height ?? 900,
+      }),
+    }),
+  listPageVersions: (pageId: string) =>
+    request<ProjectVersion[]>(`/api/pages/${pageId}/versions`),
+  getPageVersionPreviewHtml: (pageId: string, versionNum: number) =>
+    request<string>(`/api/pages/${pageId}/versions/${versionNum}/preview`),
+  applyPageVisualPatch: (pageId: string, versionNum: number, patches: VisualPatchOp[], summary?: string) =>
+    request<ImportHtmlOut>(`/api/pages/${pageId}/versions/${versionNum}/visual-patch`, {
+      method: 'POST',
+      body: JSON.stringify({ patches, summary: summary || '' }),
+    }),
+  setPageBaseline: (pageId: string, versionNum: number) =>
+    request<ProjectPage>(`/api/pages/${pageId}/baseline`, {
+      method: 'POST',
+      body: JSON.stringify({ version_num: versionNum }),
+    }),
+  getPageExportUrl: (pageId: string, versionNum: number) =>
+    `/api/pages/${pageId}/versions/${versionNum}/export`,
   importHtml: (projectId: string, filename: string, html: string) =>
     request<ImportHtmlOut>(`/api/projects/${projectId}/import-html`, {
       method: 'POST',

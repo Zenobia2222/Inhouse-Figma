@@ -6,12 +6,12 @@ import {
   CheckCircle2,
   Clock,
   Crosshair,
-  FileCode2,
   FileWarning,
   Eye,
   ImagePlus,
   Images,
   Layers,
+  Link2,
   Pencil,
   Loader2,
   Lock,
@@ -24,7 +24,6 @@ import {
   Trash2,
   Undo2,
   X,
-  Zap,
 } from 'lucide-react'
 import { api } from '../api'
 import { getShellArchetypeMeta } from '../themes'
@@ -33,12 +32,12 @@ import type {
   ExperimentProfile,
   Project,
   ProjectDesign,
+  ProjectPage,
   RunItem,
   RuntimeConfig,
   SelectedCanvasTarget,
   SharedElement,
   ShellLayout,
-  SketchStatusOut,
   ViewportSpec,
 } from '../types'
 import { TraceStream } from './TraceCard'
@@ -46,6 +45,10 @@ import { VoiceRecorder } from './VoiceRecorder'
 
 interface ChatTracePaneProps {
   project: Project | null
+  activePage?: ProjectPage | null
+  projectPages?: ProjectPage[]
+  selectedSourcePageIds?: string[]
+  onToggleSourcePage?: (pageId: string) => void
   runs: RunItem[]
   selectedVersion: number | null
   runtimeConfig: RuntimeConfig | null
@@ -66,16 +69,6 @@ interface ChatTracePaneProps {
   onToggleSelectDesign?: (designId: string) => void
   onRenameProjectDesign?: (designId: string, name: string) => Promise<void>
   onDeleteProjectDesign?: (designId: string) => Promise<void>
-  sketchStatus?: SketchStatusOut | null
-  selectedSketchArtboardId?: string | null
-  importingSketch?: boolean
-  compilingSketch?: boolean
-  draftingSketchPrompt?: boolean
-  onSelectSketchArtboard?: (artboardId: string | null) => void
-  onImportSketchFile?: (file: File) => Promise<void>
-  onCompileSketchArtboard?: (artboardId: string) => Promise<void>
-  onDraftSketchPrompt?: (artboardId: string) => Promise<boolean>
-  onUploadReferencePng?: (file: File) => Promise<void>
   onPromptDraftChange: (val: string) => void
   onSelectProfileId: (id: string) => void
   onRemoveAttachedElement: (id: string) => void
@@ -102,6 +95,10 @@ function parseUtcMs(iso: string): number {
 
 export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   project,
+  activePage = null,
+  projectPages = [],
+  selectedSourcePageIds = [],
+  onToggleSourcePage,
   runs,
   selectedVersion,
   runtimeConfig,
@@ -122,16 +119,6 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   onToggleSelectDesign,
   onRenameProjectDesign,
   onDeleteProjectDesign,
-  sketchStatus,
-  selectedSketchArtboardId,
-  importingSketch = false,
-  compilingSketch = false,
-  draftingSketchPrompt = false,
-  onSelectSketchArtboard,
-  onImportSketchFile,
-  onCompileSketchArtboard,
-  onDraftSketchPrompt,
-  onUploadReferencePng,
   onPromptDraftChange,
   onSelectProfileId,
   onRemoveAttachedElement,
@@ -150,8 +137,6 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   onVoiceError,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const sketchInputRef = useRef<HTMLInputElement | null>(null)
-  const refPngInputRef = useRef<HTMLInputElement | null>(null)
   const designPoolInputRef = useRef<HTMLInputElement | null>(null)
   const [previewDesign, setPreviewDesign] = useState<ProjectDesign | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -160,14 +145,22 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   const archetype = getShellArchetypeMeta(shellLayout)
-  const isRunning = Boolean(project?.is_running)
+  const isFlowPage = activePage?.page_type === 'flow'
+  const isRunning = Boolean(activePage?.is_running ?? project?.is_running)
   const activeRun = runs.find((r) => r.status === 'running') || null
   const visionEnabled = true
-  const hasExistingVersion = Boolean(project && project.current_version > 0)
+  const hasExistingVersion = Boolean(
+    activePage ? activePage.current_version > 0 : project && project.current_version > 0,
+  )
+  const effectiveBaseline = activePage?.baseline_version ?? project?.baseline_version ?? 0
+  const effectiveRevertNote = activePage?.pending_revert_note ?? project?.pending_revert_note
+  const screenPages = projectPages.filter((pg) => pg.page_type === 'screen')
+  const hatchedScreenCount = screenPages.filter((pg) => pg.current_version > 0).length
+  const pageNameById = new Map(projectPages.map((pg) => [pg.id, pg.name]))
 
   useEffect(() => {
     setGenMode(hasExistingVersion ? 'revise' : 'create')
-  }, [project?.id, hasExistingVersion])
+  }, [project?.id, activePage?.id, hasExistingVersion])
 
   useEffect(() => {
     if (!isRunning) return
@@ -306,12 +299,12 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
         </div>
 
         {/* Revert Baseline Anchor Banner */}
-        {project?.pending_revert_note && (
+        {effectiveRevertNote && (
           <div className="pf-pill-warn mx-3 mt-2.5 px-3 py-2 rounded-lg text-[11px] flex items-start gap-2 shrink-0">
             <Undo2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <div className="leading-relaxed">
-              <span className="font-medium">已回滚基线至 V{project.baseline_version}：</span>
-              下轮发送将锚定 V{project.baseline_version} 代码并保留历史上下文。
+              <span className="font-medium">已回滚基线至 V{effectiveBaseline}：</span>
+              下轮发送将锚定 V{effectiveBaseline} 代码并保留历史上下文。
             </div>
           </div>
         )}
@@ -441,10 +434,18 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 </div>
                 <div className="space-y-1">
                   <div className="text-sm font-semibold" style={{ color: 'var(--pf-text)' }}>
-                    {hasExistingVersion ? '已导入原型，随时描述修改意见' : '描述想法，实时见证原型生成'}
+                    {isFlowPage
+                      ? hasExistingVersion
+                        ? '已生成联调原型，随时优化页面跳转与状态流转'
+                        : '勾选下方已孵化页面，描述联调跳转关系'
+                      : hasExistingVersion
+                        ? '已导入原型，随时描述修改意见'
+                        : '描述想法，实时见证原型生成'}
                   </div>
                   <p className="text-xs max-w-xs leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>
-                    支持自然语言迭代、自动匹配共享图元与多版本同屏对比。
+                    {isFlowPage
+                      ? '将多个单页的最新代码与视觉素材注入联调沙箱，用自然语言串联多屏交互流程。'
+                      : '支持自然语言迭代、自动匹配共享图元与多版本同屏对比。'}
                   </p>
                 </div>
               </div>
@@ -500,6 +501,19 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                         <p className="text-[13px] font-medium leading-relaxed whitespace-pre-wrap break-words" style={{ color: 'var(--pf-text)' }}>
                           {run.prompt}
                         </p>
+                        {run.source_page_ids && run.source_page_ids.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {run.source_page_ids.map((spid) => (
+                              <span
+                                key={`${run.id}-sp-${spid}`}
+                                className="pf-btn-accent-soft inline-flex items-center gap-1 px-2 py-0.5 text-[10px]"
+                              >
+                                <Link2 className="w-2.5 h-2.5 shrink-0" />
+                                <span className="max-w-[120px] truncate">{pageNameById.get(spid) || '已删除页面'}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
                         {run.attached_elements.length > 0 && (
                           <div className="flex flex-wrap gap-1.5 pt-1">
                             {run.attached_elements.map((el) =>
@@ -584,6 +598,19 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                                   </div>
                                 ),
                               )}
+                            </div>
+                          )}
+                          {run.source_page_ids && run.source_page_ids.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {run.source_page_ids.map((spid) => (
+                                <span
+                                  key={`${run.id}-sp-${spid}`}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/20 border border-white/20 text-[10px]"
+                                >
+                                  <Link2 className="w-2.5 h-2.5 shrink-0" />
+                                  <span className="max-w-[110px] truncate">{pageNameById.get(spid) || '已删除页面'}</span>
+                                </span>
+                              ))}
                             </div>
                           )}
                           <p className="text-xs leading-relaxed whitespace-pre-wrap break-words">{run.prompt}</p>
@@ -706,7 +733,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   }`}
                   style={{ borderRadius: isFloating ? '9999px' : undefined }}
                 >
-                  迭代 V{project?.baseline_version}
+                  迭代 V{effectiveBaseline}
                 </button>
                 <button
                   type="button"
@@ -816,7 +843,118 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
             </div>
           )}
 
-          {project && onUploadProjectDesigns && (
+          {project && isFlowPage ? (
+            <div
+              className="mb-2 px-2.5 py-2 rounded-lg border text-[11px] space-y-1.5"
+              style={{
+                backgroundColor: 'var(--pf-bg-subtle)',
+                borderColor: 'var(--pf-border)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
+                  <Link2 className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+                  <span>已孵化页面</span>
+                  <span className="opacity-70">({hatchedScreenCount}/{screenPages.length})</span>
+                  {selectedSourcePageIds.length > 0 && (
+                    <span className="pf-btn-accent-soft px-1.5 py-0.2 text-[10px] rounded-full">
+                      已选 {selectedSourcePageIds.length}
+                    </span>
+                  )}
+                </span>
+                <span className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>
+                  默认最新快照
+                </span>
+              </div>
+
+              {screenPages.length > 0 && (
+                <div className="max-h-32 overflow-y-auto space-y-1 pr-0.5">
+                  {screenPages.map((pg) => {
+                    const hatched = pg.current_version > 0
+                    const checked = hatched && selectedSourcePageIds.includes(pg.id)
+                    return (
+                      <div
+                        key={pg.id}
+                        onClick={() => {
+                          if (!hatched || isRunning) return
+                          onToggleSourcePage?.(pg.id)
+                        }}
+                        title={
+                          hatched
+                            ? `勾选「${pg.name}」最新 V${pg.current_version} 注入联调沙箱`
+                            : '该页面尚未孵化（V0），请先在左侧单页中生成至少 V1'
+                        }
+                        className={`flex items-center justify-between gap-2 px-2 py-1 rounded-md border transition ${
+                          !hatched
+                            ? 'opacity-50 cursor-not-allowed'
+                            : isRunning
+                              ? 'opacity-65 cursor-not-allowed'
+                              : checked
+                                ? 'ring-1 ring-[var(--pf-accent)] cursor-pointer'
+                                : 'cursor-pointer hover:opacity-90'
+                        }`}
+                        style={{
+                          borderColor: checked ? 'var(--pf-accent)' : 'var(--pf-border)',
+                          backgroundColor: 'var(--pf-bg-elevated)',
+                        }}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
+                              checked
+                                ? 'bg-[var(--pf-accent)] border-[var(--pf-accent)] text-white'
+                                : 'border-[var(--pf-border-strong)] text-transparent'
+                            }`}
+                          >
+                            <Check className="w-2.5 h-2.5" />
+                          </span>
+                          <span className="truncate text-[11px] font-medium" style={{ color: 'var(--pf-text)' }}>
+                            {pg.name}
+                          </span>
+                        </div>
+
+                        {hatched ? (
+                          <select
+                            disabled
+                            value={pg.current_version}
+                            onClick={(e) => e.stopPropagation()}
+                            title="初版默认使用最新版本"
+                            aria-label={`${pg.name} 版本`}
+                            className="pf-btn px-1.5 py-0.5 text-[10px] font-mono opacity-75 cursor-not-allowed shrink-0"
+                          >
+                            <option value={pg.current_version}>V{pg.current_version} (最新)</option>
+                          </select>
+                        ) : (
+                          <span
+                            className="text-[10px] px-1.5 py-0.5 rounded shrink-0"
+                            style={{ color: 'var(--pf-text-muted)', backgroundColor: 'var(--pf-bg-subtle)' }}
+                          >
+                            未孵化
+                          </span>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+
+              {hatchedScreenCount === 0 ? (
+                <div className="text-[10px] leading-snug" style={{ color: 'var(--pf-text-muted)' }}>
+                  请先在左侧单页中至少孵化出 1 个页面（V1 及以上），再来联调原型勾选组合。
+                </div>
+              ) : selectedSourcePageIds.length === 0 && !hasExistingVersion ? (
+                <div className="text-[10px] leading-snug" style={{ color: 'var(--pf-text-muted)' }}>
+                  💡 勾选要联调的已孵化页面，再用自然语言描述它们之间的跳转与交互逻辑。
+                </div>
+              ) : null}
+
+              {selectedSourcePageIds.length > 3 && (
+                <div className="text-[10px] leading-snug" style={{ color: 'var(--pf-warn-text)' }}>
+                  ⚠️ 联调超过 3 个页面会显著增加上下文体积与生成耗时（当前已选 {selectedSourcePageIds.length} 页，仍可直接提交）。
+                </div>
+              )}
+            </div>
+          ) : project && onUploadProjectDesigns ? (
             <div
               className="mb-2 px-2.5 py-1.5 rounded-lg border text-[11px] space-y-1.5"
               style={{
@@ -827,7 +965,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1 font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
                   <Images className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-                  <span>设计稿池</span>
+                  <span>本页设计稿池</span>
                   <span className="opacity-70">({projectDesigns.length})</span>
                   {selectedDesignIds.length > 0 && (
                     <span className="pf-btn-accent-soft px-1.5 py-0.2 text-[10px] rounded-full">
@@ -839,7 +977,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   type="button"
                   onClick={() => designPoolInputRef.current?.click()}
                   disabled={!project || isRunning || uploadingDesigns}
-                  title="批量上传多张页面/弹窗设计稿（支持多选 PNG/JPG），勾选后可多屏叠加生成"
+                  title="批量上传本页参考设计稿（支持多选 PNG/JPG），勾选后可多屏叠加生成"
                   className="pf-btn px-2 py-0.5 text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
                 >
                   {uploadingDesigns ? (
@@ -938,7 +1076,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 </div>
               )}
             </div>
-          )}
+          ) : null}
 
           <input
             ref={designPoolInputRef}
@@ -991,113 +1129,6 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
             </div>
           )}
 
-          {sketchStatus?.imported && sketchStatus.artboards.length > 0 && (
-            <div
-              className="mb-2 px-2.5 py-1.5 rounded-lg border flex flex-wrap items-center gap-1.5 text-[11px]"
-              style={{
-                backgroundColor: 'var(--pf-bg-subtle)',
-                borderColor: 'var(--pf-border)',
-              }}
-            >
-              <span
-                className="inline-flex items-center gap-1 font-medium shrink-0"
-                style={{ color: 'var(--pf-accent)' }}
-                title={sketchStatus.filename || '已导入 Sketch 源文档'}
-              >
-                <FileCode2 className="w-3.5 h-3.5" />
-                <span>Sketch</span>
-              </span>
-              <select
-                value={selectedSketchArtboardId || ''}
-                onChange={(e) => onSelectSketchArtboard?.(e.target.value || null)}
-                disabled={!project || isRunning || compilingSketch}
-                aria-label="选择 Sketch 画板"
-                className="pf-btn px-1.5 py-0.5 text-[11px] flex-1 min-w-[120px] max-w-[220px] truncate cursor-pointer"
-              >
-                <option value="">（不附带 Sketch 画板）</option>
-                {sketchStatus.artboards.map((ab) => (
-                  <option key={ab.id} value={ab.id}>
-                    {ab.name} ({ab.width}×{ab.height})
-                  </option>
-                ))}
-              </select>
-              {selectedSketchArtboardId && onCompileSketchArtboard && (
-                <button
-                  type="button"
-                  onClick={() => onCompileSketchArtboard(selectedSketchArtboardId)}
-                  disabled={!project || isRunning || compilingSketch}
-                  title="零 LLM 确定性编译，1 秒直出像素级 1:1 HTML 基线版本"
-                  className="pf-btn-accent-soft px-2 py-0.5 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
-                >
-                  {compilingSketch ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <Zap className="w-3 h-3" />
-                  )}
-                  <span>1秒直出1:1</span>
-                </button>
-              )}
-              {selectedSketchArtboardId && onDraftSketchPrompt && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const ok = await onDraftSketchPrompt(selectedSketchArtboardId)
-                    if (ok) setGenMode('create')
-                  }}
-                  disabled={!project || isRunning || compilingSketch || draftingSketchPrompt}
-                  title="结合 Sketch 精确 Spec、畸变检测与已挂载参考 PNG，一键生成结构化高保真重建提示词并自动切至「从零重构」"
-                  className="pf-btn px-2 py-0.5 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
-                >
-                  {draftingSketchPrompt ? (
-                    <Loader2 className="w-3 h-3 animate-spin" style={{ color: 'var(--pf-accent)' }} />
-                  ) : (
-                    <Sparkles className="w-3 h-3" style={{ color: 'var(--pf-accent)' }} />
-                  )}
-                  <span>写重建Prompt</span>
-                </button>
-              )}
-              {onUploadReferencePng && (
-                <button
-                  type="button"
-                  onClick={() => refPngInputRef.current?.click()}
-                  disabled={!project || isRunning}
-                  title="附加视觉参考 PNG（与 Sketch 结构 Spec 互补，提高视觉还原度）"
-                  className="pf-btn px-1.5 py-0.5 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
-                >
-                  <ImagePlus className="w-3 h-3" style={{ color: 'var(--pf-accent)' }} />
-                  <span>+参考PNG</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          <input
-            ref={sketchInputRef}
-            type="file"
-            accept=".sketch"
-            className="hidden"
-            onChange={async (e) => {
-              const f = e.target.files?.[0]
-              e.target.value = ''
-              if (f && onImportSketchFile) {
-                await onImportSketchFile(f)
-              }
-            }}
-          />
-          <input
-            ref={refPngInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            className="hidden"
-            onChange={async (e) => {
-              const f = e.target.files?.[0]
-              e.target.value = ''
-              if (f && onUploadReferencePng) {
-                await onUploadReferencePng(f)
-              }
-            }}
-          />
-
           <div
             className="pf-input overflow-hidden transition"
             style={{
@@ -1122,9 +1153,13 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   ? '请先选择或创建项目...'
                   : isRunning
                     ? 'AI 任务运行中...'
-                    : hasExistingVersion && genMode === 'revise'
-                      ? `描述要在 V${selectedVersion ?? project.baseline_version} 上调整的布局、交互或数据...`
-                      : '描述你的页面交互需求...'
+                    : isFlowPage
+                      ? hasExistingVersion && genMode === 'revise'
+                        ? `描述要在联调原型 V${selectedVersion ?? effectiveBaseline} 上调整的跳转、状态同步或交互...`
+                        : '例如：以患者列表为首页，点击卡片进入诊断详情，点击返回按钮回到列表...'
+                      : hasExistingVersion && genMode === 'revise'
+                        ? `描述要在 V${selectedVersion ?? effectiveBaseline} 上调整的布局、交互或数据...`
+                        : '描述你的页面交互需求...'
               }
               className="w-full px-3 pt-2.5 pb-1.5 bg-transparent text-xs focus:outline-none resize-none leading-relaxed disabled:opacity-50"
               style={{ color: 'var(--pf-text)' }}
@@ -1168,23 +1203,6 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   <Sparkles className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
                   <span>拆图元</span>
                 </button>
-
-                {onImportSketchFile && (
-                  <button
-                    type="button"
-                    onClick={() => sketchInputRef.current?.click()}
-                    disabled={!project || isRunning || importingSketch}
-                    title="上传设计师原版 .sketch 源文档，提取精确坐标/色值/渐变/文案与原图素材"
-                    className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
-                  >
-                    {importingSketch ? (
-                      <Loader2 className="w-3 h-3 shrink-0 animate-spin" style={{ color: 'var(--pf-accent)' }} />
-                    ) : (
-                      <FileCode2 className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
-                    )}
-                    <span>Sketch</span>
-                  </button>
-                )}
 
                 {profiles.length > 0 && (
                   <select

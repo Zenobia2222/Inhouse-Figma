@@ -29,6 +29,7 @@ import {
   VIEWPORT_PRESETS,
   type ImportHtmlOut,
   type Project,
+  type ProjectPage,
   type ProjectVersion,
   type SelectedCanvasTarget,
   type ShellLayout,
@@ -39,6 +40,7 @@ import { buildVisualEditProbeScript } from '../utils/visualEditBridge'
 
 interface PreviewCanvasProps {
   project: Project | null
+  activePage?: ProjectPage | null
   versions: ProjectVersion[]
   selectedVersion: number | null
   previewHtml: string
@@ -122,6 +124,7 @@ interface SelectedVisualElement {
 
 export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   project,
+  activePage,
   versions,
   selectedVersion,
   previewHtml,
@@ -265,7 +268,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
   const currentVerObj = versions.find((v) => v.version_num === selectedVersion) || null
   const isViewingOlder =
-    project && selectedVersion !== null && selectedVersion !== project.baseline_version
+    (activePage || project) && selectedVersion !== null && selectedVersion !== (activePage?.baseline_version ?? project?.baseline_version)
 
   const handleSetBaseline = async () => {
     if (!selectedVersion) return
@@ -315,7 +318,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
           <option key={v.id} value={v.version_num}>
             V{v.version_num}
             {v.parent_version > 0 ? ` (基于 V${v.parent_version})` : ' (首版)'}
-            {v.version_num === project.current_version ? ' · 最新' : ''}
+            {v.version_num === (activePage?.current_version ?? project.current_version) ? ' · 最新' : ''}
           </option>
         ))}
       </select>
@@ -363,7 +366,9 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     setSavingPatches(true)
     setVisualEditError(null)
     try {
-      const res = await api.applyVisualPatch(project.id, selectedVersion, pendingPatches)
+      const res = activePage
+        ? await api.applyPageVisualPatch(activePage.id, selectedVersion, pendingPatches)
+        : await api.applyVisualPatch(project.id, selectedVersion, pendingPatches)
       setVisualEditMode(false)
       setPendingPatches([])
       setSelectedEl(null)
@@ -467,7 +472,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
       {project && selectedVersion !== null && (
         <a
-          href={api.getExportUrl(project.id, selectedVersion)}
+          href={activePage ? api.getPageExportUrl(activePage.id, selectedVersion) : api.getExportUrl(project.id, selectedVersion)}
           download
           title="导出统一离线 ZIP 资源包"
           className="pf-btn-primary h-7 px-2.5 text-[11px] font-medium flex items-center gap-1.5 whitespace-nowrap"
@@ -545,7 +550,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             {sortedAscVersions.length > 0 ? (
               sortedAscVersions.map((v) => {
                 const active = v.version_num === selectedVersion
-                const isLatest = project && v.version_num === project.current_version
+                const isLatest = Boolean(activePage || project) && v.version_num === (activePage?.current_version ?? project?.current_version)
                 return (
                   <button
                     key={v.id}
@@ -994,7 +999,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             ) : (
               sortedAscVersions.map((v, idx) => {
                 const active = v.version_num === selectedVersion
-                const isLatest = project && v.version_num === project.current_version
+                const isLatest = Boolean(activePage || project) && v.version_num === (activePage?.current_version ?? project?.current_version)
                 return (
                   <React.Fragment key={v.id}>
                     {idx > 0 && (

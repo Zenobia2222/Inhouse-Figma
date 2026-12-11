@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../api'
-import type { Project, ProjectVersion, RunItem, SfsRunItem, SfsSource } from '../types'
+import type { Project, ProjectPage, ProjectVersion, RunItem, SfsRunItem, SfsSource } from '../types'
 
 type InputSource = SfsSource
 type EditorTab = 'edit' | 'preview'
@@ -24,6 +24,7 @@ type EditorTab = 'edit' | 'preview'
 interface SfsGeneratorModalProps {
   open: boolean
   project: Project | null
+  activePage?: ProjectPage | null
   versions: ProjectVersion[]
   selectedVersion: number | null
   previewHtml: string
@@ -54,6 +55,7 @@ const markdownToHtml = (markdown: string) =>
 export const SfsGeneratorModal: React.FC<SfsGeneratorModalProps> = ({
   open,
   project,
+  activePage,
   versions,
   selectedVersion,
   previewHtml,
@@ -63,7 +65,8 @@ export const SfsGeneratorModal: React.FC<SfsGeneratorModalProps> = ({
   const htmlInputRef = useRef<HTMLInputElement | null>(null)
   const folderInputRef = useRef<HTMLInputElement | null>(null)
   const [source, setSource] = useState<InputSource>('latest')
-  const [version, setVersion] = useState(selectedVersion || project?.current_version || 0)
+  const effectiveCurrentVersion = activePage?.current_version ?? project?.current_version ?? 0
+  const [version, setVersion] = useState(selectedVersion || effectiveCurrentVersion || 0)
   const [useSession, setUseSession] = useState(true)
   const [instruction, setInstruction] = useState('')
   const [snapshot, setSnapshot] = useState<ImportedSnapshot | null>(null)
@@ -94,7 +97,7 @@ export const SfsGeneratorModal: React.FC<SfsGeneratorModalProps> = ({
 
   const reset = () => {
     setSource('latest')
-    setVersion(selectedVersion || project.current_version || 0)
+    setVersion(selectedVersion || effectiveCurrentVersion || 0)
     setUseSession(true)
     setInstruction('')
     setSnapshot(null)
@@ -145,13 +148,16 @@ export const SfsGeneratorModal: React.FC<SfsGeneratorModalProps> = ({
     setTrace([])
     setGenerating(true)
     try {
-      const run = await api.createSfsRun(project.id, {
+      const sfsPayload = {
         source,
-        version_num: source === 'latest' || source === 'version' ? (source === 'latest' ? project.current_version : version) : undefined,
+        version_num: source === 'latest' || source === 'version' ? (source === 'latest' ? effectiveCurrentVersion : version) : undefined,
         include_session: useSession,
         instruction: instruction.trim(),
         files: snapshot?.files,
-      })
+      }
+      const run = activePage
+        ? await api.createPageSfsRun(activePage.id, sfsPayload)
+        : await api.createSfsRun(project.id, sfsPayload)
       setActiveRunId(run.id)
       const unsubscribe = api.subscribeSfsRunStream(run.id, {
         onTrace: (event) => setTrace((current) => [...current, `${event.title}${event.detail ? `：${event.detail}` : ''}`]),
