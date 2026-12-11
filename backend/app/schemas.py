@@ -24,6 +24,7 @@ class ImportHtmlRequest(BaseModel):
 
 class ImportHtmlOut(BaseModel):
     project: "ProjectOut"
+    page: Optional["PageOut"] = None
     version: "ProjectVersionOut"
     warnings: list[str] = Field(default_factory=list)
 
@@ -37,6 +38,31 @@ class ProjectRename(BaseModel):
     name: str = Field(..., min_length=1, max_length=80)
 
 
+class PageCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+
+
+class PageRename(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+
+
+class PageOut(BaseModel):
+    id: str
+    project_id: str
+    name: str
+    slug: str
+    page_type: Literal["screen", "flow"] = "screen"
+    sort_order: int = 0
+    session_id: Optional[str] = None
+    current_version: int = 0
+    baseline_version: int = 0
+    pending_revert_note: Optional[str] = None
+    is_running: bool = False
+    active_run_id: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+
 class ProjectOut(BaseModel):
     id: str
     owner_ldap: str
@@ -47,6 +73,7 @@ class ProjectOut(BaseModel):
     pending_revert_note: Optional[str] = None
     is_running: bool
     active_run_id: Optional[str] = None
+    pages: list[PageOut] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
@@ -54,6 +81,7 @@ class ProjectOut(BaseModel):
 class ProjectVersionOut(BaseModel):
     id: str
     project_id: str
+    page_id: Optional[str] = None
     version_num: int
     parent_version: int = 0
     referenced_hashes: list[str]
@@ -358,6 +386,7 @@ class SfsRunCreate(BaseModel):
 class SfsRunOut(BaseModel):
     id: str
     project_id: str
+    page_id: Optional[str] = None
     source: Literal["latest", "version", "html", "folder"]
     version_num: Optional[int] = None
     include_session: bool
@@ -400,6 +429,7 @@ class RunCreate(BaseModel):
     target_components: list[TargetComponentIn] = Field(default_factory=list, max_length=50)
     reference_image_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
     reference_image_hashes: list[str] = Field(default_factory=list, max_length=12)
+    source_page_ids: list[str] = Field(default_factory=list, max_length=20)
     sketch_artboard_id: Optional[str] = Field(default=None, max_length=64)
     base_version: Optional[int] = Field(default=None, ge=0)
     auto_match_elements: bool = True
@@ -433,10 +463,12 @@ class AttachedElementSnapshot(BaseModel):
 class RunOut(BaseModel):
     id: str
     project_id: str
+    page_id: Optional[str] = None
     user_ldap: str
     prompt: str
     element_ids: list[str]
     attached_elements: list[AttachedElementSnapshot]
+    source_page_ids: list[str] = Field(default_factory=list)
     baseline_version: int
     result_version: Optional[int] = None
     status: Literal["running", "success", "failed", "timeout", "cancelled"]
@@ -451,6 +483,7 @@ class RunOut(BaseModel):
 class ProjectDesignOut(BaseModel):
     id: str
     project_id: str
+    page_id: Optional[str] = None
     name: str
     image_hash: str
     width: int

@@ -45,6 +45,11 @@ class Project(Base):
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
 
+    pages: Mapped[list["ProjectPage"]] = relationship(
+        back_populates="project",
+        cascade="all, delete-orphan",
+        order_by="ProjectPage.sort_order, ProjectPage.created_at",
+    )
     versions: Mapped[list["ProjectVersion"]] = relationship(
         back_populates="project", cascade="all, delete-orphan", order_by="ProjectVersion.version_num"
     )
@@ -58,15 +63,56 @@ class Project(Base):
     )
 
 
+class ProjectPage(Base):
+    """Phase 4 v2.0 first-class page entity: Project (1) -> Page (N: screen | flow) -> Version (N)."""
+
+    __tablename__ = "project_pages"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("pag"))
+    project_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    slug: Mapped[str] = mapped_column(String(64), default="page", nullable=False)
+    page_type: Mapped[str] = mapped_column(String(16), default="screen", nullable=False)  # screen | flow
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    session_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    current_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    baseline_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    pending_revert_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    is_running: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    active_run_id: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    project: Mapped["Project"] = relationship(back_populates="pages")
+    versions: Mapped[list["ProjectVersion"]] = relationship(
+        back_populates="page", cascade="all, delete-orphan", order_by="ProjectVersion.version_num"
+    )
+    runs: Mapped[list["Run"]] = relationship(
+        back_populates="page", cascade="all, delete-orphan", order_by="Run.created_at"
+    )
+    designs: Mapped[list["ProjectDesign"]] = relationship(
+        back_populates="page",
+        cascade="all, delete-orphan",
+        order_by="ProjectDesign.sort_order, ProjectDesign.created_at",
+    )
+
+
 class ProjectVersion(Base):
     __tablename__ = "project_versions"
     __table_args__ = (
-        UniqueConstraint("project_id", "version_num", name="uq_project_version_num"),
+        UniqueConstraint("page_id", "version_num", name="uq_page_version_num"),
     )
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("ver"))
     project_id: Mapped[str] = mapped_column(
         String(40), ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    page_id: Mapped[Optional[str]] = mapped_column(
+        String(40), ForeignKey("project_pages.id", ondelete="CASCADE"), index=True, nullable=True
     )
     version_num: Mapped[int] = mapped_column(Integer, nullable=False)
     parent_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -77,6 +123,7 @@ class ProjectVersion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     project: Mapped["Project"] = relationship(back_populates="versions")
+    page: Mapped[Optional["ProjectPage"]] = relationship(back_populates="versions")
 
 
 class SharedElement(Base):
@@ -112,10 +159,14 @@ class Run(Base):
     project_id: Mapped[str] = mapped_column(
         String(40), ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False
     )
+    page_id: Mapped[Optional[str]] = mapped_column(
+        String(40), ForeignKey("project_pages.id", ondelete="CASCADE"), index=True, nullable=True
+    )
     user_ldap: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     prompt: Mapped[str] = mapped_column(Text, nullable=False)
     element_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # JSON array of IDs
     element_snapshots_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # Frozen display info
+    source_page_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # Flow assembly source pages
     baseline_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     result_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="running", index=True, nullable=False)
@@ -126,6 +177,7 @@ class Run(Base):
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     project: Mapped["Project"] = relationship(back_populates="runs")
+    page: Mapped[Optional["ProjectPage"]] = relationship(back_populates="runs")
     events: Mapped[list["RunEvent"]] = relationship(
         back_populates="run", cascade="all, delete-orphan", order_by="RunEvent.seq"
     )
@@ -156,6 +208,9 @@ class SfsRun(Base):
     id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("sfs"))
     project_id: Mapped[str] = mapped_column(
         String(40), ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    page_id: Mapped[Optional[str]] = mapped_column(
+        String(40), ForeignKey("project_pages.id", ondelete="CASCADE"), index=True, nullable=True
     )
     user_ldap: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     source: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -216,13 +271,16 @@ class UserSetting(Base):
 
 
 class ProjectDesign(Base):
-    """Per-project design draft pool (1 Project -> N Design PNGs, Phase 4 US-3)."""
+    """Per-page design draft pool (Phase 4 v2.0: Page-isolated reference PNGs)."""
 
     __tablename__ = "project_designs"
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("des"))
     project_id: Mapped[str] = mapped_column(
         String(40), ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    page_id: Mapped[Optional[str]] = mapped_column(
+        String(40), ForeignKey("project_pages.id", ondelete="CASCADE"), index=True, nullable=True
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     image_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
@@ -232,3 +290,4 @@ class ProjectDesign(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     project: Mapped["Project"] = relationship(back_populates="designs")
+    page: Mapped[Optional["ProjectPage"]] = relationship(back_populates="designs")

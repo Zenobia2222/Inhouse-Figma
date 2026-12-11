@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.crypto import decrypt_api_key
 from app.database import async_session_factory
-from app.models import Project, ProjectDesign, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
+from app.models import Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
 from app.profiles import get_experiment_profile
 from app.runners import AgentRunContext, get_agent_runner
 from app.runners.base import CardStatus, CardType
@@ -24,6 +24,7 @@ from app.storage import (
     commit_workspace_src_to_nas_version,
     get_nas_deconstruct_asset_path,
     has_modular_workspace_sources,
+    prepare_flow_source_snapshot,
     prepare_run_element_snapshot,
     resolve_project_asset_image_path,
     restore_workdir_from_version,
@@ -154,6 +155,11 @@ class ConcurrentRunManager:
                 )
             )
             await db.execute(
+                update(ProjectPage)
+                .where(ProjectPage.is_running == True)  # noqa: E712
+                .values(is_running=False, active_run_id=None, updated_at=now)
+            )
+            await db.execute(
                 update(Project)
                 .where(Project.is_running == True)  # noqa: E712
                 .values(is_running=False, active_run_id=None, updated_at=now)
@@ -219,11 +225,82 @@ class ConcurrentRunManager:
         target_components: Optional[list[dict]] = None,
         sketch_artboard_name: Optional[str] = None,
         sketch_spec_markdown: Optional[str] = None,
+        page_id: Optional[str] = None,
+        source_page_ids: Optional[list[str]] = None,
     ) -> Run:
-        # 1. Verify project ownership
+        # 1. Verify project ownership & resolve target ProjectPage
         proj = await db.get(Project, project_id)
         if not proj or proj.owner_ldap != user_ldap:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+
+        pages_res = await db.execute(
+            select(ProjectPage)
+            .where(ProjectPage.project_id == project_id)
+            .order_by(ProjectPage.sort_order.asc(), ProjectPage.created_at.asc())
+        )
+        all_pages = list(pages_res.scalars().all())
+        if not all_pages:
+            default_screen = ProjectPage(
+                project_id=project_id,
+                name="页面 1",
+                slug="page_1",
+                page_type="screen",
+                sort_order=0,
+                session_id=proj.session_id,
+                current_version=proj.current_version,
+                baseline_version=proj.baseline_version,
+                pending_revert_note=proj.pending_revert_note,
+            )
+            flow_page = ProjectPage(
+                project_id=project_id,
+                name="联调原型",
+                slug="flow",
+                page_type="flow",
+                sort_order=9999,
+            )
+            db.add(default_screen)
+            db.add(flow_page)
+            await db.flush()
+            all_pages = [default_screen, flow_page]
+
+        screen_pages = [pg for pg in all_pages if pg.page_type == "screen"]
+        primary_screen_id = screen_pages[0].id if screen_pages else all_pages[0].id
+        if page_id:
+            target_page = next((pg for pg in all_pages if pg.id == page_id), None)
+            if not target_page:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="页面不存在或不属于当前项目")
+        else:
+            target_page = screen_pages[0] if screen_pages else all_pages[0]
+        is_primary_screen = target_page.id == primary_screen_id
+
+        # Validate flow source_page_ids if provided
+        clean_source_page_ids: list[str] = []
+        source_page_specs: list[dict] = []
+        if target_page.page_type == "flow" and source_page_ids:
+            by_pid = {pg.id: pg for pg in screen_pages}
+            seen_sp: set[str] = set()
+            for sp_id in source_page_ids:
+                sid = (sp_id or "").strip()
+                if not sid or sid in seen_sp:
+                    continue
+                sp = by_pid.get(sid)
+                if not sp:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="所选源页面不存在或不是单页")
+                if sp.current_version < 1:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"源页面「{sp.name}」尚未生成版本，请先在该单页中生成 V1",
+                    )
+                seen_sp.add(sid)
+                clean_source_page_ids.append(sid)
+                source_page_specs.append(
+                    {
+                        "page_id": sp.id,
+                        "name": sp.name,
+                        "slug": sp.slug,
+                        "version_num": sp.current_version,
+                    }
+                )
 
         # 2. Resolve per-user BYOK API Key (US-11 / AC-21) before taking any lock
         user_setting = await db.get(UserSetting, user_ldap)
@@ -241,11 +318,11 @@ class ConcurrentRunManager:
             resolved_api_key = settings.llm_api_key
 
         # 3. Resolve effective base_version (Focus-as-baseline, US-06 / AC-10)
-        effective_baseline = proj.baseline_version if base_version is None else base_version
+        effective_baseline = target_page.baseline_version if base_version is None else base_version
         if effective_baseline > 0:
             ver_check = await db.execute(
                 select(ProjectVersion).where(
-                    ProjectVersion.project_id == project_id,
+                    ProjectVersion.page_id == target_page.id,
                     ProjectVersion.version_num == effective_baseline,
                 )
             )
@@ -354,24 +431,24 @@ class ConcurrentRunManager:
         ]
         persisted_snapshots = all_snapshots + target_snapshots
 
-        # 5. ATOMIC compare-and-swap project mutex lock FIRST so duplicate clicks never burn global slots
+        # 5. ATOMIC compare-and-swap page mutex lock FIRST so duplicate clicks never burn global slots
         run = Run(
             project_id=project_id,
+            page_id=target_page.id,
             user_ldap=user_ldap,
             prompt=prompt.strip(),
             element_ids=json.dumps([e.id for e in selected_elements], ensure_ascii=False),
             element_snapshots_json=json.dumps(persisted_snapshots, ensure_ascii=False),
+            source_page_ids_json=json.dumps(clean_source_page_ids, ensure_ascii=False),
             baseline_version=effective_baseline,
             status="running",
         )
 
-        # Acquire project lock atomically in DB before taking a global concurrency slot
         lock_stmt = (
-            update(Project)
+            update(ProjectPage)
             .where(
-                Project.id == project_id,
-                Project.owner_ldap == user_ldap,
-                Project.is_running == False,  # noqa: E712
+                ProjectPage.id == target_page.id,
+                ProjectPage.is_running == False,  # noqa: E712
             )
             .values(
                 is_running=True,
@@ -384,7 +461,13 @@ class ConcurrentRunManager:
             await db.rollback()
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="该项目已有 AI 任务正在运行中，禁止重复提交，请等待当前任务完成或手动停止。",
+                detail="当前页面已有 AI 任务正在运行中，禁止重复提交，请等待当前任务完成或手动停止。",
+            )
+        if is_primary_screen:
+            await db.execute(
+                update(Project)
+                .where(Project.id == project_id)
+                .values(is_running=True, active_run_id=run.id, updated_at=utcnow())
             )
 
         # 6. Non-blocking global concurrency slot check (AC-22: fast 429 TOO_MANY_REQUESTS)
@@ -453,20 +536,19 @@ class ConcurrentRunManager:
         ]
 
         # Focus revert note when branching from an older version Vk < current_version
-        revert_note = proj.pending_revert_note
-        if effective_baseline < proj.current_version and effective_baseline > 0 and not revert_note:
+        revert_note = target_page.pending_revert_note
+        if effective_baseline < target_page.current_version and effective_baseline > 0 and not revert_note:
             revert_note = (
                 f"用户已将工作区代码回退至 V{effective_baseline}，之前更新版本中的修改已撤销，"
                 f"请以当前磁盘中的最新代码作为唯一事实基准继续执行本次修改。"
             )
 
         des_count_res = await db.execute(
-            select(func.count(ProjectDesign.id)).where(ProjectDesign.project_id == project_id)
+            select(func.count(ProjectDesign.id)).where(ProjectDesign.page_id == target_page.id)
         )
         project_design_count = int(des_count_res.scalar_one() or 0)
 
-        # Launch decoupled background asyncio task (survives HTTP disconnect / browser refresh!)
-        # Resolve Phase 4 multi-reference design metadata from project_designs pool
+        # Resolve Phase 4 multi-reference design metadata from current page's designs pool
         raw_ref_hashes: list[str] = []
         if reference_image_hash:
             raw_ref_hashes.append(reference_image_hash.strip().lower())
@@ -496,8 +578,12 @@ class ConcurrentRunManager:
                 project_id=project_id,
                 user_ldap=user_ldap,
                 prompt=run.prompt,
+                page_id=target_page.id,
+                page_type=target_page.page_type,
+                is_primary_screen=is_primary_screen,
+                source_page_specs=source_page_specs,
                 baseline_version=effective_baseline,
-                session_id=proj.session_id,
+                session_id=target_page.session_id,
                 pending_revert_note=revert_note,
                 elem_dicts=elem_dicts,
                 reference_image_hash=reference_image_hash,
@@ -573,6 +659,10 @@ class ConcurrentRunManager:
         project_design_count: int = 0,
         sketch_artboard_name: Optional[str] = None,
         sketch_spec_markdown: Optional[str] = None,
+        page_id: Optional[str] = None,
+        page_type: str = "screen",
+        is_primary_screen: bool = True,
+        source_page_specs: Optional[list[dict]] = None,
     ) -> None:
         self._seq_counters[run_id] = 0
         self._seq_locks[run_id] = asyncio.Lock()
@@ -594,8 +684,14 @@ class ConcurrentRunManager:
         new_session_id: Optional[str] = session_id
 
         try:
-            # Step 1: Sync baseline from NAS to fixed local SSD workdir + snapshot elements
-            workdir = sync_baseline_to_workdir(user_ldap, project_id, baseline_version)
+            # Step 1: Sync baseline from NAS to fixed local SSD workdir + snapshot elements & flow source pages
+            workdir = sync_baseline_to_workdir(user_ldap, project_id, baseline_version, page_id=page_id)
+            mounted_source_pages: list[dict] = []
+            inherited_asset_hashes: list[str] = []
+            if page_type == "flow" and source_page_specs and page_id:
+                mounted_source_pages, inherited_asset_hashes = prepare_flow_source_snapshot(
+                    user_ldap, project_id, page_id, source_page_specs
+                )
             _, manifest = prepare_run_element_snapshot(
                 user_ldap,
                 project_id,
@@ -603,6 +699,9 @@ class ConcurrentRunManager:
                 elem_dicts,
                 reference_image_hash=reference_image_hash,
                 reference_images=reference_images,
+                page_id=page_id,
+                source_pages=mounted_source_pages or None,
+                inherited_asset_hashes=inherited_asset_hashes or None,
             )
             from pathlib import Path as _Path
             user_home_dir = _Path(settings.cc_home_root) / user_ldap
@@ -610,11 +709,15 @@ class ConcurrentRunManager:
 
             modular_src_present = has_modular_workspace_sources(workdir)
             run_ref_count = len(manifest.get("reference_images") or []) or (1 if manifest.get("reference_image_path") else 0)
-            generation_mode = determine_generation_mode(
-                project_design_count=project_design_count,
-                run_reference_count=run_ref_count,
-                baseline_version=baseline_version,
-                has_modular_src=modular_src_present,
+            generation_mode = (
+                "multi_screen"
+                if page_type == "flow"
+                else determine_generation_mode(
+                    project_design_count=project_design_count,
+                    run_reference_count=run_ref_count,
+                    baseline_version=baseline_version,
+                    has_modular_src=modular_src_present,
+                )
             )
 
             ctx = AgentRunContext(
@@ -645,6 +748,8 @@ class ConcurrentRunManager:
                 profile_skill_prompt=profile_skill_prompt,
                 user_home_dir=user_home_dir,
                 target_components=list(target_components or []),
+                page_id=page_id or "",
+                page_type="flow" if page_type == "flow" else "screen",
                 generation_mode=generation_mode,
                 project_design_count=project_design_count,
                 has_modular_src=modular_src_present,
@@ -688,25 +793,33 @@ class ConcurrentRunManager:
                 )
                 raise ValueError(f"HTML 校验失败：{reason}（系统已自动保留上一版本完好）")
 
-            # Step 4: Allocate next monotonic version_num & atomically commit to NAS
+            # Step 4: Allocate next monotonic version_num per Page & atomically commit to NAS
             async with async_session_factory() as db:
-                max_ver_res = await db.execute(
-                    select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
-                        ProjectVersion.project_id == project_id
+                if page_id:
+                    max_ver_res = await db.execute(
+                        select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
+                            ProjectVersion.page_id == page_id
+                        )
                     )
-                )
+                else:
+                    max_ver_res = await db.execute(
+                        select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
+                            ProjectVersion.project_id == project_id
+                        )
+                    )
                 next_ver = int(max_ver_res.scalar_one()) + 1
 
                 nas_path = commit_html_to_nas_version(
-                    user_ldap, project_id, next_ver, validation.normalized_html
+                    user_ldap, project_id, next_ver, validation.normalized_html, page_id=page_id
                 )
                 if has_modular_workspace_sources(workdir):
-                    commit_workspace_src_to_nas_version(user_ldap, project_id, next_ver, workdir)
+                    commit_workspace_src_to_nas_version(user_ldap, project_id, next_ver, workdir, page_id=page_id)
                 elif not bundled_files:
                     index_file.write_text(validation.normalized_html, encoding="utf-8")
 
                 ver_row = ProjectVersion(
                     project_id=project_id,
+                    page_id=page_id,
                     version_num=next_ver,
                     parent_version=baseline_version,
                     nas_path=str(nas_path),
@@ -715,17 +828,30 @@ class ConcurrentRunManager:
                     prompt_summary=f"[{profile_id}] {prompt[:180]}",
                 )
                 db.add(ver_row)
-                await db.execute(
-                    update(Project)
-                    .where(Project.id == project_id)
-                    .values(
-                        session_id=new_session_id,
-                        current_version=next_ver,
-                        baseline_version=next_ver,
-                        pending_revert_note=None,
-                        updated_at=utcnow(),
+                if page_id:
+                    await db.execute(
+                        update(ProjectPage)
+                        .where(ProjectPage.id == page_id)
+                        .values(
+                            session_id=new_session_id,
+                            current_version=next_ver,
+                            baseline_version=next_ver,
+                            pending_revert_note=None,
+                            updated_at=utcnow(),
+                        )
                     )
-                )
+                if is_primary_screen or not page_id:
+                    await db.execute(
+                        update(Project)
+                        .where(Project.id == project_id)
+                        .values(
+                            session_id=new_session_id,
+                            current_version=next_ver,
+                            baseline_version=next_ver,
+                            pending_revert_note=None,
+                            updated_at=utcnow(),
+                        )
+                    )
                 await db.commit()
                 new_version_num = next_ver
 
@@ -754,7 +880,7 @@ class ConcurrentRunManager:
             error_safe = f"AI 任务已超过 {timeout_seconds} 秒硬超时限制，进程已强杀并自动还原上一版本 V{baseline_version}。"
             error_detail = f"TimeoutError: exceeded {timeout_seconds}s hard timeout."
             await emit("validate", "error", "任务超时强杀，已自动还原上一版", error_safe, 0)
-            restore_workdir_from_version(user_ldap, project_id, baseline_version)
+            restore_workdir_from_version(user_ldap, project_id, baseline_version, page_id=page_id)
 
         except asyncio.CancelledError:
             final_status = "cancelled"
@@ -762,7 +888,7 @@ class ConcurrentRunManager:
             error_safe = f"任务已被用户主动中止，上一版本 V{baseline_version} 已完好保留。"
             error_detail = "Cancelled by user."
             await emit("validate", "error", "任务已中止，上一版本完好保留", error_safe, 0)
-            restore_workdir_from_version(user_ldap, project_id, baseline_version)
+            restore_workdir_from_version(user_ldap, project_id, baseline_version, page_id=page_id)
 
         except Exception as exc:
             final_status = "failed"
@@ -771,7 +897,7 @@ class ConcurrentRunManager:
             error_detail = sanitize_text(f"{type(exc).__name__}: {exc}", max_len=2000)
             await emit("validate", "error", "任务执行失败，已自动回滚至上一版", error_safe, 0)
             try:
-                restore_workdir_from_version(user_ldap, project_id, baseline_version)
+                restore_workdir_from_version(user_ldap, project_id, baseline_version, page_id=page_id)
             except Exception:
                 pass
 
@@ -793,15 +919,26 @@ class ConcurrentRunManager:
                         finished_at=now,
                     )
                 )
-                await db.execute(
-                    update(Project)
-                    .where(Project.id == project_id)
-                    .values(
-                        is_running=False,
-                        active_run_id=None,
-                        updated_at=now,
+                if page_id:
+                    await db.execute(
+                        update(ProjectPage)
+                        .where(ProjectPage.id == page_id)
+                        .values(
+                            is_running=False,
+                            active_run_id=None,
+                            updated_at=now,
+                        )
                     )
-                )
+                if is_primary_screen or not page_id:
+                    await db.execute(
+                        update(Project)
+                        .where(Project.id == project_id)
+                        .values(
+                            is_running=False,
+                            active_run_id=None,
+                            updated_at=now,
+                        )
+                    )
                 await db.commit()
 
             # Notify all connected SSE tabs of terminal run state

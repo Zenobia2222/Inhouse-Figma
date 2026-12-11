@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import AsyncGenerator
 
-from sqlalchemy import event, text
+from sqlalchemy import event, select, text, update
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -67,6 +67,78 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         yield session
 
 
+async def _migrate_legacy_projects_to_pages() -> None:
+    """Idempotently ensure every Project has >=1 screen page and 1 unique flow page, backfilling page_id."""
+    from app.models import Project, ProjectDesign, ProjectPage, ProjectVersion, Run, SfsRun
+
+    async with async_session_factory() as db:
+        proj_res = await db.execute(select(Project))
+        projects = list(proj_res.scalars().all())
+        if not projects:
+            return
+
+        changed = False
+        for proj in projects:
+            pages_res = await db.execute(
+                select(ProjectPage)
+                .where(ProjectPage.project_id == proj.id)
+                .order_by(ProjectPage.sort_order.asc(), ProjectPage.created_at.asc())
+            )
+            pages = list(pages_res.scalars().all())
+            screen_pages = [p for p in pages if p.page_type == "screen"]
+            flow_pages = [p for p in pages if p.page_type == "flow"]
+
+            if not screen_pages:
+                default_screen = ProjectPage(
+                    project_id=proj.id,
+                    name="页面 1",
+                    slug="page_1",
+                    page_type="screen",
+                    sort_order=0,
+                    session_id=proj.session_id,
+                    current_version=proj.current_version,
+                    baseline_version=proj.baseline_version,
+                    pending_revert_note=proj.pending_revert_note,
+                    is_running=False,
+                    active_run_id=None,
+                )
+                db.add(default_screen)
+                await db.flush()
+                screen_pages.append(default_screen)
+                changed = True
+            else:
+                default_screen = screen_pages[0]
+
+            if not flow_pages:
+                flow_page = ProjectPage(
+                    project_id=proj.id,
+                    name="联调原型",
+                    slug="flow",
+                    page_type="flow",
+                    sort_order=9999,
+                    current_version=0,
+                    baseline_version=0,
+                    is_running=False,
+                    active_run_id=None,
+                )
+                db.add(flow_page)
+                await db.flush()
+                changed = True
+
+            # Backfill legacy NULL page_id rows to default_screen.id
+            for tbl in (ProjectVersion, Run, ProjectDesign, SfsRun):
+                res = await db.execute(
+                    update(tbl)
+                    .where(tbl.project_id == proj.id, tbl.page_id.is_(None))
+                    .values(page_id=default_screen.id)
+                )
+                if res.rowcount and res.rowcount > 0:
+                    changed = True
+
+        if changed:
+            await db.commit()
+
+
 async def init_db() -> None:
     from app import models  # noqa: F401
 
@@ -78,6 +150,7 @@ async def init_db() -> None:
             sqlite_migrations = {
                 "project_versions": [
                     ("parent_version", "INTEGER NOT NULL DEFAULT 0"),
+                    ("page_id", "VARCHAR(40)"),
                 ],
                 "elements": [
                     ("purpose", "TEXT NOT NULL DEFAULT ''"),
@@ -90,6 +163,14 @@ async def init_db() -> None:
                 ],
                 "runs": [
                     ("error_code", "VARCHAR(64)"),
+                    ("page_id", "VARCHAR(40)"),
+                    ("source_page_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ],
+                "project_designs": [
+                    ("page_id", "VARCHAR(40)"),
+                ],
+                "sfs_runs": [
+                    ("page_id", "VARCHAR(40)"),
                 ],
                 "user_settings": [
                     ("preferred_model", "VARCHAR(120)"),
@@ -106,10 +187,55 @@ async def init_db() -> None:
                 for col_name, col_ddl in cols:
                     if col_name not in existing_cols:
                         await conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN {col_name} {col_ddl};"))
+
+            # Rebuild project_versions if legacy uq_project_version_num constraint exists
+            ddl_res = await conn.execute(
+                text("SELECT sql FROM sqlite_master WHERE type='table' AND name='project_versions';")
+            )
+            ddl_row = ddl_res.fetchone()
+            if ddl_row and ddl_row[0] and "uq_project_version_num" in ddl_row[0]:
+                await conn.execute(text("PRAGMA foreign_keys=OFF;"))
+                await conn.execute(
+                    text(
+                        """
+                        CREATE TABLE project_versions_v2 (
+                            id VARCHAR(40) NOT NULL PRIMARY KEY,
+                            project_id VARCHAR(40) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                            page_id VARCHAR(40) REFERENCES project_pages(id) ON DELETE CASCADE,
+                            version_num INTEGER NOT NULL,
+                            parent_version INTEGER NOT NULL DEFAULT 0,
+                            nas_path VARCHAR(512) NOT NULL,
+                            referenced_hashes TEXT NOT NULL DEFAULT '[]',
+                            run_id VARCHAR(40),
+                            prompt_summary VARCHAR(240) NOT NULL DEFAULT '',
+                            created_at DATETIME NOT NULL,
+                            CONSTRAINT uq_page_version_num UNIQUE (page_id, version_num)
+                        );
+                        """
+                    )
+                )
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO project_versions_v2
+                            (id, project_id, page_id, version_num, parent_version, nas_path, referenced_hashes, run_id, prompt_summary, created_at)
+                        SELECT id, project_id, page_id, version_num, parent_version, nas_path, referenced_hashes, run_id, prompt_summary, created_at
+                        FROM project_versions;
+                        """
+                    )
+                )
+                await conn.execute(text("DROP TABLE project_versions;"))
+                await conn.execute(text("ALTER TABLE project_versions_v2 RENAME TO project_versions;"))
+                await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_project_versions_project_id ON project_versions (project_id);"))
+                await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_project_versions_page_id ON project_versions (page_id);"))
+                await conn.execute(text("PRAGMA foreign_keys=ON;"))
         else:
             # PostgreSQL non-destructive column migrations (IF NOT EXISTS)
             pg_ddls = [
                 "ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS parent_version INTEGER NOT NULL DEFAULT 0;",
+                "ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",
+                "ALTER TABLE project_versions DROP CONSTRAINT IF EXISTS uq_project_version_num;",
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_page_version_num ON project_versions (page_id, version_num);",
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT '';",
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS behavior TEXT NOT NULL DEFAULT '';",
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS appearance_desc TEXT;",
@@ -118,6 +244,10 @@ async def init_db() -> None:
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS base_width INTEGER;",
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS base_height INTEGER;",
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS error_code VARCHAR(64);",
+                "ALTER TABLE runs ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",
+                "ALTER TABLE runs ADD COLUMN IF NOT EXISTS source_page_ids_json TEXT NOT NULL DEFAULT '[]';",
+                "ALTER TABLE project_designs ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",
+                "ALTER TABLE sfs_runs ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",
                 "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS preferred_model VARCHAR(120);",
                 "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS deconstruct_model VARCHAR(120);",
                 "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS gateway_base_url VARCHAR(256);",
@@ -127,3 +257,5 @@ async def init_db() -> None:
             ]
             for ddl in pg_ddls:
                 await conn.execute(text(ddl))
+
+    await _migrate_legacy_projects_to_pages()

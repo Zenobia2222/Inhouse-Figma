@@ -140,7 +140,8 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
     manifest_elements = manifest.get("elements") or []
     manifest_refs = manifest.get("reference_images") or []
     has_any_ref = bool(manifest_refs or manifest.get("reference_image_path"))
-    is_multi_screen = ctx.generation_mode == "multi_screen"
+    is_flow = ctx.page_type == "flow"
+    is_multi_screen = (ctx.generation_mode == "multi_screen") or is_flow
 
     if is_multi_screen:
         files_phrase = "`index.html`、`styles.css`、`state.js`、`views/*.js`、`modals/*.js`、`app.js`"
@@ -166,6 +167,40 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
 
     if is_multi_screen:
         parts.append(_MULTI_SCREEN_RUNTIME_PROTOCOL)
+
+    source_pages = manifest.get("source_pages") or []
+    inherited_assets = manifest.get("inherited_assets") or []
+    if is_flow and source_pages:
+        sp_lines: list[str] = [
+            "【联调原型组装协议（已孵化源单页挂载与样式隔离）】",
+            "以下单页均已在各自独立 Page 中 1:1 调优完成并挂载至 `.context/source_pages/`（只读源码）：",
+        ]
+        for idx, sp in enumerate(source_pages, start=1):
+            sp_name = sp.get("name") or f"页面 {idx}"
+            sp_slug = sp.get("slug") or f"page_{idx}"
+            sp_ver = sp.get("version_num") or 1
+            sp_files = ", ".join(f"`{f}`" for f in (sp.get("files") or [])[:12])
+            sp_lines.append(
+                f"- 源页面 {idx}「{sp_name}」(V{sp_ver}, slug=`{sp_slug}`, 作用域类=`.pf-page-{sp_slug}`): 文件 {sp_files}"
+            )
+        if inherited_assets:
+            inh_str = ", ".join(f"`{a.get('export_asset_path')}`" for a in inherited_assets[:30])
+            sp_lines.append(
+                f"- **已自动继承的跨页视觉素材（可直接原样保留引用，绝不 404）**: {inh_str}"
+            )
+        sp_lines.extend(
+            [
+                "组装硬约束：",
+                "1. 请先 `Read` 上述 `.context/source_pages/<slug>/` 下的源码文件，**100% 保留每个源单页的既有视觉排版、配色、文案与 `./assets/<hash>.<ext>` 引用**，严禁重写丢弃或降级为线框图。",
+                "2. **防样式冲突红线**：禁止把各源单页的全局 `body` / `.btn` / `.card` 样式裸贴进公共 `styles.css` 造成互相覆盖；每个源单页的根容器与专属样式必须包裹在唯一作用域前缀 `.pf-page-<slug>` 下。",
+                "3. 抽离公共外壳（如工作站顶栏）至 `index.html` 与 `state.js`，将各源单页分别封装为独立的 `views/<slug>.js` 或 `modals/<slug>.js`，并严格按用户自然语言描述打通跳转、返回与共享状态联动。",
+            ]
+        )
+        if ctx.baseline_version > 0:
+            sp_lines.append(
+                "4. **增量加页防退化**：当前联调原型已有基线版本，请先 `Read` 现有 `index.html` 与 `state.js`，仅将本次新挂载的源单页封装为新模块并接入交互，**严禁破坏已有联调模块**。"
+            )
+        parts.append("\n".join(sp_lines))
 
     if ctx.pending_revert_note:
         parts.append(f"【基线回退提示】\n{ctx.pending_revert_note}")
@@ -406,7 +441,7 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
         new_session_id: Optional[str] = ctx.session_id if (ctx.session_id and _UUID_RE.match(ctx.session_id)) else None
         result_error_msg: Optional[str] = None
         write_edit_count = 0
-        max_write_edits = 22 if ctx.generation_mode == "multi_screen" else 10
+        max_write_edits = None if ctx.page_type == "flow" else (22 if ctx.generation_mode == "multi_screen" else 10)
         early_converged = False
 
         async def _consume_stdout() -> None:
@@ -476,6 +511,7 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
                             if (
                                 ctx.early_stop
                                 and ctx.task_kind != "sfs"
+                                and max_write_edits is not None
                                 and write_edit_count >= max_write_edits
                                 and idx_path.exists()
                                 and idx_path.stat().st_size > 200

@@ -122,7 +122,7 @@ class SfsManager:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="输入中至少需要一个 HTML 文件")
         return {"files": entries, "html_files": html_files, "file_count": len(entries), "total_bytes": total}
 
-    async def start_run(self, db: AsyncSession, user_ldap: str, project_id: str, source: str, version_num: Optional[int], include_session: bool, instruction: str, files: Optional[list[tuple[str, bytes]]] = None) -> SfsRun:
+    async def start_run(self, db: AsyncSession, user_ldap: str, project_id: str, source: str, version_num: Optional[int], include_session: bool, instruction: str, files: Optional[list[tuple[str, bytes]]] = None, page_id: Optional[str] = None) -> SfsRun:
         project = await db.get(Project, project_id)
         if not project or project.owner_ldap != user_ldap:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
@@ -165,7 +165,7 @@ class SfsManager:
             root = get_project_sfs_dir(user_ldap, project_id, run_id)
             input_root = root / "input"
             if source in {"latest", "version"}:
-                html = read_nas_version_html(user_ldap, project_id, int(version_num or 0))
+                html = read_nas_version_html(user_ldap, project_id, int(version_num or 0), page_id=page_id)
                 input_manifest = self._write_files(input_root, [("index.html", html.encode("utf-8"))])
             else:
                 input_manifest = self._write_files(input_root, files)

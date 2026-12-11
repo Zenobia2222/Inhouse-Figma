@@ -18,7 +18,7 @@ mimetypes.add_type("image/svg+xml", ".svg")
 mimetypes.add_type("application/wasm", ".wasm")
 
 import httpx
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import Form, Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -48,7 +48,7 @@ from app.deconstruct import (
 from app.runners.cc_cli import _GEN_SECURITY_CONTRACT, _default_gen_rules_prompt
 from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness
 from app.llm_probe import list_gateway_models, ping_model
-from app.models import Project, ProjectDesign, ProjectVersion, Run, SharedElement, SfsRun, UserSetting, utcnow
+from app.models import Project, ProjectDesign, ProjectPage, ProjectVersion, Run, SharedElement, SfsRun, UserSetting, utcnow
 from app.sfs_manager import sfs_manager
 from app.profiles import list_experiment_profiles
 from app.run_manager import run_manager
@@ -81,6 +81,9 @@ from app.schemas import (
     ModelProbeOut,
     ModelProbeRequest,
     OpsMetricsOut,
+    PageCreate,
+    PageOut,
+    PageRename,
     ProfileOut,
     ProjectCreate,
     ProjectDesignOut,
@@ -119,7 +122,9 @@ from app.storage import (
     atomic_write_text,
     commit_html_to_nas_version,
     copy_nas_version_src,
+    delete_page_storage,
     delete_project_storage,
+    slugify_page_name,
     get_nas_deconstruct_asset_path,
     get_nas_element_image_path,
     get_nas_element_image_variant_path,
@@ -182,7 +187,27 @@ def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
-def _serialize_project(p: Project) -> ProjectOut:
+def _serialize_page(pg: ProjectPage) -> PageOut:
+    return PageOut(
+        id=pg.id,
+        project_id=pg.project_id,
+        name=pg.name,
+        slug=pg.slug,
+        page_type="flow" if pg.page_type == "flow" else "screen",
+        sort_order=pg.sort_order,
+        session_id=pg.session_id,
+        current_version=pg.current_version,
+        baseline_version=pg.baseline_version,
+        pending_revert_note=pg.pending_revert_note,
+        is_running=pg.is_running,
+        active_run_id=pg.active_run_id,
+        created_at=_as_utc(pg.created_at) or pg.created_at,
+        updated_at=_as_utc(pg.updated_at) or pg.updated_at,
+    )
+
+
+def _serialize_project(p: Project, pages: Optional[list[ProjectPage]] = None) -> ProjectOut:
+    page_outs = [_serialize_page(pg) for pg in (pages or [])]
     return ProjectOut(
         id=p.id,
         owner_ldap=p.owner_ldap,
@@ -193,9 +218,77 @@ def _serialize_project(p: Project) -> ProjectOut:
         pending_revert_note=p.pending_revert_note,
         is_running=p.is_running,
         active_run_id=p.active_run_id,
+        pages=page_outs,
         created_at=_as_utc(p.created_at) or p.created_at,
         updated_at=_as_utc(p.updated_at) or p.updated_at,
     )
+
+
+async def _ensure_project_pages(db: AsyncSession, proj: Project) -> list[ProjectPage]:
+    res = await db.execute(
+        select(ProjectPage)
+        .where(ProjectPage.project_id == proj.id)
+        .order_by(ProjectPage.sort_order.asc(), ProjectPage.created_at.asc())
+    )
+    pages = list(res.scalars().all())
+    screen_pages = [pg for pg in pages if pg.page_type == "screen"]
+    flow_pages = [pg for pg in pages if pg.page_type == "flow"]
+    changed = False
+    if not screen_pages:
+        default_screen = ProjectPage(
+            project_id=proj.id,
+            name="页面 1",
+            slug="page_1",
+            page_type="screen",
+            sort_order=0,
+            session_id=proj.session_id,
+            current_version=proj.current_version,
+            baseline_version=proj.baseline_version,
+            pending_revert_note=proj.pending_revert_note,
+        )
+        db.add(default_screen)
+        pages.insert(0, default_screen)
+        changed = True
+    if not flow_pages:
+        flow_page = ProjectPage(
+            project_id=proj.id,
+            name="联调原型",
+            slug="flow",
+            page_type="flow",
+            sort_order=9999,
+        )
+        db.add(flow_page)
+        pages.append(flow_page)
+        changed = True
+    if changed:
+        await db.commit()
+        res = await db.execute(
+            select(ProjectPage)
+            .where(ProjectPage.project_id == proj.id)
+            .order_by(ProjectPage.sort_order.asc(), ProjectPage.created_at.asc())
+        )
+        pages = list(res.scalars().all())
+    return pages
+
+
+async def _get_default_screen_page(db: AsyncSession, proj: Project) -> ProjectPage:
+    pages = await _ensure_project_pages(db, proj)
+    for pg in pages:
+        if pg.page_type == "screen":
+            return pg
+    return pages[0]
+
+
+async def _require_owned_page(
+    db: AsyncSession, page_id: str, user: UserInfo
+) -> tuple[Project, ProjectPage]:
+    pg = await db.get(ProjectPage, page_id)
+    if not pg:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="页面不存在")
+    proj = await db.get(Project, pg.project_id)
+    if not proj or proj.owner_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="页面不存在或无访问权限")
+    return proj, pg
 
 
 def _serialize_element(e: SharedElement, current_user_ldap: str) -> ElementOut:
@@ -242,13 +335,19 @@ def _serialize_run(r: Run) -> RunOut:
         except Exception:
             continue
 
+    try:
+        src_page_ids = json.loads(getattr(r, "source_page_ids_json", "[]") or "[]")
+    except Exception:
+        src_page_ids = []
     return RunOut(
         id=r.id,
         project_id=r.project_id,
+        page_id=getattr(r, "page_id", None),
         user_ldap=r.user_ldap,
         prompt=r.prompt,
         element_ids=elem_ids,
         attached_elements=attached,
+        source_page_ids=src_page_ids,
         baseline_version=r.baseline_version,
         result_version=r.result_version,
         status=r.status,  # type: ignore[arg-type]
@@ -282,6 +381,7 @@ def _serialize_sfs_run(r: SfsRun) -> SfsRunOut:
     return SfsRunOut(
         id=r.id,
         project_id=r.project_id,
+        page_id=getattr(r, "page_id", None),
         source=r.source,
         version_num=r.version_num,
         include_session=r.include_session,
@@ -663,7 +763,12 @@ async def list_projects(
         .where(Project.owner_ldap == user.ldap_username)
         .order_by(Project.updated_at.desc())
     )
-    return [_serialize_project(p) for p in res.scalars().all()]
+    projects = list(res.scalars().all())
+    out: list[ProjectOut] = []
+    for p in projects:
+        pages = await _ensure_project_pages(db, p)
+        out.append(_serialize_project(p, pages))
+    return out
 
 
 @app.post("/api/projects", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
@@ -682,9 +787,12 @@ async def create_project(
     db.add(proj)
     await db.commit()
     await db.refresh(proj)
-    # Initialize fixed local SSD workdir immediately
+    pages = await _ensure_project_pages(db, proj)
+    # Initialize fixed local SSD workdirs immediately
     get_project_workdir(user.ldap_username, proj.id)
-    return _serialize_project(proj)
+    for pg in pages:
+        get_project_workdir(user.ldap_username, proj.id, page_id=pg.id)
+    return _serialize_project(proj, pages)
 
 
 @app.get("/api/projects/{project_id}", response_model=ProjectOut)
@@ -696,7 +804,8 @@ async def get_project(
     proj = await db.get(Project, project_id)
     if not proj or proj.owner_ldap != user.ldap_username:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
-    return _serialize_project(proj)
+    pages = await _ensure_project_pages(db, proj)
+    return _serialize_project(proj, pages)
 
 
 @app.patch("/api/projects/{project_id}", response_model=ProjectOut)
@@ -713,7 +822,99 @@ async def rename_project(
     proj.updated_at = utcnow()
     await db.commit()
     await db.refresh(proj)
-    return _serialize_project(proj)
+    pages = await _ensure_project_pages(db, proj)
+    return _serialize_project(proj, pages)
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 v2.0: Project Pages CRUD (1 Project -> N Screen Pages + 1 Flow Page)
+# ---------------------------------------------------------------------------
+@app.get("/api/projects/{project_id}/pages", response_model=list[PageOut])
+async def list_project_pages(
+    project_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = await _require_owned_project(db, project_id, user)
+    pages = await _ensure_project_pages(db, proj)
+    return [_serialize_page(pg) for pg in pages]
+
+
+@app.post("/api/projects/{project_id}/pages", response_model=PageOut, status_code=status.HTTP_201_CREATED)
+async def create_project_page(
+    project_id: str,
+    body: PageCreate,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = await _require_owned_project(db, project_id, user)
+    pages = await _ensure_project_pages(db, proj)
+    screen_pages = [pg for pg in pages if pg.page_type == "screen"]
+    used_slugs = {pg.slug for pg in pages}
+    next_order = max((pg.sort_order for pg in screen_pages), default=-1) + 1
+    base_slug = slugify_page_name(body.name.strip(), fallback=f"page_{len(screen_pages) + 1}")
+    slug = base_slug
+    idx = 2
+    while slug in used_slugs:
+        slug = f"{base_slug}_{idx}"
+        idx += 1
+
+    new_pg = ProjectPage(
+        project_id=proj.id,
+        name=body.name.strip(),
+        slug=slug,
+        page_type="screen",
+        sort_order=next_order,
+    )
+    db.add(new_pg)
+    proj.updated_at = utcnow()
+    await db.commit()
+    await db.refresh(new_pg)
+    get_project_workdir(user.ldap_username, proj.id, page_id=new_pg.id)
+    return _serialize_page(new_pg)
+
+
+@app.patch("/api/pages/{page_id}", response_model=PageOut)
+async def rename_page(
+    page_id: str,
+    body: PageRename,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj, pg = await _require_owned_page(db, page_id, user)
+    if pg.page_type == "flow":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="联调原型名称固定，不支持重命名")
+    pg.name = body.name.strip()
+    pg.updated_at = utcnow()
+    proj.updated_at = utcnow()
+    await db.commit()
+    await db.refresh(pg)
+    return _serialize_page(pg)
+
+
+@app.delete("/api/pages/{page_id}")
+async def delete_page(
+    page_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj, pg = await _require_owned_page(db, page_id, user)
+    if pg.page_type == "flow":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="联调原型不可删除")
+    if pg.is_running:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="当前页面有 AI 任务运行中，无法删除")
+    pages = await _ensure_project_pages(db, proj)
+    screen_pages = [x for x in pages if x.page_type == "screen"]
+    if len(screen_pages) <= 1:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="项目至少保留 1 个单页，无法删除最后一个页面")
+    owner = proj.owner_ldap
+    pid = proj.id
+    pg_id = pg.id
+    await db.delete(pg)
+    proj.updated_at = utcnow()
+    await db.commit()
+    delete_page_storage(owner, pid, pg_id)
+    return {"ok": True, "deleted_id": pg_id}
 
 
 @app.delete("/api/projects/{project_id}")
@@ -952,15 +1153,21 @@ async def _require_owned_project(db: AsyncSession, project_id: str, user: UserIn
 
 
 def _serialize_project_design(d: ProjectDesign) -> ProjectDesignOut:
+    img_url = (
+        f"/api/pages/{d.page_id}/designs/{d.id}/image"
+        if getattr(d, "page_id", None)
+        else f"/api/projects/{d.project_id}/designs/{d.id}/image"
+    )
     return ProjectDesignOut(
         id=d.id,
         project_id=d.project_id,
+        page_id=getattr(d, "page_id", None),
         name=d.name,
         image_hash=d.image_hash,
         width=d.width,
         height=d.height,
         sort_order=d.sort_order,
-        image_url=f"/api/projects/{d.project_id}/designs/{d.id}/image",
+        image_url=img_url,
         created_at=_as_utc(d.created_at) or d.created_at,
     )
 
@@ -987,7 +1194,8 @@ async def upload_project_designs(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _require_owned_project(db, project_id, user)
+    project = await _require_owned_project(db, project_id, user)
+    default_page = await _get_default_screen_page(db, project)
     if not files:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请至少上传一张设计稿图片")
     if len(files) > 20:
@@ -1021,6 +1229,7 @@ async def upload_project_designs(
         stem = Path(f.filename or f"设计稿_{next_order}").stem.strip() or f"设计稿_{next_order}"
         row = ProjectDesign(
             project_id=project_id,
+            page_id=default_page.id,
             name=stem[:120],
             image_hash=source_hash,
             width=width,
@@ -1916,7 +2125,7 @@ async def preview_version(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
 
     try:
-        html = read_nas_version_html(user.ldap_username, project_id, version_num)
+        html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=ver.page_id)
     except FileNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
 
@@ -1972,10 +2181,10 @@ async def apply_version_visual_patch(
     )
     next_ver = int(max_ver_res.scalar_one()) + 1
 
-    prev_src_dir = get_nas_version_src_dir(user.ldap_username, project_id, version_num)
+    prev_src_dir = get_nas_version_src_dir(user.ldap_username, project_id, version_num, page_id=ver.page_id)
     if prev_src_dir.is_dir() and (prev_src_dir / "index.html").is_file():
         # Phase 4 Multi-Screen Mode: preserve modular src/ isolation via src/visual_overrides.js
-        next_src_dir = copy_nas_version_src(user.ldap_username, project_id, version_num, next_ver)
+        next_src_dir = copy_nas_version_src(user.ldap_username, project_id, version_num, next_ver, page_id=ver.page_id)
         assert next_src_dir is not None
         overrides_path = next_src_dir / "visual_overrides.js"
         existing_js = overrides_path.read_text(encoding="utf-8", errors="replace") if overrides_path.exists() else ""
@@ -1996,12 +2205,12 @@ async def apply_version_visual_patch(
                 detail="可视化微调回写校验未通过：" + "；".join(validation.errors),
             )
         nas_path = commit_html_to_nas_version(
-            user.ldap_username, project_id, next_ver, validation.normalized_html
+            user.ldap_username, project_id, next_ver, validation.normalized_html, page_id=ver.page_id
         )
-        sync_baseline_to_workdir(user.ldap_username, project_id, next_ver)
+        sync_baseline_to_workdir(user.ldap_username, project_id, next_ver, page_id=ver.page_id)
     else:
         try:
-            raw_html = read_nas_version_html(user.ldap_username, project_id, version_num)
+            raw_html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=ver.page_id)
         except FileNotFoundError:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
 
@@ -2017,7 +2226,7 @@ async def apply_version_visual_patch(
             )
 
         nas_path = commit_html_to_nas_version(
-            user.ldap_username, project_id, next_ver, validation.normalized_html
+            user.ldap_username, project_id, next_ver, validation.normalized_html, page_id=ver.page_id
         )
         workdir = get_project_workdir(user.ldap_username, project_id)
         atomic_write_text(workdir / "index.html", validation.normalized_html)
@@ -2025,6 +2234,7 @@ async def apply_version_visual_patch(
     summary_txt = body.summary.strip() or f"可视化拖拽微调（基于 V{version_num}，修改 {len(body.patches)} 处控件）"
     ver_row = ProjectVersion(
         project_id=project_id,
+        page_id=ver.page_id,
         version_num=next_ver,
         parent_version=version_num,
         nas_path=str(nas_path),
@@ -2089,7 +2299,7 @@ async def set_project_baseline(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{body.version_num} 不存在")
 
     # Restore local SSD workdir to target historical version while KEEPING session_id context (US-06)
-    restore_workdir_from_version(user.ldap_username, project_id, body.version_num)
+    restore_workdir_from_version(user.ldap_username, project_id, body.version_num, page_id=ver.page_id)
 
     proj.baseline_version = body.version_num
     if body.version_num < proj.current_version:
@@ -2099,6 +2309,12 @@ async def set_project_baseline(
         )
     else:
         proj.pending_revert_note = None
+    if ver.page_id:
+        page = await db.get(ProjectPage, ver.page_id)
+        if page:
+            page.baseline_version = body.version_num
+            page.pending_revert_note = proj.pending_revert_note
+            page.updated_at = utcnow()
     proj.updated_at = utcnow()
     await db.commit()
     await db.refresh(proj)
@@ -2126,7 +2342,7 @@ async def export_version_offline(
     if not ver:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
 
-    html = read_nas_version_html(user.ldap_username, project_id, version_num)
+    html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=ver.page_id)
     hashes = json.loads(ver.referenced_hashes or "[]")
     data, media_type, filename = build_offline_export_package(
         html,
@@ -2135,6 +2351,568 @@ async def export_version_offline(
         hashes,
         asset_resolver=lambda h: resolve_project_asset_image_path(
             user.ldap_username, project_id, h, variant="display"
+        ),
+    )
+    encoded = quote(filename)
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f"attachment; filename=\"prototype_V{version_num}{Path(filename).suffix}\"; filename*=UTF-8''{encoded}",
+        },
+    )
+
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 v2.0: Pure REST Page-Scoped Routes (/api/pages/{page_id}/...)
+# ---------------------------------------------------------------------------
+@app.get("/api/pages/{page_id}/designs", response_model=list[ProjectDesignOut])
+async def list_page_designs(
+    page_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    _, pg = await _require_owned_page(db, page_id, user)
+    res = await db.execute(
+        select(ProjectDesign)
+        .where(ProjectDesign.page_id == pg.id)
+        .order_by(ProjectDesign.sort_order.asc(), ProjectDesign.created_at.asc())
+    )
+    return [_serialize_project_design(d) for d in res.scalars().all()]
+
+
+@app.post("/api/pages/{page_id}/designs", response_model=list[ProjectDesignOut], status_code=status.HTTP_201_CREATED)
+async def upload_page_designs(
+    page_id: str,
+    files: list[UploadFile] = File(...),
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj, pg = await _require_owned_page(db, page_id, user)
+    if not files:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请至少上传一张设计稿图片")
+    if len(files) > 20:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="单次最多批量上传 20 张设计稿")
+
+    max_order_res = await db.execute(
+        select(func.coalesce(func.max(ProjectDesign.sort_order), 0)).where(
+            ProjectDesign.page_id == pg.id
+        )
+    )
+    next_order = int(max_order_res.scalar_one())
+
+    created: list[ProjectDesign] = []
+    for f in files:
+        raw = await f.read()
+        if len(raw) > 5 * 1024 * 1024:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"设计稿「{f.filename or '未命名'}」超过 5MB 限制",
+            )
+        try:
+            _, source_hash, png_bytes, width, height = normalize_design_image(raw)
+            target = get_nas_deconstruct_asset_path(user.ldap_username, proj.id, "sources", source_hash)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+        if not target.exists():
+            atomic_write_bytes(target, png_bytes)
+
+        next_order += 1
+        stem = Path(f.filename or f"设计稿_{next_order}").stem.strip() or f"设计稿_{next_order}"
+        row = ProjectDesign(
+            project_id=proj.id,
+            page_id=pg.id,
+            name=stem[:120],
+            image_hash=source_hash,
+            width=width,
+            height=height,
+            sort_order=next_order,
+        )
+        db.add(row)
+        created.append(row)
+
+    await db.commit()
+    for row in created:
+        await db.refresh(row)
+    return [_serialize_project_design(d) for d in created]
+
+
+@app.get("/api/pages/{page_id}/designs/{design_id}/image")
+async def get_page_design_image(
+    page_id: str,
+    design_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj, pg = await _require_owned_page(db, page_id, user)
+    design = await db.get(ProjectDesign, design_id)
+    if not design or design.page_id != pg.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿不存在")
+    path = get_nas_deconstruct_asset_path(user.ldap_username, proj.id, "sources", design.image_hash)
+    if not path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿原图文件缺失")
+    return FileResponse(
+        path,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
+
+
+@app.patch("/api/pages/{page_id}/designs/{design_id}", response_model=ProjectDesignOut)
+async def rename_page_design(
+    page_id: str,
+    design_id: str,
+    body: ProjectDesignRename,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    _, pg = await _require_owned_page(db, page_id, user)
+    design = await db.get(ProjectDesign, design_id)
+    if not design or design.page_id != pg.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿不存在")
+    design.name = body.name.strip()
+    await db.commit()
+    await db.refresh(design)
+    return _serialize_project_design(design)
+
+
+@app.delete("/api/pages/{page_id}/designs/{design_id}")
+async def delete_page_design(
+    page_id: str,
+    design_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    _, pg = await _require_owned_page(db, page_id, user)
+    design = await db.get(ProjectDesign, design_id)
+    if not design or design.page_id != pg.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿不存在")
+    await db.delete(design)
+    await db.commit()
+    return {"ok": True, "deleted_id": design_id}
+
+
+@app.get("/api/pages/{page_id}/runs", response_model=list[RunOut])
+async def list_page_runs(
+    page_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    _, pg = await _require_owned_page(db, page_id, user)
+    res = await db.execute(
+        select(Run)
+        .options(selectinload(Run.events))
+        .where(Run.page_id == pg.id)
+        .order_by(Run.created_at.asc())
+    )
+    return [_serialize_run(r) for r in res.scalars().all()]
+
+
+@app.post("/api/pages/{page_id}/runs", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED)
+async def create_page_run(
+    page_id: str,
+    body: RunCreate,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj, pg = await _require_owned_page(db, page_id, user)
+    run = await run_manager.start_run(
+        db=db,
+        user_ldap=user.ldap_username,
+        project_id=proj.id,
+        page_id=pg.id,
+        prompt=body.prompt,
+        element_ids=body.element_ids,
+        mode=body.mode,
+        viewport_width=body.viewport_width,
+        viewport_height=body.viewport_height,
+        base_version=body.base_version,
+        auto_match_elements=body.auto_match_elements,
+        profile_id=body.profile_id,
+        private_assets=[pa.model_dump() for pa in body.private_assets],
+        reference_image_hash=body.reference_image_hash,
+        reference_image_hashes=body.reference_image_hashes,
+        source_page_ids=body.source_page_ids,
+        target_components=[tc.model_dump() for tc in body.target_components],
+    )
+    res = await db.execute(
+        select(Run).options(selectinload(Run.events)).where(Run.id == run.id)
+    )
+    return _serialize_run(res.scalar_one())
+
+
+@app.post("/api/pages/{page_id}/sfs-runs", response_model=SfsRunOut, status_code=status.HTTP_202_ACCEPTED)
+async def create_page_sfs_run(
+    page_id: str,
+    source: str = Form("latest"),
+    version_num: Optional[int] = Form(None),
+    include_session: bool = Form(False),
+    instruction: str = Form(""),
+    files: Optional[list[UploadFile]] = File(None),
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj, pg = await _require_owned_page(db, page_id, user)
+    uploaded_files: list[tuple[str, bytes]] = []
+    if files:
+        for f in files:
+            raw = await f.read()
+            if raw:
+                uploaded_files.append((f.filename or "index.html", raw))
+    effective_ver = version_num if version_num is not None else (pg.current_version or None)
+    sfs_run = await sfs_manager.start_run(
+        db=db,
+        user_ldap=user.ldap_username,
+        project_id=proj.id,
+        page_id=pg.id,
+        source=source,
+        version_num=effective_ver,
+        include_session=include_session,
+        instruction=instruction,
+        files=uploaded_files or None,
+    )
+    res = await db.execute(
+        select(SfsRun).options(selectinload(SfsRun.events)).where(SfsRun.id == sfs_run.id)
+    )
+    return _serialize_sfs_run(res.scalar_one())
+
+
+@app.post("/api/pages/{page_id}/import-html", response_model=ImportHtmlOut, status_code=status.HTTP_201_CREATED)
+async def import_page_html(
+    page_id: str,
+    body: ImportHtmlRequest,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj, pg = await _require_owned_page(db, page_id, user)
+    if pg.is_running:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="当前页面 AI 任务运行中，无法导入 HTML，请等待任务完成或先停止任务",
+        )
+    validation = validate_html_artifact(
+        body.html,
+        asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, proj.id, h),
+    )
+    if not validation.ok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="导入的 HTML 校验未通过：" + "；".join(validation.errors),
+        )
+    max_ver_res = await db.execute(
+        select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
+            ProjectVersion.page_id == pg.id
+        )
+    )
+    next_ver = int(max_ver_res.scalar_one()) + 1
+    nas_path = commit_html_to_nas_version(
+        user.ldap_username, proj.id, next_ver, validation.normalized_html, page_id=pg.id
+    )
+    workdir = get_project_workdir(user.ldap_username, proj.id, page_id=pg.id)
+    atomic_write_text(workdir / "index.html", validation.normalized_html)
+
+    fname = Path(body.filename or "imported.html").name[:80]
+    ver_row = ProjectVersion(
+        project_id=proj.id,
+        page_id=pg.id,
+        version_num=next_ver,
+        parent_version=pg.baseline_version,
+        nas_path=str(nas_path),
+        referenced_hashes=json.dumps(validation.referenced_hashes),
+        run_id=None,
+        prompt_summary=f"手动导入 HTML：{fname}",
+    )
+    db.add(ver_row)
+    pg.current_version = next_ver
+    pg.baseline_version = next_ver
+    pg.pending_revert_note = None
+    pg.updated_at = utcnow()
+    proj.updated_at = utcnow()
+    await db.commit()
+    await db.refresh(pg)
+    await db.refresh(proj)
+    await db.refresh(ver_row)
+    pages = await _ensure_project_pages(db, proj)
+    return ImportHtmlOut(
+        project=_serialize_project(proj, pages),
+        page=_serialize_page(pg),
+        version=ProjectVersionOut(
+            id=ver_row.id,
+            project_id=ver_row.project_id,
+            page_id=ver_row.page_id,
+            version_num=ver_row.version_num,
+            parent_version=ver_row.parent_version,
+            referenced_hashes=validation.referenced_hashes,
+            run_id=None,
+            prompt_summary=ver_row.prompt_summary,
+            has_external_assets=len(validation.referenced_hashes) > 0,
+            created_at=_as_utc(ver_row.created_at) or ver_row.created_at,
+        ),
+        warnings=validation.warnings,
+    )
+
+
+@app.get("/api/pages/{page_id}/versions", response_model=list[ProjectVersionOut])
+async def list_page_versions(
+    page_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    _, pg = await _require_owned_page(db, page_id, user)
+    res = await db.execute(
+        select(ProjectVersion)
+        .where(ProjectVersion.page_id == pg.id)
+        .order_by(ProjectVersion.version_num.desc())
+    )
+    out: list[ProjectVersionOut] = []
+    for v in res.scalars().all():
+        try:
+            hashes = json.loads(v.referenced_hashes or "[]")
+        except Exception:
+            hashes = []
+        out.append(
+            ProjectVersionOut(
+                id=v.id,
+                project_id=v.project_id,
+                page_id=v.page_id,
+                version_num=v.version_num,
+                parent_version=getattr(v, "parent_version", 0),
+                referenced_hashes=hashes,
+                run_id=v.run_id,
+                prompt_summary=v.prompt_summary,
+                has_external_assets=len(hashes) > 0,
+                created_at=v.created_at,
+            )
+        )
+    return out
+
+
+@app.get("/api/pages/{page_id}/versions/{version_num}/preview", response_class=HTMLResponse)
+async def preview_page_version(
+    page_id: str,
+    version_num: int,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj, pg = await _require_owned_page(db, page_id, user)
+    res = await db.execute(
+        select(ProjectVersion).where(
+            ProjectVersion.page_id == pg.id,
+            ProjectVersion.version_num == version_num,
+        )
+    )
+    ver = res.scalar_one_or_none()
+    if not ver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+    try:
+        html = read_nas_version_html(user.ldap_username, proj.id, version_num, page_id=pg.id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
+    hashes = json.loads(ver.referenced_hashes or "[]")
+    inlined_html = build_preview_html(
+        html,
+        hashes,
+        asset_resolver=lambda h: resolve_project_asset_image_path(
+            user.ldap_username, proj.id, h, variant="display"
+        ),
+    )
+    return HTMLResponse(content=inject_pf_ids(inlined_html))
+
+
+@app.post("/api/pages/{page_id}/versions/{version_num}/visual-patch", response_model=ImportHtmlOut)
+async def apply_page_version_visual_patch(
+    page_id: str,
+    version_num: int,
+    body: VisualPatchRequest,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj, pg = await _require_owned_page(db, page_id, user)
+    if pg.is_running:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="AI 任务运行中禁止保存可视化微调，请等待任务完成或先停止任务",
+        )
+    res = await db.execute(
+        select(ProjectVersion).where(
+            ProjectVersion.page_id == pg.id,
+            ProjectVersion.version_num == version_num,
+        )
+    )
+    ver = res.scalar_one_or_none()
+    if not ver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+
+    max_ver_res = await db.execute(
+        select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
+            ProjectVersion.page_id == pg.id
+        )
+    )
+    next_ver = int(max_ver_res.scalar_one()) + 1
+
+    prev_src_dir = get_nas_version_src_dir(user.ldap_username, proj.id, version_num, page_id=pg.id)
+    if not (prev_src_dir.is_dir() and (prev_src_dir / "index.html").is_file()):
+        legacy_src = get_nas_version_src_dir(user.ldap_username, proj.id, version_num, page_id=None)
+        if legacy_src.is_dir() and (legacy_src / "index.html").is_file():
+            prev_src_dir = legacy_src
+
+    if prev_src_dir.is_dir() and (prev_src_dir / "index.html").is_file():
+        next_src_dir = copy_nas_version_src(user.ldap_username, proj.id, version_num, next_ver, page_id=pg.id)
+        assert next_src_dir is not None
+        overrides_path = next_src_dir / "visual_overrides.js"
+        existing_js = overrides_path.read_text(encoding="utf-8", errors="replace") if overrides_path.exists() else ""
+        atomic_write_text(overrides_path, build_visual_overrides_script(body.patches, existing_js))
+        src_index_path = next_src_dir / "index.html"
+        src_index_html = ensure_visual_overrides_script_tag(src_index_path.read_text(encoding="utf-8", errors="replace"))
+        atomic_write_text(src_index_path, src_index_html)
+        bundled_html, _ = bundle_local_workspace_html(src_index_html, next_src_dir)
+        validation = validate_html_artifact(
+            bundled_html,
+            asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, proj.id, h),
+        )
+        if not validation.ok:
+            import shutil as _shutil
+            _shutil.rmtree(next_src_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="可视化微调回写校验未通过：" + "；".join(validation.errors),
+            )
+        nas_path = commit_html_to_nas_version(
+            user.ldap_username, proj.id, next_ver, validation.normalized_html, page_id=pg.id
+        )
+        sync_baseline_to_workdir(user.ldap_username, proj.id, next_ver, page_id=pg.id)
+    else:
+        try:
+            raw_html = read_nas_version_html(user.ldap_username, proj.id, version_num, page_id=pg.id)
+        except FileNotFoundError:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
+        patched_html = apply_visual_patches(raw_html, body.patches)
+        validation = validate_html_artifact(
+            patched_html,
+            asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, proj.id, h),
+        )
+        if not validation.ok:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="可视化微调回写校验未通过：" + "；".join(validation.errors),
+            )
+        nas_path = commit_html_to_nas_version(
+            user.ldap_username, proj.id, next_ver, validation.normalized_html, page_id=pg.id
+        )
+        workdir = get_project_workdir(user.ldap_username, proj.id, page_id=pg.id)
+        atomic_write_text(workdir / "index.html", validation.normalized_html)
+
+    summary_txt = body.summary.strip() or f"可视化拖拽微调（基于 V{version_num}，修改 {len(body.patches)} 处控件）"
+    ver_row = ProjectVersion(
+        project_id=proj.id,
+        page_id=pg.id,
+        version_num=next_ver,
+        parent_version=version_num,
+        nas_path=str(nas_path),
+        referenced_hashes=json.dumps(validation.referenced_hashes),
+        run_id=None,
+        prompt_summary=summary_txt[:240],
+    )
+    db.add(ver_row)
+    pg.current_version = next_ver
+    pg.baseline_version = next_ver
+    pg.pending_revert_note = (
+        f"用户在画布中对 V{version_num} 进行了可视化微调（{summary_txt}），"
+        f"已保存为最新基准 V{next_ver}（见 <style id=\"pf-visual-overrides\"> 与 DOM 更新），"
+        f"请保留这些位置/尺寸/文案调整并继续后续迭代。"
+    )
+    pg.updated_at = utcnow()
+    proj.updated_at = utcnow()
+    await db.commit()
+    await db.refresh(pg)
+    await db.refresh(proj)
+    await db.refresh(ver_row)
+    pages = await _ensure_project_pages(db, proj)
+    return ImportHtmlOut(
+        project=_serialize_project(proj, pages),
+        page=_serialize_page(pg),
+        version=ProjectVersionOut(
+            id=ver_row.id,
+            project_id=ver_row.project_id,
+            page_id=ver_row.page_id,
+            version_num=ver_row.version_num,
+            parent_version=ver_row.parent_version,
+            referenced_hashes=validation.referenced_hashes,
+            run_id=None,
+            prompt_summary=ver_row.prompt_summary,
+            has_external_assets=len(validation.referenced_hashes) > 0,
+            created_at=_as_utc(ver_row.created_at) or ver_row.created_at,
+        ),
+        warnings=validation.warnings,
+    )
+
+
+@app.post("/api/pages/{page_id}/baseline", response_model=PageOut)
+async def set_page_baseline(
+    page_id: str,
+    body: SetBaselineRequest,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj, pg = await _require_owned_page(db, page_id, user)
+    if pg.is_running:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="AI 任务运行中，无法切换基线版本",
+        )
+    res = await db.execute(
+        select(ProjectVersion).where(
+            ProjectVersion.page_id == pg.id,
+            ProjectVersion.version_num == body.version_num,
+        )
+    )
+    ver = res.scalar_one_or_none()
+    if not ver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{body.version_num} 不存在")
+    restore_workdir_from_version(user.ldap_username, proj.id, body.version_num, page_id=pg.id)
+    pg.baseline_version = body.version_num
+    if body.version_num < pg.current_version:
+        pg.pending_revert_note = (
+            f"用户主动将当前基线从 V{pg.current_version} 回滚至历史版本 V{body.version_num} 继续修改。"
+            f"磁盘上的代码已还原为 V{body.version_num}，请以此作为唯一事实代码基准。"
+        )
+    else:
+        pg.pending_revert_note = None
+    pg.updated_at = utcnow()
+    await db.commit()
+    await db.refresh(pg)
+    return _serialize_page(pg)
+
+
+@app.get("/api/pages/{page_id}/versions/{version_num}/export")
+async def export_page_version_offline(
+    page_id: str,
+    version_num: int,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj, pg = await _require_owned_page(db, page_id, user)
+    res = await db.execute(
+        select(ProjectVersion).where(
+            ProjectVersion.page_id == pg.id,
+            ProjectVersion.version_num == version_num,
+        )
+    )
+    ver = res.scalar_one_or_none()
+    if not ver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+    html = read_nas_version_html(user.ldap_username, proj.id, version_num, page_id=pg.id)
+    hashes = json.loads(ver.referenced_hashes or "[]")
+    export_title = f"{proj.name}_{pg.name}" if pg.page_type == "screen" else f"{proj.name}_联调原型"
+    data, media_type, filename = build_offline_export_package(
+        html,
+        export_title,
+        version_num,
+        hashes,
+        asset_resolver=lambda h: resolve_project_asset_image_path(
+            user.ldap_username, proj.id, h, variant="display"
         ),
     )
     encoded = quote(filename)

@@ -47,7 +47,9 @@ class AgentRunContext:
     extra_prompt: str = ""
     target_components: list[dict] = field(default_factory=list)
     task_kind: str = "prototype"
-    # --- Phase 4 Dual-Track Multi-Screen Harness context ---
+    # --- Phase 4 v2.0 Page & Multi-Screen Flow Harness context ---
+    page_id: str = ""
+    page_type: Literal["screen", "flow"] = "screen"
     generation_mode: Literal["single_page", "multi_screen"] = "single_page"
     project_design_count: int = 0
     has_modular_src: bool = False

@@ -67,16 +67,31 @@ def atomic_write_text(path: Path, content: str) -> None:
 # Local SSD Fixed Workspace: /data/work/<user_ldap>/<project_id>/
 # Fixed per-project cwd guarantees CC/DSH --resume session_id hits 100%
 # ---------------------------------------------------------------------------
-def get_project_workdir(user_ldap: str, project_id: str) -> Path:
+def slugify_page_name(name: str, fallback: str = "page") -> str:
+    """Generate a filesystem- & CSS-safe ASCII slug from a Page name."""
+    raw = (name or "").strip().lower()
+    ascii_part = re.sub(r"[^a-z0-9]+", "_", raw).strip("_")
+    if ascii_part and len(ascii_part) >= 2:
+        return ascii_part[:40]
+    short_hash = hashlib.sha1((name or fallback).encode("utf-8")).hexdigest()[:6]
+    base = re.sub(r"[^a-z0-9]+", "_", fallback.lower()).strip("_") or "page"
+    return f"{base}_{short_hash}"[:48]
+
+
+def get_project_workdir(user_ldap: str, project_id: str, page_id: Optional[str] = None) -> Path:
     u = _assert_safe_segment(user_ldap, "user_ldap")
     p = _assert_safe_segment(project_id, "project_id")
-    work = _assert_within(settings.work_path, settings.work_path / u / p)
+    if page_id:
+        pg = _assert_safe_segment(page_id, "page_id")
+        work = _assert_within(settings.work_path, settings.work_path / u / p / "pages" / pg)
+    else:
+        work = _assert_within(settings.work_path, settings.work_path / u / p)
     work.mkdir(parents=True, exist_ok=True)
     return work
 
 
-def get_project_sessions_dir(user_ldap: str, project_id: str) -> Path:
-    d = get_project_workdir(user_ldap, project_id) / ".context" / "sessions"
+def get_project_sessions_dir(user_ldap: str, project_id: str, page_id: Optional[str] = None) -> Path:
+    d = get_project_workdir(user_ldap, project_id, page_id=page_id) / ".context" / "sessions"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -330,41 +345,57 @@ def save_immutable_element_svg(raw_bytes: bytes) -> tuple[str, Path, int, int, i
     return sha, target, width, height, len(svg_bytes)
 
 
-def get_nas_project_versions_dir(user_ldap: str, project_id: str) -> Path:
+def get_nas_project_versions_dir(
+    user_ldap: str, project_id: str, page_id: Optional[str] = None
+) -> Path:
     u = _assert_safe_segment(user_ldap, "user_ldap")
     p = _assert_safe_segment(project_id, "project_id")
-    d = _assert_within(settings.nas_path, settings.nas_path / "workspaces" / u / p / "versions")
+    if page_id:
+        pg = _assert_safe_segment(page_id, "page_id")
+        d = _assert_within(settings.nas_path, settings.nas_path / "workspaces" / u / p / "pages" / pg / "versions")
+    else:
+        d = _assert_within(settings.nas_path, settings.nas_path / "workspaces" / u / p / "versions")
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
-def get_nas_version_html_path(user_ldap: str, project_id: str, version_num: int) -> Path:
+def get_nas_version_html_path(
+    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str] = None
+) -> Path:
     if version_num < 1:
         raise ValueError("版本号必须 >= 1")
-    vdir = get_nas_project_versions_dir(user_ldap, project_id)
+    vdir = get_nas_project_versions_dir(user_ldap, project_id, page_id=page_id)
     return _assert_within(vdir, vdir / f"v{version_num}" / "index.html")
 
 
-def read_nas_version_html(user_ldap: str, project_id: str, version_num: int) -> str:
-    path = get_nas_version_html_path(user_ldap, project_id, version_num)
+def read_nas_version_html(
+    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str] = None
+) -> str:
+    path = get_nas_version_html_path(user_ldap, project_id, version_num, page_id=page_id)
+    if not path.exists() and page_id:
+        legacy = get_nas_version_html_path(user_ldap, project_id, version_num, page_id=None)
+        if legacy.exists():
+            path = legacy
     if not path.exists():
         raise FileNotFoundError(f"版本 V{version_num} 产物文件不存在")
     return path.read_text(encoding="utf-8")
 
 
 def commit_html_to_nas_version(
-    user_ldap: str, project_id: str, version_num: int, html_content: str
+    user_ldap: str, project_id: str, version_num: int, html_content: str, page_id: Optional[str] = None
 ) -> Path:
     """Atomically write validated HTML into immutable NAS version snapshot."""
-    target = get_nas_version_html_path(user_ldap, project_id, version_num)
+    target = get_nas_version_html_path(user_ldap, project_id, version_num, page_id=page_id)
     atomic_write_text(target, html_content)
     return target
 
 
-def get_nas_version_src_dir(user_ldap: str, project_id: str, version_num: int) -> Path:
+def get_nas_version_src_dir(
+    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str] = None
+) -> Path:
     if version_num < 1:
         raise ValueError("版本号必须 >= 1")
-    vdir = get_nas_project_versions_dir(user_ldap, project_id)
+    vdir = get_nas_project_versions_dir(user_ldap, project_id, page_id=page_id)
     return _assert_within(vdir, vdir / f"v{version_num}" / "src")
 
 
@@ -409,10 +440,10 @@ def _copy_tree_filtered(src_root: Path, dst_root: Path) -> None:
 
 
 def commit_workspace_src_to_nas_version(
-    user_ldap: str, project_id: str, version_num: int, workdir: Path
+    user_ldap: str, project_id: str, version_num: int, workdir: Path, page_id: Optional[str] = None
 ) -> Path:
     """Atomically snapshot modular multi-screen source tree to NAS versions/v{N}/src/."""
-    dst = get_nas_version_src_dir(user_ldap, project_id, version_num)
+    dst = get_nas_version_src_dir(user_ldap, project_id, version_num, page_id=page_id)
     dst.parent.mkdir(parents=True, exist_ok=True)
     staging = dst.parent / f".tmp_src_{os.getpid()}_{version_num}"
     if staging.exists():
@@ -425,36 +456,48 @@ def commit_workspace_src_to_nas_version(
 
 
 def copy_nas_version_src(
-    user_ldap: str, project_id: str, from_version: int, to_version: int
+    user_ldap: str, project_id: str, from_version: int, to_version: int, page_id: Optional[str] = None
 ) -> Optional[Path]:
     """Copy versions/v{from}/src/ -> versions/v{to}/src/ if modular sources exist."""
-    src = get_nas_version_src_dir(user_ldap, project_id, from_version)
+    src = get_nas_version_src_dir(user_ldap, project_id, from_version, page_id=page_id)
+    if not (src.is_dir() and (src / "index.html").is_file()) and page_id:
+        legacy_src = get_nas_version_src_dir(user_ldap, project_id, from_version, page_id=None)
+        if legacy_src.is_dir() and (legacy_src / "index.html").is_file():
+            src = legacy_src
     if not (src.is_dir() and (src / "index.html").is_file()):
         return None
-    return commit_workspace_src_to_nas_version(user_ldap, project_id, to_version, src)
+    return commit_workspace_src_to_nas_version(user_ldap, project_id, to_version, src, page_id=page_id)
 
 
-def sync_baseline_to_workdir(user_ldap: str, project_id: str, baseline_version: int) -> Path:
+def sync_baseline_to_workdir(
+    user_ldap: str, project_id: str, baseline_version: int, page_id: Optional[str] = None
+) -> Path:
     """
     Synchronize NAS baseline version into fixed local SSD workdir before running.
     - Multi-screen versions with `versions/v{N}/src/` restore the full modular source tree.
     - Single-page / legacy versions restore `versions/v{N}/index.html` only (Phase 3 behavior).
     """
-    workdir = get_project_workdir(user_ldap, project_id)
+    workdir = get_project_workdir(user_ldap, project_id, page_id=page_id)
     _clear_workdir_sources(workdir)
     if baseline_version > 0:
-        nas_src = get_nas_version_src_dir(user_ldap, project_id, baseline_version)
+        nas_src = get_nas_version_src_dir(user_ldap, project_id, baseline_version, page_id=page_id)
+        if not (nas_src.is_dir() and (nas_src / "index.html").is_file()) and page_id:
+            legacy_src = get_nas_version_src_dir(user_ldap, project_id, baseline_version, page_id=None)
+            if legacy_src.is_dir() and (legacy_src / "index.html").is_file():
+                nas_src = legacy_src
         if nas_src.is_dir() and (nas_src / "index.html").is_file():
             _copy_tree_filtered(nas_src, workdir)
         else:
-            nas_html = read_nas_version_html(user_ldap, project_id, baseline_version)
+            nas_html = read_nas_version_html(user_ldap, project_id, baseline_version, page_id=page_id)
             atomic_write_text(workdir / "index.html", nas_html)
     return workdir
 
 
-def restore_workdir_from_version(user_ldap: str, project_id: str, version_num: int) -> None:
+def restore_workdir_from_version(
+    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str] = None
+) -> None:
     """Restore local workdir index.html back to previous good version on error/timeout/revert."""
-    sync_baseline_to_workdir(user_ldap, project_id, version_num)
+    sync_baseline_to_workdir(user_ldap, project_id, version_num, page_id=page_id)
 
 
 def get_nas_deconstruct_dir(
@@ -604,6 +647,108 @@ def _write_ai_reference_copy(src_png: Path, dst_png: Path, max_edge: int = REFER
         return orig_w, orig_h, ai_w, ai_h
 
 
+_ASSET_HASH_SCAN_RE = re.compile(r"(?:\./|/)assets/([a-f0-9]{64})\.(?:png|svg)", re.IGNORECASE)
+
+
+def scan_asset_hashes_in_dir(root_dir: Path) -> list[str]:
+    """Scan all .html/.css/.js files under root_dir for ./assets/<sha256>.(png|svg) references."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for f in sorted(root_dir.rglob("*")):
+        if not f.is_file() or f.suffix.lower() not in (".html", ".htm", ".css", ".js"):
+            continue
+        try:
+            text = f.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        for m in _ASSET_HASH_SCAN_RE.finditer(text):
+            h = m.group(1).lower()
+            if h not in seen:
+                seen.add(h)
+                found.append(h)
+    return found
+
+
+def prepare_flow_source_snapshot(
+    user_ldap: str,
+    project_id: str,
+    flow_page_id: str,
+    source_pages: list[dict],
+) -> tuple[list[dict], list[str]]:
+    """
+    Mount selected screen pages into <flow_workdir>/.context/source_pages/<slug>/
+    (preferring modular `src/` if available, falling back to single-file `index.html`),
+    and automatically scan all referenced `./assets/<sha256>.(png|svg)` hashes for silent inheritance.
+    """
+    workdir = get_project_workdir(user_ldap, project_id, page_id=flow_page_id)
+    src_pages_root = workdir / ".context" / "source_pages"
+    if src_pages_root.exists():
+        shutil.rmtree(src_pages_root, ignore_errors=True)
+    src_pages_root.mkdir(parents=True, exist_ok=True)
+
+    mounted: list[dict] = []
+    inherited_hashes: list[str] = []
+    seen_hashes: set[str] = set()
+    used_slugs: set[str] = set()
+
+    for idx, sp in enumerate(source_pages, start=1):
+        sp_id = sp["page_id"]
+        sp_name = sp.get("name") or f"页面 {idx}"
+        sp_ver = int(sp.get("version_num") or 0)
+        if sp_ver < 1:
+            continue
+        base_slug = sp.get("slug") or slugify_page_name(sp_name, fallback=f"page_{idx}")
+        slug = base_slug
+        suffix = 2
+        while slug in used_slugs:
+            slug = f"{base_slug}_{suffix}"
+            suffix += 1
+        used_slugs.add(slug)
+
+        target_dir = src_pages_root / slug
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+        nas_src = get_nas_version_src_dir(user_ldap, project_id, sp_ver, page_id=sp_id)
+        if not (nas_src.is_dir() and (nas_src / "index.html").is_file()):
+            legacy_src = get_nas_version_src_dir(user_ldap, project_id, sp_ver, page_id=None)
+            if legacy_src.is_dir() and (legacy_src / "index.html").is_file():
+                nas_src = legacy_src
+
+        if nas_src.is_dir() and (nas_src / "index.html").is_file():
+            _copy_tree_filtered(nas_src, target_dir)
+            source_kind = "modular_src"
+        else:
+            html_content = read_nas_version_html(user_ldap, project_id, sp_ver, page_id=sp_id)
+            atomic_write_text(target_dir / "index.html", html_content)
+            source_kind = "single_html"
+
+        rel_files = sorted(
+            f".context/source_pages/{slug}/{p.relative_to(target_dir).as_posix()}"
+            for p in target_dir.rglob("*")
+            if p.is_file()
+        )
+        page_hashes = scan_asset_hashes_in_dir(target_dir)
+        for h in page_hashes:
+            if h not in seen_hashes:
+                seen_hashes.add(h)
+                inherited_hashes.append(h)
+
+        mounted.append(
+            {
+                "page_id": sp_id,
+                "name": sp_name,
+                "slug": slug,
+                "version_num": sp_ver,
+                "source_kind": source_kind,
+                "root_path": f".context/source_pages/{slug}",
+                "files": rel_files,
+                "asset_hashes": page_hashes,
+            }
+        )
+
+    return mounted, inherited_hashes
+
+
 def prepare_run_element_snapshot(
     user_ldap: str,
     project_id: str,
@@ -611,6 +756,9 @@ def prepare_run_element_snapshot(
     elements: Iterable[dict],
     reference_image_hash: Optional[str] = None,
     reference_images: Optional[list[dict]] = None,
+    page_id: Optional[str] = None,
+    source_pages: Optional[list[dict]] = None,
+    inherited_asset_hashes: Optional[list[str]] = None,
 ) -> tuple[Path, dict]:
     """
     Snapshot selected elements (shared PNG/SVG or project-private crops) and reference designs into:
@@ -619,7 +767,7 @@ def prepare_run_element_snapshot(
       <workdir>/.context/elements/ref_01.png, ref_02.png, ...
     Isolated from subsequent edits or soft-deletes in the shared library.
     """
-    workdir = get_project_workdir(user_ldap, project_id)
+    workdir = get_project_workdir(user_ldap, project_id, page_id=page_id)
     ctx_dir = workdir / ".context" / "elements"
     if ctx_dir.exists():
         shutil.rmtree(ctx_dir, ignore_errors=True)
@@ -704,9 +852,49 @@ def prepare_run_element_snapshot(
     if mounted_refs:
         manifest["reference_images"] = mounted_refs
 
+    if source_pages:
+        manifest["source_pages"] = source_pages
+
+    if inherited_asset_hashes:
+        already_mounted = {str(it.get("image_hash") or "").lower() for it in manifest_items if it.get("image_hash")}
+        inherited_entries: list[dict] = []
+        for h in inherited_asset_hashes:
+            hl = (h or "").strip().lower()
+            if not hl or not _SAFE_HASH_RE.match(hl) or hl in already_mounted:
+                continue
+            src_asset, file_ext = resolve_project_asset_image_path_and_ext(user_ldap, project_id, hl)
+            if not src_asset.exists():
+                continue
+            dst_asset = ctx_dir / f"{hl}.{file_ext}"
+            shutil.copyfile(src_asset, dst_asset)
+            already_mounted.add(hl)
+            inherited_entries.append(
+                {
+                    "image_hash": hl,
+                    "file_ext": file_ext,
+                    "local_path": f".context/elements/{hl}.{file_ext}",
+                    "export_asset_path": f"./assets/{hl}.{file_ext}",
+                }
+            )
+        if inherited_entries:
+            manifest["inherited_assets"] = inherited_entries
+
     manifest_path = ctx_dir / "manifest.json"
     atomic_write_text(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2))
     return manifest_path, manifest
+
+
+def delete_page_storage(user_ldap: str, project_id: str, page_id: str) -> None:
+    """Clean up local SSD workdir and NAS versions for a deleted single Page without touching other pages."""
+    u = _assert_safe_segment(user_ldap, "user_ldap")
+    p = _assert_safe_segment(project_id, "project_id")
+    pg = _assert_safe_segment(page_id, "page_id")
+    work = _assert_within(settings.work_path, settings.work_path / u / p / "pages" / pg)
+    nas = _assert_within(settings.nas_path, settings.nas_path / "workspaces" / u / p / "pages" / pg)
+    if work.exists():
+        shutil.rmtree(work, ignore_errors=True)
+    if nas.exists():
+        shutil.rmtree(nas, ignore_errors=True)
 
 
 def delete_project_storage(user_ldap: str, project_id: str) -> None:

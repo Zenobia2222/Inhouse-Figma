@@ -336,7 +336,9 @@ async def test_us03_us04_us08_shared_elements_permissions_soft_delete_and_zip_ex
         assert (await c_b.delete(f"/api/elements/{eid}")).status_code == 403
 
         # User A generates a prototype referencing this element PNG
-        pid = (await c_a.post("/api/projects", json={"name": "含图元导出测试"})).json()["id"]
+        prj_a = (await c_a.post("/api/projects", json={"name": "含图元导出测试"})).json()
+        pid = prj_a["id"]
+        page_id_a = next(pg["id"] for pg in prj_a["pages"] if pg["page_type"] == "screen")
         html_with_img = (
             "<!DOCTYPE html><html><head><meta charset='UTF-8'><title>WithAsset</title></head>"
             f"<body><h1>企业级图元展示原型 Demo</h1><img src='./assets/{img_hash}.png' alt='badge'/></body></html>"
@@ -351,7 +353,7 @@ async def test_us03_us04_us08_shared_elements_permissions_soft_delete_and_zip_ex
                 await asyncio.sleep(0.05)
 
         # Verify .context/elements/manifest.json snapshot was written for Agent
-        manifest_file = TEST_ROOT / "work" / "zhangsan" / pid / ".context" / "elements" / "manifest.json"
+        manifest_file = TEST_ROOT / "work" / "zhangsan" / pid / "pages" / page_id_a / ".context" / "elements" / "manifest.json"
         assert manifest_file.exists()
         mdata = json.loads(manifest_file.read_text(encoding="utf-8"))
         assert mdata["elements"][0]["image_hash"] == img_hash
@@ -383,7 +385,9 @@ async def test_us03_us04_us08_shared_elements_permissions_soft_delete_and_zip_ex
 async def test_us05_us06_validation_gate_rollback_revert_and_timeout():
     client = await _login_client("zhangsan")
     try:
-        pid = (await client.post("/api/projects", json={"name": "校验回滚与Revert测试"})).json()["id"]
+        prj_b = (await client.post("/api/projects", json={"name": "校验回滚与Revert测试"})).json()
+        pid = prj_b["id"]
+        page_id_b = next(pg["id"] for pg in prj_b["pages"] if pg["page_type"] == "screen")
 
         # 1. Valid V1 (no external assets -> single HTML offline export)
         r1 = SlowMockRunner(delay=0.05, html="<!DOCTYPE html><html><head><title>V1</title></head><body><h1>VERSION_ONE</h1></body></html>")
@@ -421,7 +425,7 @@ async def test_us05_us06_validation_gate_rollback_revert_and_timeout():
 
         p_after_bad = (await client.get(f"/api/projects/{pid}")).json()
         assert p_after_bad["current_version"] == 1
-        assert "VERSION_ONE" in (TEST_ROOT / "work" / "zhangsan" / pid / "index.html").read_text(encoding="utf-8")
+        assert "VERSION_ONE" in (TEST_ROOT / "work" / "zhangsan" / pid / "pages" / page_id_b / "index.html").read_text(encoding="utf-8")
 
         # 3. Valid V2
         r2 = SlowMockRunner(delay=0.05, html="<!DOCTYPE html><html><head><title>V2</title></head><body><h1>VERSION_TWO</h1></body></html>")
@@ -438,7 +442,7 @@ async def test_us05_us06_validation_gate_rollback_revert_and_timeout():
         assert rev["baseline_version"] == 1
         assert rev["session_id"] == orig_session
         assert rev["pending_revert_note"] and "V1" in rev["pending_revert_note"]
-        assert "VERSION_ONE" in (TEST_ROOT / "work" / "zhangsan" / pid / "index.html").read_text(encoding="utf-8")
+        assert "VERSION_ONE" in (TEST_ROOT / "work" / "zhangsan" / pid / "pages" / page_id_b / "index.html").read_text(encoding="utf-8")
 
         # 5. Iterate from reverted baseline -> runner sees preserved session_id + revert anchor -> commits V3
         r3 = SlowMockRunner(delay=0.05, html="<!DOCTYPE html><html><head><title>V3</title></head><body><h1>VERSION_THREE</h1></body></html>")
@@ -468,7 +472,7 @@ async def test_us05_us06_validation_gate_rollback_revert_and_timeout():
                 runs = (await client.get(f"/api/projects/{pid}/runs")).json()
                 t_run = [x for x in runs if x["id"] == run_t["id"]][0]
                 assert t_run["status"] == "timeout"
-                assert "VERSION_THREE" in (TEST_ROOT / "work" / "zhangsan" / pid / "index.html").read_text(encoding="utf-8")
+                assert "VERSION_THREE" in (TEST_ROOT / "work" / "zhangsan" / pid / "pages" / page_id_b / "index.html").read_text(encoding="utf-8")
         finally:
             settings.run_timeout_seconds = old_timeout
     finally:
