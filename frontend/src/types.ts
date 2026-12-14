@@ -55,12 +55,7 @@ export interface ModelProbeOut {
   message: string
 }
 
-export type ShellTheme =
-  | 'geist-light'
-  | 'figma-light'
-  | 'carbon-warm'
-  | 'clinical-dark'
-  | 'linear-dark'
+export type ShellTheme = 'light' | 'dark'
 
 export type ShellLayout =
   | 'floating-figma'
@@ -102,10 +97,15 @@ export const VIEWPORT_PRESETS: ViewportSpec[] = [
   { id: 'mobile', label: '手机 390×844', width: 390, height: 844 },
 ]
 
-export interface Project {
+export type PageType = 'screen' | 'flow'
+
+export interface ProjectPage {
   id: string
-  owner_ldap: string
+  project_id: string
   name: string
+  slug: string
+  page_type: PageType
+  sort_order: number
   session_id: string | null
   current_version: number
   baseline_version: number
@@ -116,9 +116,25 @@ export interface Project {
   updated_at: string
 }
 
+export interface Project {
+  id: string
+  owner_ldap: string
+  name: string
+  session_id: string | null
+  current_version: number
+  baseline_version: number
+  pending_revert_note: string | null
+  is_running: boolean
+  active_run_id: string | null
+  pages: ProjectPage[]
+  created_at: string
+  updated_at: string
+}
+
 export interface ProjectVersion {
   id: string
   project_id: string
+  page_id?: string | null
   version_num: number
   parent_version: number
   referenced_hashes: string[]
@@ -130,6 +146,7 @@ export interface ProjectVersion {
 
 export interface ImportHtmlOut {
   project: Project
+  page?: ProjectPage | null
   version: ProjectVersion
   warnings: string[]
 }
@@ -170,6 +187,7 @@ export interface SharedElement {
   description: string
   image_hash: string
   image_url: string
+  file_ext?: string
   creator_ldap: string
   can_edit: boolean
   version: number
@@ -304,10 +322,12 @@ export type RunStatus = 'running' | 'success' | 'failed' | 'timeout' | 'cancelle
 export interface RunItem {
   id: string
   project_id: string
+  page_id?: string | null
   user_ldap: string
   prompt: string
   element_ids: string[]
   attached_elements: AttachedElementSnapshot[]
+  source_page_ids?: string[]
   baseline_version: number
   result_version: number | null
   status: RunStatus
@@ -331,6 +351,7 @@ export type SfsRunStatus = 'running' | 'success' | 'failed' | 'cancelled'
 export interface SfsRunItem {
   id: string
   project_id: string
+  page_id?: string | null
   source: SfsSource
   version_num: number | null
   include_session: boolean
@@ -373,4 +394,26 @@ export interface SketchStatusOut {
   imported_at?: string | null
   asset_count: number
   artboards: SketchArtboardSummary[]
+}
+
+export interface SketchDraftPromptOut {
+  prompt: string
+  artboard_name: string
+  used_reference_image: boolean
+  model_id: string
+  latency_ms: number
+  warnings: string[]
+}
+
+export interface ProjectDesign {
+  id: string
+  project_id: string
+  page_id?: string | null
+  name: string
+  image_hash: string
+  width: number
+  height: number
+  sort_order: number
+  image_url: string
+  created_at: string
 }

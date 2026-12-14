@@ -1,11 +1,12 @@
 import React, { useRef, useState } from 'react'
 import { AlertCircle, CheckCircle2, FileCode2, FileUp, Loader2, ShieldCheck, X } from 'lucide-react'
 import { api } from '../api'
-import type { ImportHtmlOut, Project } from '../types'
+import type { ImportHtmlOut, Project, ProjectPage } from '../types'
 
 interface ImportHtmlModalProps {
   open: boolean
   project: Project | null
+  activePage?: ProjectPage | null
   onClose: () => void
   onImported: (result: ImportHtmlOut) => void
 }
@@ -13,6 +14,7 @@ interface ImportHtmlModalProps {
 export const ImportHtmlModal: React.FC<ImportHtmlModalProps> = ({
   open,
   project,
+  activePage,
   onClose,
   onImported,
 }) => {
@@ -60,7 +62,9 @@ export const ImportHtmlModal: React.FC<ImportHtmlModalProps> = ({
     setSubmitting(true)
     setError(null)
     try {
-      const res = await api.importHtml(project.id, filename || 'imported.html', htmlContent)
+      const res = activePage
+        ? await api.importPageHtml(activePage.id, filename || 'imported.html', htmlContent)
+        : await api.importHtml(project.id, filename || 'imported.html', htmlContent)
       reset()
       onImported(res)
     } catch (err) {
@@ -82,7 +86,7 @@ export const ImportHtmlModal: React.FC<ImportHtmlModalProps> = ({
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-white truncate">导入已有 HTML 原型</h2>
               <p className="text-xs text-slate-400 truncate">
-                将本地单文件交互原型导入项目「{project.name}」，立即进入安全沙箱预览与 AI 连续迭代
+                将本地单文件交互原型导入「{project.name}{activePage ? ` / ${activePage.name}` : ''}」，立即进入安全沙箱预览与 AI 连续迭代
               </p>
             </div>
           </div>
@@ -156,7 +160,7 @@ export const ImportHtmlModal: React.FC<ImportHtmlModalProps> = ({
               导入后自动执行 PF-003 离线安全门禁校验
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed">
-              后端将校验 HTML 合法性并拦截外链 CDN 脚本/样式；通过后原子落盘为最新版本号（V{project.current_version + 1}）并同步至工作区，不消耗大模型额度，随后即可直接发指令让 AI 迭代修改。
+              后端将校验 HTML 合法性并拦截外链 CDN 脚本/样式；通过后原子落盘为最新版本号（V{(activePage?.current_version ?? project.current_version) + 1}）并同步至工作区，不消耗大模型额度，随后即可直接发指令让 AI 迭代修改。
             </p>
           </div>
 
@@ -191,7 +195,7 @@ export const ImportHtmlModal: React.FC<ImportHtmlModalProps> = ({
             ) : (
               <>
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                导入为 V{project.current_version + 1} 并继续迭代
+                导入为 V{(activePage?.current_version ?? project.current_version) + 1} 并继续迭代
               </>
             )}
           </button>

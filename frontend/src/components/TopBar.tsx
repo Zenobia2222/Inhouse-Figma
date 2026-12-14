@@ -1,25 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
-  Blocks,
-  Check,
-  ChevronDown,
   FileText,
   FileUp,
   FolderPlus,
   KeyRound,
-  LayoutTemplate,
-  Lock,
   LogOut,
-  Menu,
-  PanelRightClose,
-  PanelRightOpen,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings,
+  SlidersHorizontal,
   Sparkles,
+  Sun,
 } from 'lucide-react'
-import { getShellArchetypeMeta, SHELL_ARCHETYPES, SHELL_THEMES } from '../themes'
 import type {
   Project,
-  RuntimeConfig,
-  ShellLayout,
+  ProjectPage,
   ShellTheme,
   UserApiKeyStatus,
   UserInfo,
@@ -29,21 +25,19 @@ interface TopBarProps {
   user: UserInfo
   projects: Project[]
   activeProject: Project | null
-  runtimeConfig: RuntimeConfig | null
+  activePage: ProjectPage | null
   byokStatus: UserApiKeyStatus | null
-  shellLayout: ShellLayout
   shellTheme: ShellTheme
-  focusMode: boolean
+  sidebarOpen: boolean
+  onToggleSidebar: () => void
   onSelectProject: (id: string) => void
+  onSelectPage: (pageId: string) => void
   onCreateQuickProject: () => void
   onOpenImportHtml: () => void
   onOpenSfsGenerator: () => void
-  onOpenElements: () => void
-  onOpenPromptModal: () => void
   onOpenByokModal: () => void
-  onSelectArchetype: (layout: ShellLayout) => void
-  onSelectShellTheme: (theme: ShellTheme) => void
-  onToggleFocusMode: () => void
+  onOpenPromptModal: () => void
+  onToggleTheme: () => void
   onLogout: () => void
 }
 
@@ -51,212 +45,142 @@ export const TopBar: React.FC<TopBarProps> = ({
   user,
   projects,
   activeProject,
-  runtimeConfig,
+  activePage,
   byokStatus,
-  shellLayout,
   shellTheme,
-  focusMode,
+  sidebarOpen,
+  onToggleSidebar,
   onSelectProject,
+  onSelectPage,
   onCreateQuickProject,
   onOpenImportHtml,
   onOpenSfsGenerator,
-  onOpenElements,
-  onOpenPromptModal,
   onOpenByokModal,
-  onSelectArchetype,
-  onSelectShellTheme,
-  onToggleFocusMode,
+  onOpenPromptModal,
+  onToggleTheme,
   onLogout,
 }) => {
-  const [menuOpen, setMenuOpen] = useState(false)
-  const [labOpen, setLabOpen] = useState(false)
-  const menuRef = useRef<HTMLDivElement | null>(null)
-  const labRef = useRef<HTMLDivElement | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [userOpen, setUserOpen] = useState(false)
+  const settingsRef = useRef<HTMLDivElement | null>(null)
+  const userRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     const close = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false)
-      }
-      if (labRef.current && !labRef.current.contains(e.target as Node)) {
-        setLabOpen(false)
-      }
+      const target = e.target as Node
+      if (settingsRef.current && !settingsRef.current.contains(target)) setSettingsOpen(false)
+      if (userRef.current && !userRef.current.contains(target)) setUserOpen(false)
     }
     document.addEventListener('mousedown', close)
     return () => document.removeEventListener('mousedown', close)
   }, [])
 
+  const isActiveBusy = Boolean(activePage?.is_running ?? activeProject?.is_running)
   const keyConfigured = Boolean(byokStatus?.configured)
-  const lockedModel = byokStatus?.locked_model || runtimeConfig?.locked_model || 'claude-sonnet-4-6'
-  const currentArch = getShellArchetypeMeta(shellLayout)
-  const isSlim = shellLayout === 'split-v0'
-  const isFloating = shellLayout === 'floating-figma'
-  const isConsole = shellLayout === 'clinical-console'
-
-  const pillRadius = isFloating ? '9999px' : isConsole ? '2px' : 'var(--pf-radius-sm)'
+  const screenPages = (activeProject?.pages || []).filter((pg) => pg.page_type === 'screen')
+  const flowPages = (activeProject?.pages || []).filter((pg) => pg.page_type === 'flow')
 
   return (
     <header
-      className={`pf-panel shrink-0 border-b px-3.5 flex items-center justify-between gap-3 select-none z-30 ${
-        isSlim ? 'h-[44px]' : isConsole ? 'h-[46px]' : 'h-[50px]'
-      }`}
+      className="pf-panel h-11 px-3 border-b flex items-center justify-between gap-3 shrink-0 select-none z-30"
       style={{ borderColor: 'var(--pf-border)' }}
     >
-      {/* Left: Brand + File Menu + Project Switcher */}
-      <div className="flex items-center gap-2.5 min-w-0">
-        <div className="flex items-center gap-2 shrink-0">
-          <div
-            className={`${isSlim ? 'w-7 h-7' : 'w-8 h-8'} flex items-center justify-center`}
-            style={{
-              backgroundColor: 'var(--pf-primary-bg)',
-              color: 'var(--pf-primary-text)',
-              borderRadius: isFloating ? '9999px' : isConsole ? '2px' : 'var(--pf-radius-sm)',
-            }}
+      {/* Left: Sidebar Toggle + Brand + Project / Page Breadcrumb */}
+      <div className="flex items-center gap-2 min-w-0">
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          title={sidebarOpen ? '收起项目与页面栏' : '展开项目与页面栏'}
+          className="pf-btn-ghost w-7 h-7 flex items-center justify-center cursor-pointer shrink-0"
+        >
+          {sidebarOpen ? (
+            <PanelLeftClose className="w-4 h-4" />
+          ) : (
+            <PanelLeftOpen className="w-4 h-4" />
+          )}
+        </button>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span
+            className="w-6 h-6 rounded-md flex items-center justify-center shrink-0"
+            style={{ backgroundColor: 'var(--pf-primary-bg)', color: 'var(--pf-primary-text)' }}
           >
             <Sparkles className="w-3.5 h-3.5" />
-          </div>
-          <div className="hidden sm:block leading-tight">
-            <div className="text-[13px] font-semibold tracking-tight" style={{ color: 'var(--pf-text)' }}>
-              ProtoForge
-            </div>
-            {!isSlim && (
-              <div className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>
-                {isConsole ? 'CLINICAL PROTOTYPE CONSOLE' : '临床/工业级原型工作台'}
-              </div>
-            )}
-          </div>
+          </span>
+          <span className="text-xs font-semibold tracking-tight hidden sm:inline" style={{ color: 'var(--pf-text)' }}>
+            ProtoForge
+          </span>
         </div>
 
-        {/* File / Workspace Dropdown Menu */}
-        <div className="relative" ref={menuRef}>
-          <button
-            type="button"
-            onClick={() => setMenuOpen((o) => !o)}
-            className="pf-btn h-7 px-2 flex items-center gap-1 text-xs cursor-pointer whitespace-nowrap"
-            style={{ borderRadius: pillRadius }}
-          >
-            <Menu className="w-3.5 h-3.5" />
-            <ChevronDown className="w-3 h-3 opacity-70" />
-          </button>
+        <span className="h-4 w-px shrink-0" style={{ backgroundColor: 'var(--pf-border)' }} />
 
-          {menuOpen && (
-            <div className="pf-popover absolute left-0 top-9 w-52 p-1.5 z-50 space-y-0.5">
-              <div className="px-2.5 py-1 text-[10px] font-medium" style={{ color: 'var(--pf-text-muted)' }}>
-                项目与文件
-              </div>
-              <button
-                onClick={() => {
-                  setMenuOpen(false)
-                  onCreateQuickProject()
-                }}
-                className="pf-btn-ghost w-full px-2.5 py-2 text-left text-xs flex items-center gap-2.5 cursor-pointer"
-                style={{ color: 'var(--pf-text)' }}
-              >
-                <FolderPlus className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-                新建原型项目
-              </button>
-              <button
-                disabled={!activeProject || activeProject.is_running}
-                onClick={() => {
-                  setMenuOpen(false)
-                  onOpenImportHtml()
-                }}
-                className="pf-btn-ghost w-full px-2.5 py-2 text-left text-xs disabled:opacity-40 flex items-center gap-2.5 cursor-pointer"
-                style={{ color: 'var(--pf-text)' }}
-              >
-                <FileUp className="w-3.5 h-3.5" style={{ color: 'var(--pf-info-text)' }} />
-                导入已有 HTML
-              </button>
-              <button
-                disabled={!activeProject || activeProject.is_running}
-                onClick={() => {
-                  setMenuOpen(false)
-                  onOpenSfsGenerator()
-                }}
-                className="pf-btn-ghost w-full px-2.5 py-2 text-left text-xs flex items-center gap-2.5 disabled:opacity-40 cursor-pointer"
-                style={{ color: 'var(--pf-text)' }}
-              >
-                <FileText className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-                生成 SFS 文档
-              </button>
-              <div className="my-1 border-t" style={{ borderColor: 'var(--pf-divider)' }} />
-              <div className="px-2.5 py-1 text-[10px] font-medium" style={{ color: 'var(--pf-text-muted)' }}>
-                团队资产与配置
-              </div>
-              <button
-                onClick={() => {
-                  setMenuOpen(false)
-                  onOpenElements()
-                }}
-                className="pf-btn-ghost w-full px-2.5 py-2 text-left text-xs flex items-center gap-2.5 cursor-pointer"
-                style={{ color: 'var(--pf-text)' }}
-              >
-                <Blocks className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-                共享图元资源库
-              </button>
-              <button
-                onClick={() => {
-                  setMenuOpen(false)
-                  onOpenPromptModal()
-                }}
-                className="pf-btn-ghost w-full px-2.5 py-2 text-left text-xs flex items-center gap-2.5 cursor-pointer"
-                style={{ color: 'var(--pf-text)' }}
-              >
-                <FileText className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-                提示词配置
-              </button>
-              <button
-                onClick={() => {
-                  setMenuOpen(false)
-                  onOpenByokModal()
-                }}
-                className="pf-btn-ghost w-full px-2.5 py-2 text-left text-xs flex items-center gap-2.5 cursor-pointer"
-                style={{ color: 'var(--pf-text)' }}
-              >
-                <KeyRound className="w-3.5 h-3.5" style={{ color: 'var(--pf-info-text)' }} />
-                个人 API 密钥（BYOK）
-              </button>
-            </div>
-          )}
-        </div>
-
-        <span className="h-4 w-px hidden md:block" style={{ backgroundColor: 'var(--pf-border)' }} />
-
-        {/* Active Project Selector */}
         {projects.length > 0 && activeProject ? (
-          <div
-            className="pf-btn flex items-center gap-2 px-2.5 h-7 min-w-0 max-w-[240px]"
-            style={{ borderRadius: pillRadius }}
-          >
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${activeProject.is_running ? 'animate-ping' : ''}`}
-              style={{
-                backgroundColor: activeProject.is_running
-                  ? 'var(--pf-accent)'
-                  : activeProject.current_version > 0
-                    ? 'var(--pf-success-text)'
-                    : 'var(--pf-text-muted)',
-              }}
-            />
-            <select
-              value={activeProject.id}
-              onChange={(e) => onSelectProject(e.target.value)}
-              aria-label="切换项目"
-              className="bg-transparent text-xs font-medium focus:outline-none truncate cursor-pointer pr-1 min-w-0"
-              style={{ color: 'var(--pf-text)' }}
-            >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} {p.current_version > 0 ? `(V${p.current_version})` : '(草稿)'}
-                </option>
-              ))}
-            </select>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <div className="pf-btn flex items-center gap-1.5 px-2 h-7 min-w-0 max-w-[180px]">
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActiveBusy ? 'animate-ping' : ''}`}
+                style={{
+                  backgroundColor: isActiveBusy
+                    ? 'var(--pf-accent)'
+                    : (activePage?.current_version ?? activeProject.current_version) > 0
+                      ? 'var(--pf-success-text)'
+                      : 'var(--pf-text-muted)',
+                }}
+              />
+              <select
+                value={activeProject.id}
+                onChange={(e) => onSelectProject(e.target.value)}
+                aria-label="切换项目"
+                className="bg-transparent text-xs font-medium focus:outline-none truncate cursor-pointer pr-1 min-w-0"
+                style={{ color: 'var(--pf-text)' }}
+              >
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {activePage && (
+              <>
+                <span className="text-xs select-none opacity-45" style={{ color: 'var(--pf-text-muted)' }}>
+                  /
+                </span>
+                <div
+                  className={`flex items-center gap-1.5 px-2 h-7 min-w-0 max-w-[200px] ${
+                    activePage.page_type === 'flow' ? 'pf-btn-accent-soft' : 'pf-btn'
+                  }`}
+                >
+                  <select
+                    value={activePage.id}
+                    onChange={(e) => onSelectPage(e.target.value)}
+                    aria-label="切换页面"
+                    className="bg-transparent text-xs font-medium focus:outline-none truncate cursor-pointer pr-1 min-w-0"
+                    style={{
+                      color: activePage.page_type === 'flow' ? 'var(--pf-accent-text)' : 'var(--pf-text)',
+                    }}
+                  >
+                    {screenPages.map((pg) => (
+                      <option key={pg.id} value={pg.id}>
+                        {pg.name} {pg.current_version > 0 ? `(V${pg.current_version})` : '(草稿)'}
+                      </option>
+                    ))}
+                    {flowPages.map((pg) => (
+                      <option key={pg.id} value={pg.id}>
+                        🔗 {pg.name} {pg.current_version > 0 ? `(V${pg.current_version})` : '(未装配)'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
           </div>
         ) : (
           <button
+            type="button"
             onClick={onCreateQuickProject}
-            className="pf-btn-accent-soft h-7 px-3 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-            style={{ borderRadius: pillRadius }}
+            className="pf-btn-accent-soft h-7 px-2.5 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <FolderPlus className="w-3.5 h-3.5" />
             新建项目
@@ -264,27 +188,14 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Right: Actions + 4-Archetype Shell Lab + Focus Mode + User */}
+      {/* Right: Page Delivery Actions + Theme + Settings + User */}
       <div className="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
-          disabled={!activeProject || activeProject.is_running}
-          onClick={onOpenSfsGenerator}
-          title="根据版本产物和可选会话上下文生成 SFS 草稿"
-          className="pf-btn hidden lg:inline-flex h-7 px-2.5 disabled:opacity-40 text-xs items-center gap-1.5 whitespace-nowrap cursor-pointer"
-          style={{ borderRadius: pillRadius }}
-        >
-          <FileText className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-          生成 SFS
-        </button>
-
-        <button
-          type="button"
-          disabled={!activeProject || activeProject.is_running}
+          disabled={!activeProject || isActiveBusy}
           onClick={onOpenImportHtml}
-          title="将已有单文件 HTML 导入当前项目"
-          className="pf-btn hidden lg:inline-flex h-7 px-2.5 disabled:opacity-40 text-xs items-center gap-1.5 whitespace-nowrap cursor-pointer"
-          style={{ borderRadius: pillRadius }}
+          title="将已有单文件 HTML 导入当前页面"
+          className="pf-btn hidden md:inline-flex h-7 px-2.5 disabled:opacity-40 text-xs items-center gap-1.5 whitespace-nowrap cursor-pointer"
         >
           <FileUp className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
           导入 HTML
@@ -292,181 +203,136 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <button
           type="button"
-          onClick={onOpenElements}
-          className="pf-btn hidden md:inline-flex h-7 px-2.5 text-xs items-center gap-1.5 whitespace-nowrap cursor-pointer"
-          style={{ borderRadius: pillRadius }}
-        >
-          <Blocks className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-          图元库
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenPromptModal}
-          title="独立配置 Demo 生成规则、V0 一键还原与拆图元提示词"
-          className="pf-btn hidden md:inline-flex h-7 px-2.5 text-xs items-center gap-1.5 whitespace-nowrap cursor-pointer"
-          style={{ borderRadius: pillRadius }}
+          disabled={!activeProject || isActiveBusy}
+          onClick={onOpenSfsGenerator}
+          title="基于当前页面生成 SFS 草稿"
+          className="pf-btn hidden md:inline-flex h-7 px-2.5 disabled:opacity-40 text-xs items-center gap-1.5 whitespace-nowrap cursor-pointer"
         >
           <FileText className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-          提示词
+          生成 SFS
         </button>
 
-        <div
-          title={`平台锁定主力模型：${lockedModel}`}
-          className="hidden 2xl:inline-flex h-7 px-2 border text-[11px] items-center gap-1.5 whitespace-nowrap"
-          style={{
-            backgroundColor: 'var(--pf-bg-subtle)',
-            borderColor: 'var(--pf-border)',
-            color: 'var(--pf-text-secondary)',
-            borderRadius: pillRadius,
-          }}
-        >
-          <Lock className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
-          <span className="font-mono max-w-[120px] truncate">{lockedModel}</span>
-        </div>
+        <span className="h-4 w-px hidden md:block" style={{ backgroundColor: 'var(--pf-border)' }} />
 
         <button
           type="button"
-          onClick={onOpenByokModal}
-          title="配置或更新您的个人 API Key"
-          className={`h-7 px-2.5 text-xs flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
-            keyConfigured ? 'pf-pill-success' : 'pf-pill-warn animate-pulse'
-          }`}
-          style={{ borderRadius: pillRadius }}
+          onClick={onToggleTheme}
+          title={shellTheme === 'dark' ? '切换浅色工作台' : '切换深色暗室'}
+          className="pf-btn-ghost w-7 h-7 flex items-center justify-center cursor-pointer"
         >
-          <KeyRound className="w-3.5 h-3.5 shrink-0" />
-          <span className="font-mono text-[11px]">
-            {keyConfigured ? byokStatus?.masked_key || '已配置' : '配置 Key'}
-          </span>
+          {shellTheme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
         </button>
 
-        {/* M3 4-Archetype Structural Layout + Color Lab Switcher */}
-        <div className="relative" ref={labRef}>
+        {/* Unified Settings Menu */}
+        <div className="relative" ref={settingsRef}>
           <button
             type="button"
-            onClick={() => setLabOpen((o) => !o)}
-            title="切换整套工作台交互架构与视觉风格（4 套不同布局与组件组合方案）"
-            className="pf-btn-accent-soft h-7 px-2.5 flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap cursor-pointer"
-            style={{ borderRadius: pillRadius }}
+            onClick={() => setSettingsOpen((o) => !o)}
+            title={keyConfigured ? '工作台设置（模型 / API Key / 提示词）' : '尚未配置个人 API Key，点击配置'}
+            className={`h-7 px-2 text-xs flex items-center gap-1.5 cursor-pointer transition ${
+              keyConfigured ? 'pf-btn' : 'pf-pill-warn animate-pulse'
+            }`}
           >
-            <LayoutTemplate className="w-3.5 h-3.5 shrink-0" />
-            <span>{currentArch.shortName}</span>
-            <ChevronDown className="w-3 h-3 opacity-70" />
+            <Settings className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">{keyConfigured ? '设置' : '配置 Key'}</span>
           </button>
 
-          {labOpen && (
-            <div className="pf-popover absolute right-0 top-9 w-[370px] p-2.5 z-50 space-y-2.5">
-              <div className="px-1 flex items-center justify-between">
-                <div>
-                  <div className="text-xs font-semibold" style={{ color: 'var(--pf-text)' }}>
-                    工作台整体界面方案实验（4 套完整架构）
-                  </div>
-                  <div className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>
-                    切换布局结构、组件形状、Trace 形态与版本导航组合
-                  </div>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                {SHELL_ARCHETYPES.map((arch) => {
-                  const active = arch.id === shellLayout
-                  return (
-                    <button
-                      key={arch.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectArchetype(arch.id)
-                        setLabOpen(false)
-                      }}
-                      className={`w-full text-left p-2.5 rounded-lg border transition cursor-pointer space-y-1 ${
-                        active ? 'pf-btn-accent-soft' : 'pf-card-interactive'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold" style={{ color: 'var(--pf-text)' }}>
-                          {arch.name}
-                        </span>
-                        {active && <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-accent)' }} />}
-                      </div>
-                      <div className="flex items-center gap-1.5 text-[10px]">
-                        <span className="font-mono" style={{ color: 'var(--pf-accent-text)' }}>
-                          {arch.reference}
-                        </span>
-                        <span style={{ color: 'var(--pf-text-muted)' }}>·</span>
-                        <span style={{ color: 'var(--pf-text-muted)' }}>{arch.layoutBadge}</span>
-                      </div>
-                      <p className="text-[10px] leading-snug" style={{ color: 'var(--pf-text-secondary)' }}>
-                        {arch.description}
-                      </p>
-                    </button>
-                  )
-                })}
-              </div>
-
-              {/* Independent Color Palette Override Strip */}
-              <div className="pt-2 border-t space-y-1.5" style={{ borderColor: 'var(--pf-divider)' }}>
-                <div className="px-1 text-[10px] font-medium" style={{ color: 'var(--pf-text-muted)' }}>
-                  可选：在当前架构下单独微调配色
-                </div>
-                <div className="grid grid-cols-5 gap-1">
-                  {SHELL_THEMES.map((t) => {
-                    const active = t.id === shellTheme
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => onSelectShellTheme(t.id)}
-                        title={`${t.name}（${t.reference}）`}
-                        className={`p-1.5 rounded border text-center cursor-pointer transition ${
-                          active ? 'pf-btn-accent-soft font-semibold' : 'pf-card-interactive'
-                        }`}
-                      >
-                        <div className="w-full h-3 rounded-sm overflow-hidden flex border border-black/15 mb-1">
-                          <span className="flex-1" style={{ backgroundColor: t.swatches[1] }} />
-                          <span className="w-2.5" style={{ backgroundColor: t.swatches[3] }} />
-                        </div>
-                        <div className="text-[9px] truncate" style={{ color: 'var(--pf-text)' }}>
-                          {t.shortName.split(' ')[0]}
-                        </div>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
+          {settingsOpen && (
+            <div className="pf-popover absolute right-0 top-9 w-52 py-1.5 z-50 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsOpen(false)
+                  onOpenByokModal()
+                }}
+                className="w-full px-3 py-2 text-left flex items-center justify-between gap-2 hover:bg-[var(--pf-bg-card-hover)] cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <KeyRound className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+                  模型与 API Key
+                </span>
+                <span
+                  className="text-[10px] font-mono"
+                  style={{ color: keyConfigured ? 'var(--pf-success-text)' : 'var(--pf-warn-text)' }}
+                >
+                  {keyConfigured ? '已配置' : '未配置'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsOpen(false)
+                  onOpenPromptModal()
+                }}
+                className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-[var(--pf-bg-card-hover)] cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+                提示词与生成规范
+              </button>
+              <div className="my-1 border-t md:hidden" style={{ borderColor: 'var(--pf-divider)' }} />
+              <button
+                type="button"
+                disabled={!activeProject || isActiveBusy}
+                onClick={() => {
+                  setSettingsOpen(false)
+                  onOpenImportHtml()
+                }}
+                className="w-full px-3 py-2 text-left flex md:hidden items-center gap-2 hover:bg-[var(--pf-bg-card-hover)] disabled:opacity-40 cursor-pointer"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                导入 HTML
+              </button>
+              <button
+                type="button"
+                disabled={!activeProject || isActiveBusy}
+                onClick={() => {
+                  setSettingsOpen(false)
+                  onOpenSfsGenerator()
+                }}
+                className="w-full px-3 py-2 text-left flex md:hidden items-center gap-2 hover:bg-[var(--pf-bg-card-hover)] disabled:opacity-40 cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                生成 SFS
+              </button>
             </div>
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onToggleFocusMode}
-          title={focusMode ? '恢复 AI 助手侧栏' : '专注画布'}
-          className={`h-7 px-2 text-xs flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-            focusMode ? 'pf-btn-accent-soft' : 'pf-btn'
-          }`}
-          style={{ borderRadius: pillRadius }}
-        >
-          {focusMode ? <PanelRightOpen className="w-3.5 h-3.5" /> : <PanelRightClose className="w-3.5 h-3.5" />}
-        </button>
-
-        <span className="h-4 w-px" style={{ backgroundColor: 'var(--pf-border)' }} />
-
-        <div className="flex items-center gap-1">
-          <div
-            title={`${user.display_name} (LDAP: ${user.ldap_username})`}
-            className="pf-btn-accent-soft w-7 h-7 text-[11px] font-semibold flex items-center justify-center uppercase shrink-0"
-            style={{ borderRadius: pillRadius }}
-          >
-            {user.ldap_username.slice(0, 2)}
-          </div>
+        {/* User Avatar Menu */}
+        <div className="relative" ref={userRef}>
           <button
             type="button"
-            onClick={onLogout}
-            title={`退出登录 (${user.ldap_username})`}
-            className="pf-btn-ghost p-1.5 cursor-pointer"
+            onClick={() => setUserOpen((o) => !o)}
+            title={`${user.display_name} (${user.ldap_username})`}
+            className="pf-btn w-7 h-7 flex items-center justify-center text-[11px] font-semibold cursor-pointer"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            {(user.display_name || user.ldap_username || 'U').slice(0, 1).toUpperCase()}
           </button>
+
+          {userOpen && (
+            <div className="pf-popover absolute right-0 top-9 w-48 py-1.5 z-50 text-xs">
+              <div className="px-3 py-2 border-b" style={{ borderColor: 'var(--pf-divider)' }}>
+                <div className="font-medium truncate" style={{ color: 'var(--pf-text)' }}>
+                  {user.display_name}
+                </div>
+                <div className="text-[11px] font-mono truncate" style={{ color: 'var(--pf-text-muted)' }}>
+                  {user.ldap_username}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setUserOpen(false)
+                  onLogout()
+                }}
+                className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-[var(--pf-bg-card-hover)] cursor-pointer"
+                style={{ color: 'var(--pf-danger-text)' }}
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                退出登录
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </header>

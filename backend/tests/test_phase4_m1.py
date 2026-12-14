@@ -244,6 +244,7 @@ async def test_m1_modular_src_snapshot_rollback_and_visual_patch_preservation():
     try:
         prj = (await client.post("/api/projects", json={"name": "Modular SPA Lifecycle"})).json()
         pid = prj["id"]
+        page_id = next(pg["id"] for pg in prj["pages"] if pg["page_type"] == "screen")
 
         turn = {"n": 0}
 
@@ -300,13 +301,13 @@ async def test_m1_modular_src_snapshot_rollback_and_visual_patch_preservation():
                 assert runs[-1]["status"] == "success"
 
         # Verify both V1 and V2 have modular src/ snapshots on NAS
-        v1_src = get_nas_version_src_dir("zhangsan", pid, 1)
-        v2_src = get_nas_version_src_dir("zhangsan", pid, 2)
+        v1_src = get_nas_version_src_dir("zhangsan", pid, 1, page_id=page_id)
+        v2_src = get_nas_version_src_dir("zhangsan", pid, 2, page_id=page_id)
         assert (v1_src / "modals" / "ruleEditor.js").read_text(encoding="utf-8") == "window.RULE_MODAL_VER = 'V1_MODAL';"
         assert (v2_src / "modals" / "ruleEditor.js").read_text(encoding="utf-8") == "window.RULE_MODAL_VER = 'V2_MODAL_UPDATED';"
 
         # Verify rollback to V1 restores V1 modular src/ cleanly
-        workdir = sync_baseline_to_workdir("zhangsan", pid, 1)
+        workdir = sync_baseline_to_workdir("zhangsan", pid, 1, page_id=page_id)
         assert (workdir / "modals" / "ruleEditor.js").read_text(encoding="utf-8") == "window.RULE_MODAL_VER = 'V1_MODAL';"
 
         # Verify visual-patch on V2 preserves V3 modular src/ + writes visual_overrides.js!
@@ -322,7 +323,7 @@ async def test_m1_modular_src_snapshot_rollback_and_visual_patch_preservation():
         assert vp.status_code == 200
         assert vp.json()["version"]["version_num"] == 3
 
-        v3_src = get_nas_version_src_dir("zhangsan", pid, 3)
+        v3_src = get_nas_version_src_dir("zhangsan", pid, 3, page_id=page_id)
         assert (v3_src / "views" / "autoScan.js").is_file()
         assert (v3_src / "modals" / "ruleEditor.js").read_text(encoding="utf-8") == "window.RULE_MODAL_VER = 'V2_MODAL_UPDATED';"
         assert (v3_src / "visual_overrides.js").is_file()

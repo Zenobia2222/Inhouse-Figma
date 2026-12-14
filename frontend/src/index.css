@@ -2,330 +2,91 @@
 
 @layer base {
   /* =========================================================================
-     1. Vercel Geist Light (shadcn/ui Neutral) — Crisp Monochrome Studio
+     1. Light Studio — Crisp Neutral Workbench (Linear / Figma UI3 Inspired)
      ========================================================================= */
   :root,
-  [data-theme="geist-light"] {
+  [data-theme="light"] {
     color-scheme: light;
-    --pf-bg-app: #f5f5f5;
-    --pf-bg-canvas: #f3f4f6;
+    --pf-bg-app: #f3f4f6;
+    --pf-bg-canvas: #eef0f4;
     --pf-bg-panel: #ffffff;
-    --pf-bg-subtle: #fafafa;
+    --pf-bg-subtle: #f7f8fa;
     --pf-bg-card: #ffffff;
-    --pf-bg-card-hover: #f4f4f5;
+    --pf-bg-card-hover: #f2f4f7;
+    --pf-bg-elevated: #ffffff;
     --pf-bg-input: #ffffff;
-    --pf-bg-code: #f4f4f5;
+    --pf-bg-code: #f4f5f7;
     --pf-bg-popover: #ffffff;
     --pf-bg-overlay: rgba(15, 23, 42, 0.36);
 
-    --pf-border: #e4e4e7;
-    --pf-border-strong: #d4d4d8;
-    --pf-divider: #ececee;
+    --pf-border: #e4e7ec;
+    --pf-border-strong: #cfd5df;
+    --pf-divider: #edf0f5;
 
-    --pf-text: #09090b;
-    --pf-text-secondary: #3f3f46;
-    --pf-text-muted: #71717a;
-
-    --pf-accent: #0070f3;
-    --pf-accent-soft: #eff6ff;
-    --pf-accent-border: #bfdbfe;
-    --pf-accent-text: #1d4ed8;
-
-    --pf-primary-bg: #171717;
-    --pf-primary-hover: #262626;
-    --pf-primary-text: #ffffff;
-
-    --pf-user-bubble-bg: #18181b;
-    --pf-user-bubble-border: #27272a;
-    --pf-user-bubble-text: #ffffff;
-
-    --pf-success-bg: #ecfdf5;
-    --pf-success-border: #a7f3d0;
-    --pf-success-text: #047857;
-
-    --pf-warn-bg: #fffbeb;
-    --pf-warn-border: #fde68a;
-    --pf-warn-text: #b45309;
-
-    --pf-danger-bg: #fef2f2;
-    --pf-danger-border: #fecaca;
-    --pf-danger-text: #b91c1c;
-
-    --pf-info-bg: #f0f9ff;
-    --pf-info-border: #bae6fd;
-    --pf-info-text: #0369a1;
-
-    --pf-trace-think-bg: #f4f4f5;
-    --pf-trace-think-border: #e4e4e7;
-    --pf-trace-think-text: #3f3f46;
-
-    --pf-trace-read-bg: #eff6ff;
-    --pf-trace-read-border: #bfdbfe;
-    --pf-trace-read-text: #1d4ed8;
-
-    --pf-trace-edit-bg: #f0f9ff;
-    --pf-trace-edit-border: #bae6fd;
-    --pf-trace-edit-text: #0369a1;
-
-    --pf-trace-val-bg: #ecfdf5;
-    --pf-trace-val-border: #a7f3d0;
-    --pf-trace-val-text: #047857;
-
-    --pf-radius-sm: 6px;
-    --pf-radius-md: 8px;
-    --pf-radius-lg: 10px;
-    --pf-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
-    --pf-shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.05);
-    --pf-shadow-stage: 0 12px 36px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.08);
-    --pf-dot-color: rgba(113, 113, 122, 0.22);
-    --pf-scroll-thumb: rgba(113, 113, 122, 0.28);
-    --pf-scroll-thumb-hover: rgba(113, 113, 122, 0.48);
-  }
-
-  /* =========================================================================
-     2. Figma UI3 Light (Penpot / macOS Pro Review Bench)
-     ========================================================================= */
-  [data-theme="figma-light"] {
-    color-scheme: light;
-    --pf-bg-app: #e5e7eb;
-    --pf-bg-canvas: #e5e8ed;
-    --pf-bg-panel: #ffffff;
-    --pf-bg-subtle: #f5f6f8;
-    --pf-bg-card: #f8f9fb;
-    --pf-bg-card-hover: #eef1f5;
-    --pf-bg-input: #ffffff;
-    --pf-bg-code: #f1f3f6;
-    --pf-bg-popover: #ffffff;
-    --pf-bg-overlay: rgba(15, 23, 42, 0.38);
-
-    --pf-border: #dfe3e8;
-    --pf-border-strong: #c7cfd9;
-    --pf-divider: #e8ecf1;
-
-    --pf-text: #1e2329;
+    --pf-text: #101828;
     --pf-text-secondary: #475467;
     --pf-text-muted: #667085;
 
     --pf-accent: #0d99ff;
-    --pf-accent-soft: #e8f5ff;
-    --pf-accent-border: #99d6ff;
+    --pf-accent-soft: #edf7ff;
+    --pf-accent-border: #b3ddff;
     --pf-accent-text: #0066cc;
 
-    --pf-primary-bg: #0d99ff;
-    --pf-primary-hover: #0080e5;
+    --pf-primary-bg: #111827;
+    --pf-primary-hover: #1f2937;
     --pf-primary-text: #ffffff;
 
-    --pf-user-bubble-bg: #0b7dda;
-    --pf-user-bubble-border: #0a6ec2;
+    --pf-user-bubble-bg: #111827;
+    --pf-user-bubble-border: #1f2937;
     --pf-user-bubble-text: #ffffff;
 
-    --pf-success-bg: #e7f8ef;
-    --pf-success-border: #a6e3c2;
-    --pf-success-text: #087443;
+    --pf-success-bg: #ecfdf3;
+    --pf-success-border: #abefc6;
+    --pf-success-text: #067647;
 
-    --pf-warn-bg: #fef6e7;
-    --pf-warn-border: #f8d48c;
-    --pf-warn-text: #a15c07;
+    --pf-warn-bg: #fffaeb;
+    --pf-warn-border: #fedf89;
+    --pf-warn-text: #b54708;
 
-    --pf-danger-bg: #feeceb;
-    --pf-danger-border: #f8b4b0;
+    --pf-danger-bg: #fef3f2;
+    --pf-danger-border: #fecdca;
     --pf-danger-text: #b42318;
 
-    --pf-info-bg: #e8f5ff;
-    --pf-info-border: #99d6ff;
-    --pf-info-text: #0066cc;
+    --pf-info-bg: #eff8ff;
+    --pf-info-border: #b2ddff;
+    --pf-info-text: #175cd3;
 
     --pf-trace-think-bg: #f2f4f7;
-    --pf-trace-think-border: #d0d5dd;
+    --pf-trace-think-border: #e4e7ec;
     --pf-trace-think-text: #344054;
 
-    --pf-trace-read-bg: #e8f5ff;
-    --pf-trace-read-border: #a6d8ff;
-    --pf-trace-read-text: #0066cc;
+    --pf-trace-read-bg: #eff8ff;
+    --pf-trace-read-border: #b2ddff;
+    --pf-trace-read-text: #175cd3;
 
     --pf-trace-edit-bg: #eef4ff;
-    --pf-trace-edit-border: #b2ccff;
-    --pf-trace-edit-text: #1d4ed8;
+    --pf-trace-edit-border: #c7d7fe;
+    --pf-trace-edit-text: #3538cd;
 
-    --pf-trace-val-bg: #e7f8ef;
-    --pf-trace-val-border: #a6e3c2;
-    --pf-trace-val-text: #087443;
+    --pf-trace-val-bg: #ecfdf3;
+    --pf-trace-val-border: #abefc6;
+    --pf-trace-val-text: #067647;
 
     --pf-radius-sm: 6px;
     --pf-radius-md: 8px;
     --pf-radius-lg: 12px;
-    --pf-shadow-card: 0 1px 2px rgba(16, 24, 40, 0.05);
-    --pf-shadow-popover: 0 14px 36px rgba(16, 24, 40, 0.14), 0 0 0 1px rgba(16, 24, 40, 0.06);
-    --pf-shadow-stage: 0 16px 42px rgba(16, 24, 40, 0.16), 0 0 0 1px rgba(16, 24, 40, 0.09);
-    --pf-dot-color: rgba(102, 112, 133, 0.24);
-    --pf-scroll-thumb: rgba(102, 112, 133, 0.28);
-    --pf-scroll-thumb-hover: rgba(102, 112, 133, 0.48);
+    --pf-shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04);
+    --pf-shadow-popover: 0 12px 32px rgba(16, 24, 40, 0.12), 0 0 0 1px rgba(16, 24, 40, 0.05);
+    --pf-shadow-stage: 0 14px 40px rgba(16, 24, 40, 0.12), 0 0 0 1px rgba(16, 24, 40, 0.07);
+    --pf-dot-color: rgba(102, 112, 133, 0.22);
+    --pf-scroll-thumb: rgba(102, 112, 133, 0.25);
+    --pf-scroll-thumb-hover: rgba(102, 112, 133, 0.45);
   }
 
   /* =========================================================================
-     3. IBM Carbon Warm Gray (g10 Warm Paper) — Low Blue-Light Editorial Bench
+     2. Dark Studio — Refined Neutral Graphite (Linear / Cursor Inspired)
      ========================================================================= */
-  [data-theme="carbon-warm"] {
-    color-scheme: light;
-    --pf-bg-app: #ebe8e1;
-    --pf-bg-canvas: #e9e6de;
-    --pf-bg-panel: #f9f8f4;
-    --pf-bg-subtle: #f1efe9;
-    --pf-bg-card: #ffffff;
-    --pf-bg-card-hover: #f3f1eb;
-    --pf-bg-input: #ffffff;
-    --pf-bg-code: #f2f0ea;
-    --pf-bg-popover: #fbfaf7;
-    --pf-bg-overlay: rgba(28, 25, 23, 0.42);
-
-    --pf-border: #dbd7cc;
-    --pf-border-strong: #c5c0b3;
-    --pf-divider: #e6e2d8;
-
-    --pf-text: #1c1917;
-    --pf-text-secondary: #44403c;
-    --pf-text-muted: #78716c;
-
-    --pf-accent: #0f766e;
-    --pf-accent-soft: #e6f4f1;
-    --pf-accent-border: #99d5cc;
-    --pf-accent-text: #115e59;
-
-    --pf-primary-bg: #0f766e;
-    --pf-primary-hover: #115e59;
-    --pf-primary-text: #ffffff;
-
-    --pf-user-bubble-bg: #292524;
-    --pf-user-bubble-border: #44403c;
-    --pf-user-bubble-text: #fafaf9;
-
-    --pf-success-bg: #e7f6ee;
-    --pf-success-border: #a7dfc1;
-    --pf-success-text: #166534;
-
-    --pf-warn-bg: #fdf5e6;
-    --pf-warn-border: #f3d093;
-    --pf-warn-text: #9a5b13;
-
-    --pf-danger-bg: #fceceb;
-    --pf-danger-border: #f4b7b3;
-    --pf-danger-text: #991b1b;
-
-    --pf-info-bg: #e8f3f8;
-    --pf-info-border: #a8d2e6;
-    --pf-info-text: #0e5a7a;
-
-    --pf-trace-think-bg: #f1efe9;
-    --pf-trace-think-border: #d6d1c4;
-    --pf-trace-think-text: #44403c;
-
-    --pf-trace-read-bg: #e8f3f8;
-    --pf-trace-read-border: #b3d5e6;
-    --pf-trace-read-text: #0e5a7a;
-
-    --pf-trace-edit-bg: #e6f4f1;
-    --pf-trace-edit-border: #99d5cc;
-    --pf-trace-edit-text: #115e59;
-
-    --pf-trace-val-bg: #e7f6ee;
-    --pf-trace-val-border: #a7dfc1;
-    --pf-trace-val-text: #166534;
-
-    --pf-radius-sm: 4px;
-    --pf-radius-md: 6px;
-    --pf-radius-lg: 8px;
-    --pf-shadow-card: 0 1px 2px rgba(28, 25, 23, 0.04);
-    --pf-shadow-popover: 0 14px 32px rgba(28, 25, 23, 0.14), 0 0 0 1px rgba(28, 25, 23, 0.08);
-    --pf-shadow-stage: 0 14px 38px rgba(28, 25, 23, 0.14), 0 0 0 1px rgba(28, 25, 23, 0.1);
-    --pf-dot-color: rgba(120, 113, 108, 0.24);
-    --pf-scroll-thumb: rgba(120, 113, 108, 0.28);
-    --pf-scroll-thumb-hover: rgba(120, 113, 108, 0.48);
-  }
-
-  /* =========================================================================
-     4. Siemens iX / GE Ethos Clinical Dark — Glare-Free Diagnostic Darkroom
-     ========================================================================= */
-  [data-theme="clinical-dark"] {
-    color-scheme: dark;
-    --pf-bg-app: #0c0f13;
-    --pf-bg-canvas: #090c10;
-    --pf-bg-panel: #13171e;
-    --pf-bg-subtle: #0f1319;
-    --pf-bg-card: #181e27;
-    --pf-bg-card-hover: #202834;
-    --pf-bg-input: #0e1218;
-    --pf-bg-code: #0a0d12;
-    --pf-bg-popover: #19202a;
-    --pf-bg-overlay: rgba(0, 0, 0, 0.72);
-
-    --pf-border: rgba(203, 213, 225, 0.11);
-    --pf-border-strong: rgba(203, 213, 225, 0.22);
-    --pf-divider: rgba(203, 213, 225, 0.08);
-
-    --pf-text: #e6edf3;
-    --pf-text-secondary: #b1bac4;
-    --pf-text-muted: #7d8590;
-
-    --pf-accent: #00a4e4;
-    --pf-accent-soft: rgba(0, 164, 228, 0.14);
-    --pf-accent-border: rgba(0, 164, 228, 0.36);
-    --pf-accent-text: #5cc8f5;
-
-    --pf-primary-bg: #0284c7;
-    --pf-primary-hover: #0ea5e9;
-    --pf-primary-text: #ffffff;
-
-    --pf-user-bubble-bg: #0c4a6e;
-    --pf-user-bubble-border: rgba(56, 189, 248, 0.35);
-    --pf-user-bubble-text: #f0f9ff;
-
-    --pf-success-bg: rgba(16, 185, 129, 0.12);
-    --pf-success-border: rgba(16, 185, 129, 0.32);
-    --pf-success-text: #6ee7b7;
-
-    --pf-warn-bg: rgba(245, 158, 11, 0.12);
-    --pf-warn-border: rgba(245, 158, 11, 0.35);
-    --pf-warn-text: #fcd34d;
-
-    --pf-danger-bg: rgba(244, 63, 94, 0.12);
-    --pf-danger-border: rgba(244, 63, 94, 0.35);
-    --pf-danger-text: #fda4af;
-
-    --pf-info-bg: rgba(14, 165, 233, 0.12);
-    --pf-info-border: rgba(14, 165, 233, 0.32);
-    --pf-info-text: #7dd3fc;
-
-    --pf-trace-think-bg: rgba(148, 163, 184, 0.12);
-    --pf-trace-think-border: rgba(148, 163, 184, 0.25);
-    --pf-trace-think-text: #cbd5e1;
-
-    --pf-trace-read-bg: rgba(56, 189, 248, 0.12);
-    --pf-trace-read-border: rgba(56, 189, 248, 0.28);
-    --pf-trace-read-text: #7dd3fc;
-
-    --pf-trace-edit-bg: rgba(0, 164, 228, 0.16);
-    --pf-trace-edit-border: rgba(0, 164, 228, 0.35);
-    --pf-trace-edit-text: #5cc8f5;
-
-    --pf-trace-val-bg: rgba(16, 185, 129, 0.12);
-    --pf-trace-val-border: rgba(16, 185, 129, 0.3);
-    --pf-trace-val-text: #6ee7b7;
-
-    --pf-radius-sm: 5px;
-    --pf-radius-md: 7px;
-    --pf-radius-lg: 9px;
-    --pf-shadow-card: none;
-    --pf-shadow-popover: 0 20px 50px rgba(0, 0, 0, 0.65);
-    --pf-shadow-stage: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.08);
-    --pf-dot-color: rgba(148, 163, 184, 0.13);
-    --pf-scroll-thumb: rgba(148, 163, 184, 0.22);
-    --pf-scroll-thumb-hover: rgba(148, 163, 184, 0.4);
-  }
-
-  /* =========================================================================
-     5. Linear Graphite Dark (Radix Slate / Raycast) — Refined Neutral Graphite
-     ========================================================================= */
-  [data-theme="linear-dark"] {
+  [data-theme="dark"] {
     color-scheme: dark;
     --pf-bg-app: #0e0f12;
     --pf-bg-canvas: #0b0c0e;
@@ -333,6 +94,7 @@
     --pf-bg-subtle: #121316;
     --pf-bg-card: #1d1f24;
     --pf-bg-card-hover: #25282f;
+    --pf-bg-elevated: #1f2127;
     --pf-bg-input: #111215;
     --pf-bg-code: #0c0d10;
     --pf-bg-popover: #1f2127;
@@ -423,7 +185,7 @@
 }
 
 /* =========================================================================
-   Semantic Surface & Control Primitives (100% Theme-Token Driven)
+   Semantic Surface & Control Primitives (Theme-Token Driven)
    ========================================================================= */
 .tabular-nums {
   font-variant-numeric: tabular-nums;
@@ -588,17 +350,10 @@
   border-radius: var(--pf-radius-lg);
 }
 
-/* Precision drafting dot-grid */
 .canvas-dot-grid {
   background-color: var(--pf-bg-canvas);
   background-image: radial-gradient(var(--pf-dot-color) 1px, transparent 1px);
   background-size: 20px 20px;
-}
-
-.obsidian-mesh {
-  background-color: var(--pf-bg-canvas);
-  background-image: radial-gradient(var(--pf-dot-color) 1px, transparent 1px);
-  background-size: 24px 24px;
 }
 
 .pf-stage-frame {
@@ -612,7 +367,6 @@
   transition: none !important;
 }
 
-/* Theme-aware scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;

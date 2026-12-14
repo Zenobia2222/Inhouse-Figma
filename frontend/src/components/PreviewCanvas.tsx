@@ -29,6 +29,7 @@ import {
   VIEWPORT_PRESETS,
   type ImportHtmlOut,
   type Project,
+  type ProjectPage,
   type ProjectVersion,
   type SelectedCanvasTarget,
   type ShellLayout,
@@ -39,6 +40,7 @@ import { buildVisualEditProbeScript } from '../utils/visualEditBridge'
 
 interface PreviewCanvasProps {
   project: Project | null
+  activePage?: ProjectPage | null
   versions: ProjectVersion[]
   selectedVersion: number | null
   previewHtml: string
@@ -122,6 +124,7 @@ interface SelectedVisualElement {
 
 export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   project,
+  activePage,
   versions,
   selectedVersion,
   previewHtml,
@@ -265,7 +268,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
   const currentVerObj = versions.find((v) => v.version_num === selectedVersion) || null
   const isViewingOlder =
-    project && selectedVersion !== null && selectedVersion !== project.baseline_version
+    (activePage || project) && selectedVersion !== null && selectedVersion !== (activePage?.baseline_version ?? project?.baseline_version)
 
   const handleSetBaseline = async () => {
     if (!selectedVersion) return
@@ -315,7 +318,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
           <option key={v.id} value={v.version_num}>
             V{v.version_num}
             {v.parent_version > 0 ? ` (基于 V${v.parent_version})` : ' (首版)'}
-            {v.version_num === project.current_version ? ' · 最新' : ''}
+            {v.version_num === (activePage?.current_version ?? project.current_version) ? ' · 最新' : ''}
           </option>
         ))}
       </select>
@@ -363,7 +366,9 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     setSavingPatches(true)
     setVisualEditError(null)
     try {
-      const res = await api.applyVisualPatch(project.id, selectedVersion, pendingPatches)
+      const res = activePage
+        ? await api.applyPageVisualPatch(activePage.id, selectedVersion, pendingPatches)
+        : await api.applyVisualPatch(project.id, selectedVersion, pendingPatches)
       setVisualEditMode(false)
       setPendingPatches([])
       setSelectedEl(null)
@@ -381,14 +386,8 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
   const actionButtonsEl = (
     <div className="flex items-center gap-1.5 shrink-0">
-      <button
-        type="button"
-        onClick={() => setVisualEditMode((v) => !v)}
-        disabled={!previewHtml || isRunning}
-        title="Route-B 可视化编辑模式：直接拖拽微调控件位置、缩放宽高、重排顺序、双击改文案并写回代码"
-        className={`h-7 px-2.5 disabled:opacity-30 flex items-center gap-1 text-[11px] font-medium whitespace-nowrap transition cursor-pointer ${
-          visualEditMode ? 'pf-btn-accent-soft ring-1 ring-[var(--pf-accent)]' : 'pf-btn'
-        }`}
+      <div
+        className="pf-seg-track h-7 p-0.5 flex items-center gap-0.5 shrink-0"
         style={{
           borderRadius:
             shellLayout === 'floating-figma'
@@ -397,15 +396,52 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                 ? '2px'
                 : 'var(--pf-radius-sm)',
         }}
+        title="原地切换演示交互与可视化编辑模式（不刷新画布，保留当前弹窗与表单状态）"
       >
-        <Move className="w-3.5 h-3.5 shrink-0" style={{ color: visualEditMode ? 'var(--pf-accent)' : undefined }} />
-        <span>{visualEditMode ? '退出拖拽编辑' : '可视化拖拽'}</span>
-        {pendingPatches.length > 0 && (
-          <span className="px-1 py-0.2 rounded-full text-[9px] font-mono bg-[var(--pf-accent)] text-white">
-            {pendingPatches.length}
-          </span>
-        )}
-      </button>
+        <button
+          type="button"
+          onClick={() => setVisualEditMode(false)}
+          disabled={!previewHtml || isRunning}
+          className={`h-6 px-2 text-[11px] flex items-center gap-1 whitespace-nowrap transition cursor-pointer disabled:opacity-30 ${
+            !visualEditMode ? 'pf-seg-active font-medium' : 'pf-seg-idle'
+          }`}
+          style={{
+            borderRadius:
+              shellLayout === 'floating-figma'
+                ? '9999px'
+                : shellLayout === 'clinical-console'
+                  ? '2px'
+                  : 'var(--pf-radius-sm)',
+          }}
+        >
+          <MonitorPlay className="w-3 h-3 shrink-0" />
+          <span>演示模式</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setVisualEditMode(true)}
+          disabled={!previewHtml || isRunning}
+          className={`h-6 px-2 text-[11px] flex items-center gap-1 whitespace-nowrap transition cursor-pointer disabled:opacity-30 ${
+            visualEditMode ? 'pf-seg-active font-medium' : 'pf-seg-idle'
+          }`}
+          style={{
+            borderRadius:
+              shellLayout === 'floating-figma'
+                ? '9999px'
+                : shellLayout === 'clinical-console'
+                  ? '2px'
+                  : 'var(--pf-radius-sm)',
+          }}
+        >
+          <Move className="w-3 h-3 shrink-0" style={{ color: visualEditMode ? 'var(--pf-accent)' : undefined }} />
+          <span>编辑模式</span>
+          {pendingPatches.length > 0 && (
+            <span className="px-1 py-0.2 rounded-full text-[9px] font-mono bg-[var(--pf-accent)] text-white">
+              {pendingPatches.length}
+            </span>
+          )}
+        </button>
+      </div>
 
       <button
         onClick={() => setResetKey((k) => k + 1)}
@@ -436,7 +472,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
       {project && selectedVersion !== null && (
         <a
-          href={api.getExportUrl(project.id, selectedVersion)}
+          href={activePage ? api.getPageExportUrl(activePage.id, selectedVersion) : api.getExportUrl(project.id, selectedVersion)}
           download
           title="导出统一离线 ZIP 资源包"
           className="pf-btn-primary h-7 px-2.5 text-[11px] font-medium flex items-center gap-1.5 whitespace-nowrap"
@@ -514,7 +550,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             {sortedAscVersions.length > 0 ? (
               sortedAscVersions.map((v) => {
                 const active = v.version_num === selectedVersion
-                const isLatest = project && v.version_num === project.current_version
+                const isLatest = Boolean(activePage || project) && v.version_num === (activePage?.current_version ?? project?.current_version)
                 return (
                   <button
                     key={v.id}
@@ -963,7 +999,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             ) : (
               sortedAscVersions.map((v, idx) => {
                 const active = v.version_num === selectedVersion
-                const isLatest = project && v.version_num === project.current_version
+                const isLatest = Boolean(activePage || project) && v.version_num === (activePage?.current_version ?? project?.current_version)
                 return (
                   <React.Fragment key={v.id}>
                     {idx > 0 && (
