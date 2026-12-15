@@ -159,6 +159,8 @@ export interface PageControlItem {
   pf_id: string
   role: 'button' | 'textbox'
   label: string
+  outer_html?: string
+  data_action?: string
 }
 
 export interface VisualPatchOp {

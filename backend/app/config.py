@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -91,6 +91,8 @@ class Settings(BaseSettings):
     run_timeout_seconds: int = 600
     deconstruct_timeout_seconds: int = 600
     log_level: str = "INFO"
+    log_file: Optional[str] = None
+    log_retention_days: int = 14
     max_concurrent_runs: int = 10
     max_agent_steps: int = 10
 

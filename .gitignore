@@ -33,3 +33,17 @@ Thumbs.db
 
 # Design assets
 assets/local_assets/*
+
+# Runtime logs (including daily rotated & error logs)
+*.log
+*.log.*
+**/.uvicorn*.log
+logs/
+backend/logs/
+
+# Large local design/SFS resource archives & scratch artifacts
+DOC_resources/*.zip
+DOC_resources/*.jpg
+DOC_resources/*.jpeg
+DOC_resources/*.png
+DOC_resources/input-manifest.json

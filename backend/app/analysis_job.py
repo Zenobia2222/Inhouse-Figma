@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+import logging
 from typing import Literal
+
+logger = logging.getLogger(__name__)
 
 PHASES: tuple[str, ...] = (
     "准备输入",
@@ -90,6 +93,7 @@ class AnalysisJob:
         record = self._phase(name)
         record.status = "failed"
         self._log(name, f"失败：{reason}")
+        logger.error("AnalysisJob failed: job_id=%s phase=%s reason=%s", self.job_id, name, reason)
 
     def report_candidates(self, items: list[dict[str, str]]) -> None:
         self.candidates = [{"key": i["key"], "label": i["label"], "action": i.get("action", "")} for i in items]

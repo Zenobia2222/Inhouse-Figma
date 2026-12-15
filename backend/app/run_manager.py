@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from datetime import datetime, timezone
 from typing import AsyncIterator, Literal, Optional
@@ -31,6 +32,8 @@ from app.storage import (
     sync_baseline_to_workdir,
 )
 from app.validator import bundle_local_workspace_html, validate_html_artifact
+
+logger = logging.getLogger(__name__)
 
 
 class RunEventBus:
@@ -693,6 +696,10 @@ class ConcurrentRunManager:
     ) -> None:
         self._seq_counters[run_id] = 0
         self._seq_locks[run_id] = asyncio.Lock()
+        logger.info(
+            "Run started: run_id=%s project_id=%s page_id=%s mode=%s model=%s",
+            run_id, project_id, page_id, mode, model_name,
+        )
 
         async def emit(
             card_type: CardType,
@@ -932,13 +939,27 @@ class ConcurrentRunManager:
             error_code = error_code or "GATEWAY_ERROR"
             error_safe = humanize_error(exc)
             error_detail = sanitize_text(f"{type(exc).__name__}: {exc}", max_len=2000)
+            logger.exception(
+                "Run failed: run_id=%s project_id=%s page_id=%s code=%s error=%s",
+                run_id, project_id, page_id, error_code, error_safe,
+            )
             await emit("validate", "error", "任务执行失败，已自动回滚至上一版", error_safe, 0)
             try:
                 restore_workdir_from_version(user_ldap, project_id, baseline_version, page_id=page_id)
             except Exception:
-                pass
+                logger.exception("Run rollback failed: run_id=%s project_id=%s", run_id, project_id)
 
         finally:
+            if final_status == "success":
+                logger.info(
+                    "Run finished: run_id=%s project_id=%s page_id=%s status=%s version=%s",
+                    run_id, project_id, page_id, final_status, new_version_num,
+                )
+            elif final_status != "failed":
+                logger.warning(
+                    "Run finished: run_id=%s project_id=%s page_id=%s status=%s error=%s",
+                    run_id, project_id, page_id, final_status, error_safe,
+                )
             async with self._slot_lock:
                 self._active_slots = max(0, self._active_slots - 1)
             # Always release project mutex lock & persist run terminal status

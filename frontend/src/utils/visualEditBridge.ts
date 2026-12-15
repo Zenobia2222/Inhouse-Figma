@@ -306,7 +306,13 @@ function scanPageControls(){
         pfId = 'pf_dyn_' + dynCounter;
         node.setAttribute('data-pf-id', pfId);
       }
-      out.push({ pf_id: pfId, role: role, label: getControlLabel(node, pfId) });
+      out.push({
+        pf_id: pfId,
+        role: role,
+        label: getControlLabel(node, pfId),
+        outer_html: (node.outerHTML || '').slice(0, 12000),
+        data_action: (node.getAttribute && node.getAttribute('data-action')) || ''
+      });
       // Atomic swallow rule: stop recursing into children once a control node is matched
       return;
     }
@@ -891,6 +897,8 @@ document.addEventListener('mousedown', function(e){
       label: getControlLabel(pt, pfId),
       component_name: getComponentLabel(pt),
       text: (pt.innerText || pt.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 60),
+      outer_html: (pt.outerHTML || '').slice(0, 12000),
+      data_action: (pt.getAttribute && pt.getAttribute('data-action')) || '',
       width: Math.round(r.width),
       height: Math.round(r.height),
       x: Math.round(r.left),

@@ -943,6 +943,8 @@ export default function App() {
                     x: 0,
                     y: 0,
                     text_preview: ctrl.label,
+                    outer_html: ctrl.outer_html,
+                    data_action: ctrl.data_action,
                   },
                 ]
               })

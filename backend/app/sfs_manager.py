@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +23,8 @@ from app.runners.base import CardStatus, CardType
 from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
 from app.storage import atomic_write_text, get_nas_version_html_path, get_project_sfs_dir, get_user_sfs_skill_path
+
+logger = logging.getLogger(__name__)
 
 
 _TEMPLATE_PATH = Path(__file__).resolve().parents[2] / ".claude" / "skills" / "reverse-sfs-zh" / "sfs_template.md"
@@ -368,6 +371,10 @@ class SfsManager:
         markdown = None
         warnings: list[str] = []
         is_selection = source == "selection"
+        logger.info(
+            "SFS run started: run_id=%s project_id=%s page_id=%s source=%s targets=%d",
+            run_id, project_id, run.page_id, source, len(targets),
+        )
         try:
             harness = parse_harness(setting.harness_json if setting else None)
             source_skill = skill_override or harness.sfs_skill
@@ -459,9 +466,11 @@ class SfsManager:
                 await db.execute(update(SfsRun).where(SfsRun.id == run_id).values(facts_json=json.dumps(facts, ensure_ascii=False), manifest_json=json.dumps(manifest, ensure_ascii=False)))
                 await db.commit()
             final_status = "success"
+            logger.info("SFS run finished: run_id=%s page_id=%s status=%s", run_id, run.page_id, final_status)
         except asyncio.CancelledError:
             final_status = "cancelled"
             error = "SFS 任务已被中止"
+            logger.info("SFS run cancelled: run_id=%s page_id=%s", run_id, run.page_id)
         except Exception as exc:
             if isinstance(exc, asyncio.TimeoutError):
                 error = "SFS 模型调用超时，任务已终止，请稍后重试。"
@@ -469,6 +478,7 @@ class SfsManager:
                 error = "模型网关已达到账号并发上限（HTTP 429），请等待其他任务结束后重试。"
             else:
                 error = humanize_error(exc)
+            logger.exception("SFS run failed: run_id=%s page_id=%s error=%s", run_id, run.page_id, error)
             await self._emit(run_id, "validate", "error", "SFS 生成失败", error)
         finally:
             async with async_session_factory() as db:

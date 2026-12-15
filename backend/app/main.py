@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import re
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,7 +39,7 @@ from app.auth import (
 )
 from app.config import settings
 from app.crypto import decrypt_api_key, encrypt_api_key, mask_api_key
-from app.logging_setup import setup_logging
+from app.logging_setup import request_id_var, setup_logging, shutdown_logging
 from app.database import async_session_factory, get_db, init_db
 from app.deconstruct import (
     DEFAULT_DC_GUIDANCE_PROMPT,
@@ -160,10 +162,13 @@ async def lifespan(_app: FastAPI):
                     )
                 )
                 await db.commit()
-    yield
+    try:
+        yield
+    finally:
+        shutdown_logging()
 
 
-setup_logging(settings.log_level)
+setup_logging(settings.log_level, settings.log_file, settings.log_retention_days)
 logger = logging.getLogger("app.main")
 
 app = FastAPI(
@@ -181,6 +186,44 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+_REQ_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+@app.middleware("http")
+async def request_tracing_middleware(request: Request, call_next):
+    raw_req_id = (request.headers.get("x-request-id") or "").strip()
+    req_id = raw_req_id if _REQ_ID_RE.match(raw_req_id) else uuid.uuid4().hex[:8]
+    token = request_id_var.set(req_id)
+    start = time.perf_counter()
+    method = request.method
+    path = request.url.path
+    try:
+        response = await call_next(request)
+    except Exception:
+        duration_ms = (time.perf_counter() - start) * 1000.0
+        logger.exception("%s %s -> 500 (%.0fms)", method, path, duration_ms)
+        raise
+    else:
+        duration_ms = (time.perf_counter() - start) * 1000.0
+        response.headers["X-Request-ID"] = req_id
+        status_code = response.status_code
+        is_quiet_path = (
+            path == "/api/health"
+            or path.startswith("/assets/")
+            or (method == "GET" and path.startswith("/api/elements/assets/"))
+        )
+        if status_code >= 500:
+            logger.error("%s %s -> %d (%.0fms)", method, path, status_code, duration_ms)
+        elif status_code >= 400:
+            logger.warning("%s %s -> %d (%.0fms)", method, path, status_code, duration_ms)
+        elif is_quiet_path:
+            logger.debug("%s %s -> %d (%.0fms)", method, path, status_code, duration_ms)
+        else:
+            logger.info("%s %s -> %d (%.0fms)", method, path, status_code, duration_ms)
+        return response
+    finally:
+        request_id_var.reset(token)
 
 
 def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:

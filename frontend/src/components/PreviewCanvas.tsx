@@ -470,6 +470,8 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
           x: Number(data.x) || 0,
           y: Number(data.y) || 0,
           text_preview: String(data.text || data.label || ''),
+          outer_html: typeof data.outer_html === 'string' && data.outer_html ? data.outer_html : undefined,
+          data_action: typeof data.data_action === 'string' && data.data_action ? data.data_action : undefined,
         }
         if (picked.pf_id) {
           onPickElementForChat?.(picked, Boolean(data.shiftKey))
