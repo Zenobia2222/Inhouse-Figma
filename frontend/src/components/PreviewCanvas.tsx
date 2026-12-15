@@ -269,7 +269,6 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
   const [pendingPatches, setPendingPatches] = useState<VisualPatchOp[]>([])
   const [savingPatches, setSavingPatches] = useState(false)
   const [visualEditError, setVisualEditError] = useState<string | null>(null)
-  const [isIframeDragging, setIsIframeDragging] = useState(false)
   const [contextMenu, setContextMenu] = useState<{
     x: number
     y: number
@@ -588,8 +587,6 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
         if (!isPresentMode) {
           resetPanZoom()
         }
-      } else if (data.type === 've_drag_state') {
-        setIsIframeDragging(Boolean(data.dragging))
       } else if (data.type === 've_hotkey') {
         const action = String(data.action || '')
         if (action === 'undo') {
@@ -608,9 +605,6 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
           { channel: frameChannel, type: 've_preview_hover_id', pf_id: null },
           '*',
         )
-        if (typeof data.dragging === 'boolean') {
-          setIsIframeDragging(data.dragging)
-        }
         setSelectedEl(data.selected || null)
         const list: SelectedVisualElement[] = Array.isArray(data.selectedList)
           ? data.selectedList
@@ -750,7 +744,6 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
       setPendingPatches([])
       setSelectedEl(null)
       setSelectedList([])
-      setIsIframeDragging(false)
       await onVisualPatched?.(res)
       return true
     } catch (err) {
@@ -767,7 +760,6 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
     setPendingPatches([])
     setSelectedEl(null)
     setSelectedList([])
-    setIsIframeDragging(false)
     onSelectedTargetsChange?.([])
     setVisualEditError(null)
   }
@@ -1413,43 +1405,6 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
               className="absolute top-0 left-0 border-0 bg-white block"
             />
           </div>
-
-          {/* QoL-3.1: Unscaled Floating Micro-Toolbar near single selected element in Edit mode (Reset only) */}
-          {visualEditMode &&
-            !isPresentMode &&
-            selectedList.length === 1 &&
-            selectedEl?.rect &&
-            !isIframeDragging &&
-            !spacePanning &&
-            !panDragging && (() => {
-              const r = selectedEl.rect
-              const rawCenterX = (r.x + r.w / 2) * scale
-              const clampedLeft = Math.max(40, Math.min(Math.max(40, scaledW - 40), rawCenterX))
-              const topAbove = r.y * scale - 36
-              const topPos =
-                topAbove < 8
-                  ? Math.min(Math.max(8, scaledH - 34), (r.y + r.h) * scale + 8)
-                  : topAbove
-              return (
-                <div
-                  style={{
-                    left: `${Math.round(clampedLeft)}px`,
-                    top: `${Math.round(topPos)}px`,
-                  }}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  className="pf-popover absolute -translate-x-1/2 z-30 px-1.5 py-0.5 rounded-full border inline-flex items-center text-[11px] shadow-xl backdrop-blur-md whitespace-nowrap"
-                >
-                  <button
-                    type="button"
-                    onClick={() => sendVeCommand('ve_reset_selected')}
-                    title="复位当前选中元素的位置与尺寸"
-                    className="pf-btn-ghost px-2 py-0.5 text-[10px] rounded-full cursor-pointer"
-                  >
-                    复位
-                  </button>
-                </div>
-              )
-            })()}
 
           {/* Right-Click "Select Layer" Context Menu (Define & Edit modes) */}
           {!isPresentMode && contextMenu && (
