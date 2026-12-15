@@ -40,9 +40,15 @@ _EXTERNAL_CSS_URL_RE = re.compile(
     r"url\(\s*['\"]?\s*(https?:|//)[^'\"\s)]+", re.IGNORECASE
 )
 
-# Extract referenced immutable element hashes (either ./assets/<hash>.(png|svg) or .context/elements/<hash>.(png|svg))
+# Extract referenced immutable element hashes (handles /./assets/, /assets/, ./assets/, assets/, /.context/elements/, .context/elements/, /api/elements/assets/)
 _ELEMENT_ASSET_RE = re.compile(
-    r"(?:\./assets/|assets/|\.context/elements/|/api/elements/assets/)([a-f0-9]{64})\.(png|svg)",
+    r"(?:/\./assets/|/assets/|\./assets/|assets/|(?:/\./|/|\./)?\.context/elements/|/api/elements/assets/)([a-f0-9]{64})\.(png|svg)",
+    re.IGNORECASE,
+)
+
+# Detect residual .context/ workspace references (e.g. reference_design.png / ref_02.png) after valid element hashes were normalized
+_FORBIDDEN_CONTEXT_REF_RE = re.compile(
+    r"""(?:(?:\b(?:src|href|data|poster)\s*=\s*['"]?)|(?:url\(\s*['"]?))\s*(?:\./|/)?\.context/[^'"\s)>]+""",
     re.IGNORECASE,
 )
 
@@ -290,8 +296,13 @@ def validate_html_artifact(
     if empty_imgs:
         warnings.append(f"检测到 {len(empty_imgs)} 个未静态指定 src 的 <img> 标签，建议直接在 HTML 写入 src=\"./assets/<hash>.png\"")
 
-    # 3. Extract referenced element asset hashes
+    # 3. Extract referenced element asset hashes & block residual .context/ references
     normalized_html, hashes = normalize_asset_paths(stripped)
+    if _FORBIDDEN_CONTEXT_REF_RE.search(normalized_html):
+        errors.append(
+            "检测到禁止引用的内部工作区路径（.context/...）：设计稿参考图仅供 Read 视觉参考，"
+            "严禁写入 <img src> 或 CSS url()，请改用已提供的 ./assets/<hash>.png 或纯 HTML/CSS/SVG 实现"
+        )
     valid_hashes: list[str] = []
     for h in hashes:
         try:
@@ -336,6 +347,8 @@ def build_preview_html(
                 result = result.replace(f"./assets/{h}.png", data_uri)
         except Exception:
             continue
+    # Self-heal legacy snapshots that had a leading slash prepended before data:image/ URIs
+    result = re.sub(r"(^|[\"'(\s=])/data:image/", r"\1data:image/", result, flags=re.IGNORECASE)
     return result
 
 

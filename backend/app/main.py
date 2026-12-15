@@ -2873,20 +2873,46 @@ async def export_page_version_offline(
 # Packaged Frontend Static Serving (Single-Container / Standalone Delivery)
 # ---------------------------------------------------------------------------
 _dist_dir = Path(settings.frontend_dist_dir)
+_SPA_STATIC_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
+    ".css", ".js", ".mjs", ".map",
+    ".woff", ".woff2", ".ttf", ".eot",
+    ".json", ".xml", ".pdf", ".zip",
+}
+
 if _dist_dir.exists() and (_dist_dir / "index.html").exists():
     assets_dir = _dist_dir / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
 
-    @app.get("/{full_path:path}", include_in_schema=False)
-    async def serve_spa(full_path: str):
-        if full_path.startswith("api/"):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API endpoint not found")
-        candidate = (_dist_dir / full_path).resolve()
-        try:
-            candidate.relative_to(_dist_dir.resolve())
+
+@app.get("/{full_path:path}", include_in_schema=False)
+async def serve_spa(full_path: str):
+    rel = full_path.lstrip("/")
+    if (
+        rel == "api"
+        or rel.startswith(("api/", ".context/", "data:"))
+        or len(full_path) > 1024
+        or any(len(seg.encode("utf-8")) > 255 for seg in full_path.split("/"))
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+    try:
+        index_file = _dist_dir / "index.html"
+        if not index_file.is_file():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        if rel:
+            dist_root = _dist_dir.resolve()
+            candidate = (_dist_dir / rel).resolve()
+            candidate.relative_to(dist_root)
             if candidate.is_file():
                 return FileResponse(candidate)
-        except ValueError:
-            pass
-        return FileResponse(_dist_dir / "index.html", headers={"Cache-Control": "no-cache"})
+    except HTTPException:
+        raise
+    except (ValueError, OSError):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+    if rel and Path(rel).suffix.lower() in _SPA_STATIC_EXTS:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+    return FileResponse(_dist_dir / "index.html", headers={"Cache-Control": "no-cache"})

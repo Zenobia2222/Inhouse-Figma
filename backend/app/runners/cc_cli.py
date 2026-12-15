@@ -254,6 +254,12 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             header_lines.append(
                 f"- **设计稿整图参考**: `{manifest['reference_image_path']}`（请先用 `Read` 查看整图，严格还原整体分区比例、光晕配色与层级关系）"
             )
+        if has_any_ref:
+            header_lines.append(
+                "- **【参考设计稿严禁直接嵌入 HTML 红线】**: `.context/elements/reference_design.png`（及 `ref_XX.png`）与参考设计稿的 `image_hash` "
+                "**仅供 `Read` 工具视觉参考，严禁作为 `<img src>` 或 CSS `url()` 嵌入 HTML**；"
+                "HTML 中只允许引用下方「可用图元列表」明确给出的 `./assets/<hash>.png`（或 `.svg`）路径。"
+            )
         skel = manifest.get("canvas_skeleton")
         if isinstance(skel, dict):
             pal = skel.get("palette_samples") or {}

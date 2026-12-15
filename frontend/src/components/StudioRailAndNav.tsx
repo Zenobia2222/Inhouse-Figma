@@ -13,6 +13,7 @@ import {
   Trash2,
   Type,
   X,
+  Zap,
 } from 'lucide-react'
 import type { PageControlItem, Project, ProjectPage, VisualRoleTarget, WorkspaceMode } from '../types'
 
@@ -128,24 +129,54 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
   const renderLogicPanel = (rules: LogicRuleItem[]) => (
     <div
       onClick={(e) => e.stopPropagation()}
-      className="mt-1.5 pt-1.5 border-t space-y-1 select-text cursor-default"
-      style={{ borderColor: 'var(--pf-divider)' }}
+      className="mt-1.5 rounded-md px-2 py-1.5 border border-l-2 space-y-1.5 select-text cursor-default"
+      style={{
+        backgroundColor: 'var(--pf-bg-subtle)',
+        borderColor: 'var(--pf-divider)',
+        borderLeftColor: 'var(--pf-accent-border)',
+      }}
     >
-      {rules.map((item, idx) => (
-        <div key={idx} className="flex items-start gap-1.5 text-[11px] leading-snug">
-          {item.trigger && (
-            <span
-              className="px-1.5 py-0.2 rounded border text-[9px] font-medium shrink-0 mt-0.5"
-              style={getTriggerBadgeStyle(item.trigger)}
-            >
-              {item.trigger}
+      <div
+        className="flex items-center justify-between gap-1.5 text-[10px] font-semibold"
+        style={{ color: 'var(--pf-text-muted)' }}
+      >
+        <span className="inline-flex items-center gap-1">
+          <Zap className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+          <span>交互逻辑：</span>
+        </span>
+        {rules.length > 1 && <span className="font-mono font-normal">{rules.length} 条</span>}
+      </div>
+
+      <div className="space-y-1.5">
+        {rules.map((item, idx) => (
+          <div
+            key={idx}
+            className={`flex items-start gap-1.5 text-[11px] leading-relaxed ${idx > 0 ? 'pt-1 border-t' : ''}`}
+            style={idx > 0 ? { borderColor: 'var(--pf-divider)' } : undefined}
+          >
+            {item.trigger ? (
+              <>
+                <span
+                  className="px-1.5 py-0.2 rounded border text-[9px] font-medium shrink-0 mt-0.5"
+                  style={getTriggerBadgeStyle(item.trigger)}
+                >
+                  {item.trigger}
+                </span>
+                <span className="text-[10px] opacity-55 shrink-0 mt-0.5 select-none" aria-hidden="true">
+                  →
+                </span>
+              </>
+            ) : (
+              <span className="text-[11px] opacity-55 shrink-0 select-none" aria-hidden="true">
+                •
+              </span>
+            )}
+            <span className="min-w-0 break-words" style={{ color: 'var(--pf-text)' }}>
+              {item.detail}
             </span>
-          )}
-          <span className="min-w-0 break-words" style={{ color: 'var(--pf-text-secondary)' }}>
-            {item.detail}
-          </span>
-        </div>
-      ))}
+          </div>
+        ))}
+      </div>
     </div>
   )
 
@@ -336,9 +367,9 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                               e.stopPropagation()
                               toggleLogicExpand(ctrl.pf_id)
                             }}
-                            title={isLogicOpen ? '收起业务逻辑' : '展开业务逻辑'}
-                            aria-label={isLogicOpen ? '收起业务逻辑' : '展开业务逻辑'}
-                            className="p-0.5 rounded hover:bg-[var(--pf-bg-subtle)] shrink-0 cursor-pointer"
+                            title={isLogicOpen ? '收起交互逻辑' : '查看交互逻辑'}
+                            aria-label={isLogicOpen ? '收起交互逻辑' : '查看交互逻辑'}
+                            className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded hover:bg-[var(--pf-bg-subtle)] shrink-0 cursor-pointer"
                             style={{ color: 'var(--pf-text-muted)' }}
                           >
                             {isLogicOpen ? (
@@ -346,6 +377,7 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                             ) : (
                               <ChevronRight className="w-3 h-3" />
                             )}
+                            <Zap className="w-2.5 h-2.5" style={{ color: 'var(--pf-accent)' }} />
                           </button>
                         )}
                         {isBtn ? (
@@ -917,9 +949,9 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                             e.stopPropagation()
                             toggleLogicExpand(ctrl.pf_id)
                           }}
-                          title={isLogicOpen ? '收起业务逻辑' : '展开业务逻辑'}
-                          aria-label={isLogicOpen ? '收起业务逻辑' : '展开业务逻辑'}
-                          className="p-0.5 rounded hover:bg-[var(--pf-bg-subtle)] shrink-0 cursor-pointer"
+                          title={isLogicOpen ? '收起交互逻辑' : '查看交互逻辑'}
+                          aria-label={isLogicOpen ? '收起交互逻辑' : '查看交互逻辑'}
+                          className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded hover:bg-[var(--pf-bg-subtle)] shrink-0 cursor-pointer"
                           style={{ color: 'var(--pf-text-muted)' }}
                         >
                           {isLogicOpen ? (
@@ -927,6 +959,7 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                           ) : (
                             <ChevronRight className="w-3 h-3" />
                           )}
+                          <Zap className="w-2.5 h-2.5" style={{ color: 'var(--pf-accent)' }} />
                         </button>
                       )}
                       {isBtn ? (
