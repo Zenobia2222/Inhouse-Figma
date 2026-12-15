@@ -16,6 +16,7 @@ export function buildVisualEditProbeScript(channel: string): string {
   return `<script id="pf-visual-edit-probe">(function(){
 var CH = ${JSON.stringify(channel)};
 var active = false;
+var presentMode = false;
 var pickMode = false;
 var toolMode = 'select'; // 'select' | 'marquee'
 var selectedEls = [];
@@ -473,9 +474,55 @@ function isRepeatingCardLike(el){
   return false;
 }
 
+function isInteractiveControl(el){
+  if(!el || !el.tagName) return false;
+  if(getViewportRatio(el) >= 0.25) return false;
+  var pfRole = (el.getAttribute && el.getAttribute('data-pf-role') || '').toLowerCase();
+  if(pfRole === 'texture') return false;
+  var tag = el.tagName.toLowerCase();
+  var roleAttr = (el.getAttribute && el.getAttribute('role') || '').toLowerCase();
+  if(tag === 'button' || tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'a' || roleAttr === 'button' || pfRole === 'button' || pfRole === 'textbox'){
+    return true;
+  }
+  var detected = detectControlRole(el);
+  return detected === 'button' || detected === 'textbox';
+}
+
+function isOpaqueBackdrop(el){
+  if(!el || el === document.body || el === document.documentElement || isInsideOverlay(el)) return false;
+  var roleAttr = (el.getAttribute && el.getAttribute('role') || '').toLowerCase();
+  var ariaModal = (el.getAttribute && el.getAttribute('aria-modal') || '').toLowerCase();
+  if(roleAttr === 'dialog' || ariaModal === 'true') return true;
+  var cs = window.getComputedStyle(el);
+  if((cs.position === 'fixed' || cs.position === 'absolute') && getViewportRatio(el) >= 0.5){
+    var bg = cs.backgroundColor || '';
+    if(bg && bg !== 'transparent' && !/^rgba\\([^,]+,[^,]+,[^,]+,\\s*0(\\.0+)?\\)$/.test(bg)){
+      return true;
+    }
+  }
+  return false;
+}
+
+function findEnclosingInteractiveControl(node){
+  var cur = node;
+  while(cur && cur !== document.body && cur !== document.documentElement){
+    if(isInsideOverlay(cur)) return null;
+    if(isInteractiveControl(cur)){
+      if(!cur.getAttribute('data-pf-id')){
+        dynCounter += 1;
+        cur.setAttribute('data-pf-id', 'pf_dyn_' + dynCounter);
+      }
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
 function getEditableTarget(node, drillDown){
   var cur = node;
   var firstPf = null;
+  var firstControl = null;
   var firstComp = null;
   var firstCard = null;
   while(cur && cur !== document.body && cur !== document.documentElement){
@@ -484,6 +531,13 @@ function getEditableTarget(node, drillDown){
       var hasId = !!cur.getAttribute('data-pf-id');
       var hasComp = !!cur.getAttribute('data-pf-component');
       if(!firstPf && hasId) firstPf = cur;
+      if(!firstControl && isInteractiveControl(cur)){
+        if(!hasId){
+          dynCounter += 1;
+          cur.setAttribute('data-pf-id', 'pf_dyn_' + dynCounter);
+        }
+        firstControl = cur;
+      }
       if(!firstCard && hasId && isRepeatingCardLike(cur) && getViewportRatio(cur) < 0.45){
         firstCard = cur;
       }
@@ -494,8 +548,8 @@ function getEditableTarget(node, drillDown){
     cur = cur.parentElement;
   }
   if(drillDown) return firstPf || firstComp;
-  // Prefer explicit data-pf-component, UNLESS the user clicked a smaller interactive card/button
-  // nested inside a large container panel (e.g. a card or button inside a modal/dock)
+  // Never let a larger outer [data-pf-component] container swallow an inner interactive control
+  if(firstControl) return firstControl;
   if(firstComp && firstCard && firstComp.contains(firstCard) && firstComp !== firstCard && getViewportRatio(firstComp) > 0.25){
     return firstCard;
   }
@@ -530,8 +584,8 @@ function readExistingTranslate(el){
   return { dx: 0, dy: 0 };
 }
 
-function syncHoverBox(el){
-  if(!el || !active || selectedEls.indexOf(el) !== -1){
+function syncHoverBox(el, forceShow){
+  if(!el || (!active && !forceShow) || (active && selectedEls.indexOf(el) !== -1)){
     hoverBox.style.display = 'none';
     return;
   }
@@ -785,27 +839,63 @@ function collectMarqueeHits(mRect){
 }
 
 function getTargetAtPoint(clientX, clientY, fallbackNode, drillDown){
+  if(drillDown) return getEditableTarget(fallbackNode, true);
   if(typeof document.elementsFromPoint === 'function'){
     var stack = document.elementsFromPoint(clientX, clientY);
+    var controls = [];
     var bestComp = null;
     var bestImg = null;
     for(var i = 0; i < stack.length; i++){
       var n = stack[i];
       if(isInsideOverlay(n) || n === document.body || n === document.documentElement) continue;
-      var t = getEditableTarget(n, drillDown);
+      if(isOpaqueBackdrop(n)){
+        var modalCtrl = findEnclosingInteractiveControl(n);
+        if(modalCtrl && controls.indexOf(modalCtrl) === -1) controls.push(modalCtrl);
+        break;
+      }
+      var ctrl = findEnclosingInteractiveControl(n);
+      if(ctrl && controls.indexOf(ctrl) === -1){
+        controls.push(ctrl);
+      }
+      var t = getEditableTarget(n, false);
       if(!t) continue;
       var isComp = !!t.getAttribute('data-pf-component');
       var isImg = t.tagName === 'IMG' || t.tagName === 'CANVAS';
       if(isImg && !bestImg) bestImg = t;
       if(isComp && getViewportRatio(t) < 0.35 && !bestComp){
         bestComp = t;
-        break;
       }
+    }
+    if(controls.length > 0){
+      var bestCtrl = controls[0];
+      var bestArea = Infinity;
+      for(var c = 0; c < controls.length; c++){
+        var cr = controls[c].getBoundingClientRect();
+        var area = Math.max(1, cr.width * cr.height);
+        if(area < bestArea){
+          bestArea = area;
+          bestCtrl = controls[c];
+        }
+      }
+      return bestCtrl;
     }
     if(bestComp) return bestComp;
     if(bestImg) return bestImg;
   }
   return getEditableTarget(fallbackNode, drillDown);
+}
+
+function showDefineHighlight(el, durationMs){
+  ensureMounted();
+  clearPing();
+  if(!el) return;
+  showPingBox(el);
+  pingFollowTimer = setTimeout(function(){ showPingBox(el); }, 240);
+  pingTimer = setTimeout(function(){
+    var firstBox = pingLayer.firstElementChild;
+    if(firstBox) firstBox.style.opacity = '0';
+    setTimeout(clearPing, 260);
+  }, durationMs || 10000);
 }
 
 document.addEventListener('dragstart', function(e){
@@ -884,6 +974,9 @@ document.addEventListener('mousemove', function(e){
 }, true);
 
 document.addEventListener('mousedown', function(e){
+  if(e.button === 0){
+    post('ve_canvas_pointerdown', {});
+  }
   if(e.button === 1){
     e.preventDefault();
     e.stopPropagation();
@@ -908,10 +1001,11 @@ document.addEventListener('mousedown', function(e){
       pt.setAttribute('data-pf-id', pfId);
     }
     var r = pt.getBoundingClientRect();
+    var pickedRole = detectElementRole(pt);
     post('ve_pick_element', {
       pf_id: pfId,
       tag: pt.tagName.toLowerCase(),
-      role: detectElementRole(pt),
+      role: pickedRole,
       label: getControlLabel(pt, pfId),
       component_name: getComponentLabel(pt),
       text: (pt.innerText || pt.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 60),
@@ -923,10 +1017,36 @@ document.addEventListener('mousedown', function(e){
       y: Math.round(r.top),
       shiftKey: !!e.shiftKey
     });
+    if(pickedRole === 'button' || pickedRole === 'textbox'){
+      post('ve_define_focus', { pf_id: pfId });
+      showDefineHighlight(pt, 10000);
+    } else {
+      clearPing();
+      post('ve_define_focus', { pf_id: null });
+    }
     return;
   }
   if(!active){
-    clearPing();
+    if(e.button === 0 && !presentMode && !isInsideOverlay(e.target)){
+      hydrateDynamicComponents();
+      var hit = getTargetAtPoint(e.clientX, e.clientY, e.target, false);
+      var hitRole = hit ? detectControlRole(hit) : null;
+      if(hit && (hitRole === 'button' || hitRole === 'textbox')){
+        var hitId = hit.getAttribute('data-pf-id');
+        if(!hitId){
+          dynCounter += 1;
+          hitId = 'pf_dyn_' + dynCounter;
+          hit.setAttribute('data-pf-id', hitId);
+        }
+        post('ve_define_focus', { pf_id: hitId });
+        showDefineHighlight(hit, 10000);
+      } else {
+        clearPing();
+        post('ve_define_focus', { pf_id: null });
+      }
+    } else {
+      clearPing();
+    }
     return;
   }
   if(e.button !== 0) return;
@@ -1032,6 +1152,61 @@ document.addEventListener('mouseup', function(e){
   pendingDragSnapshot = null;
   syncSelectionBoxes();
   emitSelection();
+}, true);
+
+document.addEventListener('contextmenu', function(e){
+  if(presentMode) return;
+  if(isInsideOverlay(e.target)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  ensureMounted();
+  hydrateDynamicComponents();
+  var stack = typeof document.elementsFromPoint === 'function' ? document.elementsFromPoint(e.clientX, e.clientY) : [e.target];
+  var layers = [];
+  var seen = [];
+  for(var i = 0; i < stack.length; i++){
+    var n = stack[i];
+    if(!n || n.nodeType !== 1 || isInsideOverlay(n) || n === document.body || n === document.documentElement) continue;
+    if(isOpaqueBackdrop(n)){
+      var backdropCtrl = findEnclosingInteractiveControl(n);
+      if(backdropCtrl && seen.indexOf(backdropCtrl) === -1) seen.push(backdropCtrl);
+      break;
+    }
+    if(isPageBackground(n) || getViewportRatio(n) >= 0.92) continue;
+    var candidate = findEnclosingInteractiveControl(n) || n;
+    if(seen.indexOf(candidate) !== -1) continue;
+    var cr = candidate.getBoundingClientRect();
+    if(cr.width < 6 || cr.height < 6) continue;
+    seen.push(candidate);
+    var lid = candidate.getAttribute('data-pf-id');
+    if(!lid){
+      dynCounter += 1;
+      lid = 'pf_dyn_' + dynCounter;
+      candidate.setAttribute('data-pf-id', lid);
+    }
+    var ctrlRole = detectControlRole(candidate);
+    var layerRole = ctrlRole === 'button' ? 'button'
+      : ctrlRole === 'textbox' ? 'textbox'
+      : candidate.tagName === 'IMG' || candidate.tagName === 'CANVAS' || (candidate.getAttribute('data-pf-role') || '').toLowerCase() === 'texture' ? 'texture'
+      : candidate.getAttribute('data-pf-component') ? 'component'
+      : 'texture';
+    layers.push({
+      pf_id: lid,
+      role: layerRole,
+      label: getComponentLabel(candidate),
+      tag: candidate.tagName.toLowerCase(),
+      width: Math.round(cr.width),
+      height: Math.round(cr.height)
+    });
+    if(layers.length >= 8) break;
+  }
+  if(layers.length > 0){
+    post('ve_context_layers', {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      layers: layers
+    });
+  }
 }, true);
 
 document.addEventListener('auxclick', function(e){
@@ -1165,6 +1340,24 @@ window.addEventListener('message', function(e){
       syncSelectionBoxes();
       if(wasActive) emitSelection();
     }
+  } else if(d.type === 've_set_present_mode'){
+    presentMode = !!d.enabled;
+    if(presentMode){
+      clearPing();
+      hoverBox.style.display = 'none';
+    }
+  } else if(d.type === 've_preview_hover_id'){
+    ensureMounted();
+    if(!d.pf_id){
+      hoverBox.style.display = 'none';
+      if(!active) uiRoot.style.display = 'none';
+    } else {
+      var prevEl = document.querySelector('[data-pf-id="' + String(d.pf_id).replace(/"/g, '') + '"]');
+      if(prevEl){
+        uiRoot.style.display = 'block';
+        syncHoverBox(prevEl, true);
+      }
+    }
   } else if(d.type === 've_set_pick_mode'){
     pickMode = !!d.enabled && !active;
     ensureMounted();
@@ -1180,17 +1373,10 @@ window.addEventListener('message', function(e){
   } else if(d.type === 've_ping_id' && d.pf_id){
     ensureMounted();
     hydrateDynamicComponents();
-    clearPing();
     var pingEl = document.querySelector('[data-pf-id="' + String(d.pf_id).replace(/"/g, '') + '"]');
     if(pingEl){
       try { pingEl.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' }); } catch(_) {}
-      showPingBox(pingEl);
-      pingFollowTimer = setTimeout(function(){ showPingBox(pingEl); }, 240);
-      pingTimer = setTimeout(function(){
-        var firstBox = pingLayer.firstElementChild;
-        if(firstBox) firstBox.style.opacity = '0';
-        setTimeout(clearPing, 260);
-      }, 1550);
+      showDefineHighlight(pingEl, 10000);
     }
   } else if(d.type === 've_focus_id' && d.pf_id){
     hydrateDynamicComponents();

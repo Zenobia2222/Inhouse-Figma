@@ -7,15 +7,12 @@ import {
   FileCode2,
   FolderPlus,
   Link2,
-  MousePointerClick,
   Pencil,
   Plus,
   Trash2,
-  Type,
   X,
-  Zap,
 } from 'lucide-react'
-import type { PageControlItem, Project, ProjectPage, VisualRoleTarget, WorkspaceMode } from '../types'
+import type { PageControlItem, Project, ProjectPage, WorkspaceMode } from '../types'
 
 interface LogicRuleItem {
   trigger: string | null
@@ -70,7 +67,6 @@ interface ProjectSidebarProps {
   onFocusControl: (pfId: string) => void
   onPingControl: (pfId: string) => void
   onToggleReferenceControl: (ctrl: PageControlItem) => void
-  onConvertControlRole: (pfId: string, targetRole: VisualRoleTarget) => void
   createFormOpen: boolean
   onSetCreateFormOpen: (open: boolean) => void
   onSelectProject: (id: string) => void
@@ -94,7 +90,6 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
   onFocusControl,
   onPingControl,
   onToggleReferenceControl,
-  onConvertControlRole,
   createFormOpen,
   onSetCreateFormOpen,
   onSelectProject,
@@ -140,10 +135,7 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
         className="flex items-center justify-between gap-1.5 text-[10px] font-semibold"
         style={{ color: 'var(--pf-text-muted)' }}
       >
-        <span className="inline-flex items-center gap-1">
-          <Zap className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
-          <span>交互逻辑：</span>
-        </span>
+        <span>交互逻辑：</span>
         {rules.length > 1 && <span className="font-mono font-normal">{rules.length} 条</span>}
       </div>
 
@@ -155,17 +147,12 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
             style={idx > 0 ? { borderColor: 'var(--pf-divider)' } : undefined}
           >
             {item.trigger ? (
-              <>
-                <span
-                  className="px-1.5 py-0.2 rounded border text-[9px] font-medium shrink-0 mt-0.5"
-                  style={getTriggerBadgeStyle(item.trigger)}
-                >
-                  {item.trigger}
-                </span>
-                <span className="text-[10px] opacity-55 shrink-0 mt-0.5 select-none" aria-hidden="true">
-                  →
-                </span>
-              </>
+              <span
+                className="px-1.5 py-0.2 rounded border text-[9px] font-medium shrink-0 mt-0.5"
+                style={getTriggerBadgeStyle(item.trigger)}
+              >
+                {item.trigger}
+              </span>
             ) : (
               <span className="text-[11px] opacity-55 shrink-0 select-none" aria-hidden="true">
                 •
@@ -181,7 +168,7 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
   )
 
   useEffect(() => {
-    if (workspaceMode === 'edit' && selectedControlId) {
+    if ((workspaceMode === 'edit' || workspaceMode === 'define') && selectedControlId) {
       const el = controlRowRefs.current[selectedControlId]
       if (el) {
         el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
@@ -328,10 +315,10 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
             {pageControls.length === 0 ? (
               <div className="px-3 py-8 text-center space-y-1.5">
                 <p className="text-xs font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
-                  当前页未扫描到按钮或文本框
+                  当前页未扫描到按钮或文本控件
                 </p>
                 <p className="text-[11px] leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>
-                  可在画布中点选任意贴图，使用工具条将其转为「按钮」或「文本框」。
+                  可在画布中点选任意贴图，使用底部工具条将其转为「按钮」或「文本」。
                 </p>
               </div>
             ) : (
@@ -348,7 +335,7 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                       controlRowRefs.current[ctrl.pf_id] = el
                     }}
                     onClick={() => onFocusControl(ctrl.pf_id)}
-                    className={`group rounded-lg border px-2.5 py-2 cursor-pointer transition space-y-1.5 ${
+                    className={`group rounded-lg border px-2 py-1.5 cursor-pointer transition ${
                       isSel ? 'ring-1 ring-blue-500/40 shadow-sm' : 'hover:bg-[var(--pf-bg-card-hover)]'
                     }`}
                     style={{
@@ -359,7 +346,25 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                     }}
                   >
                     <div className="flex items-center justify-between gap-1.5 min-w-0">
-                      <div className="flex items-center gap-1 min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <span
+                          className="text-[9px] w-7 text-center py-0.5 rounded shrink-0 font-medium"
+                          style={{
+                            backgroundColor: isBtn ? 'rgba(59,130,246,0.14)' : 'rgba(16,185,129,0.14)',
+                            color: isBtn ? '#3b82f6' : '#10b981',
+                          }}
+                        >
+                          {isBtn ? '按钮' : '文本'}
+                        </span>
+                        <span
+                          className={`text-xs truncate ${isSel ? 'font-semibold' : 'font-medium'}`}
+                          style={{ color: 'var(--pf-text)' }}
+                          title={ctrl.label}
+                        >
+                          {ctrl.label}
+                        </span>
+                      </div>
+                      <span className="w-4 shrink-0 flex items-center justify-end">
                         {hasLogic && (
                           <button
                             type="button"
@@ -369,7 +374,7 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                             }}
                             title={isLogicOpen ? '收起交互逻辑' : '查看交互逻辑'}
                             aria-label={isLogicOpen ? '收起交互逻辑' : '查看交互逻辑'}
-                            className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded hover:bg-[var(--pf-bg-subtle)] shrink-0 cursor-pointer"
+                            className="w-4 h-4 rounded flex items-center justify-center hover:bg-[var(--pf-bg-subtle)] cursor-pointer"
                             style={{ color: 'var(--pf-text-muted)' }}
                           >
                             {isLogicOpen ? (
@@ -377,66 +382,12 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                             ) : (
                               <ChevronRight className="w-3 h-3" />
                             )}
-                            <Zap className="w-2.5 h-2.5" style={{ color: 'var(--pf-accent)' }} />
                           </button>
                         )}
-                        {isBtn ? (
-                          <MousePointerClick className="w-3.5 h-3.5 shrink-0" style={{ color: isSel ? '#3b82f6' : 'var(--pf-accent)' }} />
-                        ) : (
-                          <Type className="w-3.5 h-3.5 shrink-0" style={{ color: isSel ? '#3b82f6' : '#10b981' }} />
-                        )}
-                        <span
-                          className={`text-xs truncate ${isSel ? 'font-semibold' : 'font-medium'}`}
-                          style={{ color: 'var(--pf-text)' }}
-                          title={ctrl.label}
-                        >
-                          {ctrl.label}
-                        </span>
-                      </div>
-                      <span
-                        className="text-[10px] px-1.5 py-0.5 rounded shrink-0 font-medium"
-                        style={{
-                          backgroundColor: isBtn ? 'rgba(59,130,246,0.15)' : 'rgba(16,185,129,0.15)',
-                          color: isBtn ? '#3b82f6' : '#10b981',
-                        }}
-                      >
-                        {isBtn ? '按钮' : '文本框'}
                       </span>
                     </div>
 
                     {hasLogic && isLogicOpen && renderLogicPanel(logicRules)}
-
-                    {/* Hover / Selected Quick 3-State Switcher */}
-                    <div
-                      className={`items-center gap-1 pt-0.5 ${isSel ? 'flex' : 'hidden group-hover:flex'}`}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {([
-                        { id: 'texture', label: '转贴图' },
-                        { id: 'button', label: '按钮' },
-                        { id: 'textbox', label: '文本框' },
-                      ] as const).map((opt) => {
-                        const isCurRole = ctrl.role === opt.id
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            disabled={isCurRole}
-                            onClick={() => onConvertControlRole(ctrl.pf_id, opt.id)}
-                            className={`flex-1 py-0.5 rounded text-[10px] border transition cursor-pointer disabled:cursor-default ${
-                              isCurRole ? 'font-semibold opacity-95' : 'hover:opacity-90 opacity-75'
-                            }`}
-                            style={{
-                              borderColor: isCurRole ? '#3b82f6' : 'var(--pf-border)',
-                              backgroundColor: isCurRole ? 'rgba(59,130,246,0.18)' : 'var(--pf-bg-subtle)',
-                              color: isCurRole ? '#3b82f6' : 'var(--pf-text-secondary)',
-                            }}
-                          >
-                            {opt.label}
-                          </button>
-                        )
-                      })}
-                    </div>
                   </div>
                 )
               })
@@ -914,7 +865,7 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
           {pageControls.length === 0 ? (
             <div className="px-3 py-6 text-center space-y-1">
               <p className="text-[11px] font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
-                当前页暂无按钮或文本框
+                当前页暂无按钮或文本控件
               </p>
               <p className="text-[10px] leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>
                 生成原型后将自动列出交互控件，可点击定位或加入对话引用。
@@ -923,6 +874,7 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
           ) : (
             pageControls.map((ctrl) => {
               const isBtn = ctrl.role === 'button'
+              const isSel = selectedControlId === ctrl.pf_id
               const isReferenced = referencedControlIds.includes(ctrl.pf_id)
               const logicRules = parseControlLogic(ctrl.logic)
               const hasLogic = logicRules.length > 0
@@ -930,51 +882,42 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
               return (
                 <div
                   key={ctrl.pf_id}
+                  ref={(el) => {
+                    controlRowRefs.current[ctrl.pf_id] = el
+                  }}
                   onClick={() => onPingControl(ctrl.pf_id)}
                   title="点击在画布中闪亮定位（不影响原型点击交互）"
                   className={`group rounded-lg border px-2 py-1.5 cursor-pointer transition ${
-                    isReferenced ? 'ring-1 ring-blue-500/35' : 'hover:bg-[var(--pf-bg-card-hover)]'
+                    isSel
+                      ? 'ring-1 ring-blue-500/40 shadow-sm'
+                      : isReferenced
+                        ? 'ring-1 ring-blue-500/35'
+                        : 'hover:bg-[var(--pf-bg-card-hover)]'
                   }`}
                   style={{
-                    borderColor: isReferenced ? 'var(--pf-mode-define-border)' : 'var(--pf-border)',
-                    backgroundColor: isReferenced ? 'var(--pf-mode-define-bg)' : 'var(--pf-bg-panel)',
+                    borderColor: isSel ? '#3b82f6' : isReferenced ? 'var(--pf-mode-define-border)' : 'var(--pf-border)',
+                    borderLeftWidth: isSel ? '3px' : '1px',
+                    borderLeftColor: isSel ? '#3b82f6' : isReferenced ? 'var(--pf-mode-define-border)' : 'var(--pf-border)',
+                    backgroundColor: isSel
+                      ? 'rgba(59,130,246,0.14)'
+                      : isReferenced
+                        ? 'var(--pf-mode-define-bg)'
+                        : 'var(--pf-bg-panel)',
                   }}
                 >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-1 min-w-0 flex-1">
-                      {hasLogic && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            toggleLogicExpand(ctrl.pf_id)
-                          }}
-                          title={isLogicOpen ? '收起交互逻辑' : '查看交互逻辑'}
-                          aria-label={isLogicOpen ? '收起交互逻辑' : '查看交互逻辑'}
-                          className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded hover:bg-[var(--pf-bg-subtle)] shrink-0 cursor-pointer"
-                          style={{ color: 'var(--pf-text-muted)' }}
-                        >
-                          {isLogicOpen ? (
-                            <ChevronDown className="w-3 h-3" />
-                          ) : (
-                            <ChevronRight className="w-3 h-3" />
-                          )}
-                          <Zap className="w-2.5 h-2.5" style={{ color: 'var(--pf-accent)' }} />
-                        </button>
-                      )}
-                      {isBtn ? (
-                        <MousePointerClick
-                          className="w-3.5 h-3.5 shrink-0"
-                          style={{ color: isReferenced ? 'var(--pf-mode-define-text)' : 'var(--pf-accent)' }}
-                        />
-                      ) : (
-                        <Type
-                          className="w-3.5 h-3.5 shrink-0"
-                          style={{ color: isReferenced ? 'var(--pf-mode-define-text)' : '#10b981' }}
-                        />
-                      )}
+                  <div className="flex items-center justify-between gap-1.5 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
                       <span
-                        className="text-xs truncate"
+                        className="text-[9px] w-7 text-center py-0.5 rounded font-medium shrink-0"
+                        style={{
+                          backgroundColor: isBtn ? 'rgba(59,130,246,0.12)' : 'rgba(16,185,129,0.12)',
+                          color: isBtn ? '#3b82f6' : '#10b981',
+                        }}
+                      >
+                        {isBtn ? '按钮' : '文本'}
+                      </span>
+                      <span
+                        className={`text-xs truncate ${isSel ? 'font-semibold' : ''}`}
                         style={{ color: 'var(--pf-text)' }}
                         title={ctrl.label}
                       >
@@ -983,15 +926,6 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      <span
-                        className="text-[9px] px-1.5 py-0.5 rounded font-medium"
-                        style={{
-                          backgroundColor: isBtn ? 'rgba(59,130,246,0.12)' : 'rgba(16,185,129,0.12)',
-                          color: isBtn ? '#3b82f6' : '#10b981',
-                        }}
-                      >
-                        {isBtn ? '按钮' : '文本'}
-                      </span>
                       <button
                         type="button"
                         onClick={(e) => {
@@ -1021,6 +955,27 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                       >
                         <AtSign className="w-3 h-3 shrink-0" />
                       </button>
+                      <span className="w-4 shrink-0 flex items-center justify-end">
+                        {hasLogic && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              toggleLogicExpand(ctrl.pf_id)
+                            }}
+                            title={isLogicOpen ? '收起交互逻辑' : '查看交互逻辑'}
+                            aria-label={isLogicOpen ? '收起交互逻辑' : '查看交互逻辑'}
+                            className="w-4 h-4 rounded flex items-center justify-center hover:bg-[var(--pf-bg-subtle)] cursor-pointer"
+                            style={{ color: 'var(--pf-text-muted)' }}
+                          >
+                            {isLogicOpen ? (
+                              <ChevronDown className="w-3 h-3" />
+                            ) : (
+                              <ChevronRight className="w-3 h-3" />
+                            )}
+                          </button>
+                        )}
+                      </span>
                     </div>
                   </div>
 
