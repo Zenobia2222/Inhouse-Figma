@@ -11,6 +11,10 @@ interface Props {
 }
 
 type TabId = 'conn' | 'gen'
+type ProbeTarget = 'generation' | 'deconstruct'
+type ProbeProtocol = 'anthropic' | 'openai'
+
+const defaultProtocols: Record<ProbeTarget, ProbeProtocol> = { generation: 'anthropic', deconstruct: 'anthropic' }
 
 const FALLBACK_HARNESS: HarnessSettings = {
   gen_max_output_tokens: 32768,
@@ -94,6 +98,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
   const [genModels, setGenModels] = useState<string[]>([])
   const [dcModels, setDcModels] = useState<string[]>([])
   const [probeBusy, setProbeBusy] = useState<string>('')
+  const [protocols, setProtocols] = useState(defaultProtocols)
   const [genProbeMsg, setGenProbeMsg] = useState<ModelProbeOut | null>(null)
   const [dcProbeMsg, setDcProbeMsg] = useState<ModelProbeOut | null>(null)
   const [saving, setSaving] = useState(false)
@@ -114,6 +119,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
       setH({ ...FALLBACK_HARNESS, ...(status?.harness || {}) })
       setGenModels([])
       setDcModels([])
+      setProtocols(defaultProtocols)
       setGenProbeMsg(null)
       setDcProbeMsg(null)
       setError('')
@@ -135,7 +141,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
     setHK('gen_allowed_tools', CC_TOOLS.filter((x) => next.has(x)).join(',') || 'Read,Write,Edit,Glob,Grep')
   }
 
-  const runProbe = async (target: 'generation' | 'deconstruct', mode: 'list' | 'test') => {
+  const runProbe = async (target: ProbeTarget, mode: 'list' | 'test') => {
     const key = target === 'generation' ? apiKeyInput.trim() : dcKeyInput.trim() || undefined
     const gw = target === 'generation' ? gatewayInput.trim() : h.dc_gateway_base_url.trim() || gatewayInput.trim()
     const model = target === 'generation' ? genModel.trim() : dcModel.trim()
@@ -151,8 +157,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
         api_key: key || undefined,
         gateway_base_url: gw || undefined,
         model: mode === 'test' ? model : undefined,
-        // Both Claude Code generation and main-aligned deconstruct speak Anthropic /v1/messages
-        protocol: 'anthropic',
+        protocol: protocols[target],
       })
       if (target === 'generation') {
         setGenProbeMsg(res)
@@ -249,13 +254,30 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
         className={`${msg.ok ? 'pf-pill-success' : 'pf-pill-danger'} text-[11px] rounded-md px-2.5 py-1.5 break-all`}
       >
         {msg.ok ? '✓ ' : '✗ '}
-        {msg.message}
-        {msg.ok && msg.latency_ms ? ` · ${msg.latency_ms}ms · 协议 ${msg.protocol}` : ''}
+        {msg.message.includes('gateway_concurrency_limit')
+          ? `网关账号已达到并发上限（HTTP 429），请等待其他任务结束后重试。${msg.message}`
+          : msg.message}
+        {msg.ok && msg.protocol && ` · ${msg.latency_ms}ms · 协议 ${msg.protocol}`}
       </div>
     )
 
-  const probeButtons = (target: 'generation' | 'deconstruct') => (
-    <div className="flex items-center gap-1.5">
+  const probeButtons = (target: ProbeTarget) => (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <label className="flex items-center gap-1.5 text-[11px]" style={label}>
+        测试协议
+        <select
+          className="pf-input px-2 py-1"
+          value={protocols[target]}
+          disabled={!!probeBusy}
+          onChange={(event) => {
+            setProtocols({ ...protocols, [target]: event.target.value as ProbeProtocol })
+            target === 'generation' ? setGenProbeMsg(null) : setDcProbeMsg(null)
+          }}
+        >
+          <option value="anthropic">Anthropic</option>
+          <option value="openai">OpenAI</option>
+        </select>
+      </label>
       <button
         type="button"
         onClick={() => runProbe(target, 'list')}
@@ -274,6 +296,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
         {probeBusy === `${target}-test` ? <Loader2 className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
         测试连通
       </button>
+      <p className="w-full text-[10px]" style={muted}>协议选择仅用于连通测试。{target === 'generation' ? '原型和 SFS 生成' : '拆图元识别'}仍需网关支持 Anthropic /v1/messages。</p>
     </div>
   )
 

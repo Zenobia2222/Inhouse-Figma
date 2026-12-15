@@ -4,6 +4,7 @@ import {
   FileUp,
   FolderPlus,
   KeyRound,
+  LayoutTemplate,
   LogOut,
   Moon,
   PanelLeftClose,
@@ -35,6 +36,7 @@ interface TopBarProps {
   onCreateQuickProject: () => void
   onOpenImportHtml: () => void
   onOpenSfsGenerator: () => void
+  onOpenHtmlStudio: () => void
   onOpenByokModal: () => void
   onOpenPromptModal: () => void
   onToggleTheme: () => void
@@ -55,6 +57,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCreateQuickProject,
   onOpenImportHtml,
   onOpenSfsGenerator,
+  onOpenHtmlStudio,
   onOpenByokModal,
   onOpenPromptModal,
   onToggleTheme,
@@ -268,6 +271,18 @@ export const TopBar: React.FC<TopBarProps> = ({
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
                 提示词与生成规范
+              </button>
+              <button
+                type="button"
+                disabled={!activeProject || isActiveBusy}
+                onClick={() => {
+                  setSettingsOpen(false)
+                  onOpenHtmlStudio()
+                }}
+                className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-[var(--pf-bg-card-hover)] disabled:opacity-40 cursor-pointer"
+              >
+                <LayoutTemplate className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+                HTML 原型工作台
               </button>
               <div className="my-1 border-t md:hidden" style={{ borderColor: 'var(--pf-divider)' }} />
               <button

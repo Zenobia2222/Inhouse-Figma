@@ -14,12 +14,12 @@ import pytest
 from PIL import Image
 
 # Ensure isolated runtime paths before importing app modules (only if not already configured by earlier test modules)
-if "PF_DATABASE_URL" not in os.environ:
+if "DATABASE_URL" not in os.environ:
     _tmp = Path(tempfile.mkdtemp(prefix="pf_v2_pages_"))
-    os.environ["PF_DATABASE_URL"] = f"sqlite+aiosqlite:///{_tmp / 'pf.db'}"
-    os.environ["PF_NAS_ROOT"] = str(_tmp / "nas")
-    os.environ["PF_WORK_ROOT"] = str(_tmp / "work")
-    os.environ["PF_CC_HOME_ROOT"] = str(_tmp / "cc_home")
+    os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_tmp / 'pf.db'}"
+    os.environ["STORAGE_NAS_DIR"] = str(_tmp / "nas")
+    os.environ["STORAGE_WORK_DIR"] = str(_tmp / "work")
+    os.environ["CC_HOME_ROOT"] = str(_tmp / "cc_home")
 
 from sqlalchemy import select
 
@@ -28,6 +28,7 @@ from app.main import app
 from app.models import Project, ProjectDesign, ProjectPage, ProjectVersion, Run
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
 from app.runners.cc_cli import _build_cc_prompt
+from app.sfs_manager import sfs_manager
 
 
 def _make_png_bytes(color=(30, 144, 255, 255), size=(120, 80)) -> bytes:
@@ -58,6 +59,99 @@ async def _wait_page_run(client: httpx.AsyncClient, page_id: str, timeout_iters:
             return runs
         await asyncio.sleep(0.05)
     return runs
+
+
+@pytest.mark.asyncio
+async def test_sfs_uses_selected_page_version_session_and_skill():
+    client = await _login_client()
+    try:
+        project = (await client.post("/api/projects", json={"name": "SFS 页面归属"})).json()
+        first = next(page["id"] for page in project["pages"] if page["page_type"] == "screen")
+        second = (await client.post(f"/api/projects/{project['id']}/pages", json={"name": "第二页"})).json()["id"]
+        for page_id, marker in [(first, "first-v1"), (second, "second-v1"), (second, "second-v2")]:
+            html = f'<html><body><button data-pf-id="save">{marker}</button></body></html>'
+            response = await client.post(f"/api/pages/{page_id}/html-versions/upload", files={"files": ("index.html", html)})
+            assert response.status_code == 201, response.text
+        async with async_session_factory() as db:
+            for page_id, prompt in [(first, "只属于第一页"), (second, "只属于第二页")]:
+                db.add(Run(project_id=project["id"], page_id=page_id, user_ldap="zhangsan", prompt=prompt, status="success"))
+            await db.commit()
+
+        class DraftRunner:
+            def __init__(self, expected_version):
+                self.expected_version = expected_version
+
+            async def run(self, ctx, emit):
+                assert ctx.task_kind == "sfs"
+                assert ctx.page_id == second
+                html = (ctx.project_dir / "input/index.html").read_text(encoding="utf-8")
+                assert f"second-v{self.expected_version}" in html
+                assert "只属于第二页" in ctx.prompt and "只属于第一页" not in ctx.prompt
+                assert "保存规则" in ctx.prompt
+                (ctx.project_dir / "SFS-draft.md").write_text("# 需求概述\n# 需求澄清\n# 中英文定义", encoding="utf-8")
+
+        url = f"/api/pages/{second}/sfs-runs"
+        for source, expected_version in [("selection", 1), ("version", 1), ("latest", 2)]:
+            payload = {"source": source, "version_num": 1, "include_session": True, "instruction": "保存规则"}
+            if source == "selection":
+                payload["targets"] = [{"pf_id": "save"}]
+            with patch("app.sfs_manager.get_agent_runner", return_value=DraftRunner(expected_version)):
+                response = await client.post(url, json=payload)
+                assert response.status_code == 202, response.text
+                run = response.json()
+                assert run["page_id"] == second and run["version_num"] == expected_version and run["source"] == source
+                await asyncio.wait_for(sfs_manager.tasks[run["id"]], timeout=10)
+            result = (await client.get(f"/api/sfs-runs/{run['id']}")).json()
+            assert result["status"] == "success", result
+            assert result["manifest"]["skill"] == "v12"
+            if source == "selection":
+                assert result["manifest"]["rescued_pf_ids"] == ["save"]
+            stream = await client.get(f"/api/sfs-runs/{run['id']}/stream")
+            assert "event: done" in stream.text
+
+        assert (await client.post(url, json={"source": "selection", "version_num": 1})).status_code == 400
+        assert (await client.post(url, json={"source": "version", "version_num": 0})).status_code == 422
+        assert (await client.post(url, json={"source": "version", "version_num": 99})).status_code == 404
+        assert (await client.post(url, json={"source": "latest", "skill_override": "bad"})).status_code == 422
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sfs_upload_and_project_fallback_use_personal_skill():
+    client = await _login_client()
+    other = await _login_client("lisi")
+    try:
+        project = (await client.post("/api/projects", json={"name": "SFS 上传"})).json()
+        page_id = next(page["id"] for page in project["pages"] if page["page_type"] == "screen")
+        url = f"/api/pages/{page_id}/sfs-runs"
+        assert (await other.post(url, json={"source": "latest"})).status_code == 404
+        skill_url = "/api/sfs-skills/zh"
+        original = (await other.get(skill_url)).json()["content"]
+        marker = f"个人模板 {project['id']}"
+        assert (await client.put(skill_url, json={"content": marker})).status_code == 200
+        assert (await other.get(skill_url)).json()["content"] == original
+
+        class UploadRunner:
+            async def run(self, ctx, emit):
+                assert marker in ctx.prompt
+                assert ctx.page_id == page_id
+                (ctx.project_dir / "SFS-draft.md").write_text("# 需求目标\n# 功能描述\n# 字段资源\n# 界面设计", encoding="utf-8")
+
+        for route, source in [(url, "html"), (f"/api/projects/{project['id']}/sfs-runs", "folder")]:
+            with patch("app.sfs_manager.get_agent_runner", return_value=UploadRunner()):
+                response = await client.post(route, data={"source": source, "skill_override": "zh", "instruction": "导入测试"},
+                                             files={"files": ("index.html", b"<p>upload</p>", "text/html")})
+                assert response.status_code == 202, response.text
+                run = response.json()
+                assert run["page_id"] == page_id and run["instruction"] == "导入测试"
+                await asyncio.wait_for(sfs_manager.tasks[run["id"]], timeout=10)
+            result = (await client.get(f"/api/sfs-runs/{run['id']}")).json()
+            assert result["status"] == "success", result
+            assert result["manifest"]["skill"] == "zh"
+    finally:
+        await client.aclose()
+        await other.aclose()
 
 
 @pytest.mark.asyncio

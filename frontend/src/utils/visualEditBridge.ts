@@ -302,6 +302,8 @@ function serializeEl(el){
   var parent = el.parentElement;
   var siblings = parent ? Array.prototype.slice.call(parent.children).filter(function(c){ return c.id !== '__pf_ve_root__'; }) : [];
   var idx = siblings.indexOf(el);
+  var outer = '';
+  try { outer = (el.outerHTML || '').slice(0, 12000); } catch(_) {}
   return {
     pf_id: pfId,
     component_name: getComponentLabel(el),
@@ -314,7 +316,9 @@ function serializeEl(el){
     dy: (patches[pfId] && patches[pfId].dy) || 0,
     canMovePrev: idx > 0,
     canMoveNext: idx >= 0 && idx < siblings.length - 1,
-    textPreview: (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 60)
+    textPreview: (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 60),
+    outer_html: outer,
+    data_action: el.getAttribute('data-action') || ''
   };
 }
 

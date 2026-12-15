@@ -46,6 +46,14 @@ class HarnessSettings(BaseModel):
     # portion is never derived from this field — the backend always appends it verbatim.
     dc_extra_prompt: str = Field(default="", max_length=4000)
 
+    # --- C. SFS generation (reverse-sfs skills) ---
+    # Skill selection: "v12" (business-clarity style, derived from the real UIH Feishu SFS
+    # sample) or "zh" (template-driven reverse-sfs-zh experiment layer).
+    sfs_skill: Literal["v12", "zh"] = "v12"
+    # Optional extra business rules appended after the skill body in the SFS prompt.
+    # The frozen scope/template/safety rules in sfs_manager._prompt are never derived from this.
+    sfs_extra_prompt: str = Field(default="", max_length=4000)
+
     @field_validator("gen_allowed_tools")
     @classmethod
     def _v_tools(cls, v: str) -> str:

@@ -476,14 +476,14 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
                     msg = event.get("message", {})
                     for block in msg.get("content", []):
                         btype = block.get("type")
-                        if btype in ("text", "thinking"):
-                            txt = str(block.get("text") or block.get("thinking") or "").strip()
+                        if btype == "text":
+                            txt = str(block.get("text") or "").strip()
                             if txt:
                                 await emit(
                                     "thinking",
                                     "success",
-                                    "Claude Code 架构规划与推理",
-                                    sanitize_text(txt, max_len=1400),
+                                    "模型返回阶段反馈" if ctx.task_kind == "sfs" else "Claude Code 执行反馈",
+                                    f"收到 {len(txt)} 字符的模型输出" if ctx.task_kind == "sfs" else sanitize_text(txt, max_len=1400),
                                     elapsed,
                                 )
                         elif btype == "tool_use":
@@ -498,6 +498,9 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
                                 if content_len
                                 else sanitize_text(json.dumps(inp, ensure_ascii=False), 500)
                             )
+                            if ctx.task_kind == "sfs":
+                                tlabel = Path(str(inp.get("file_path") or inp.get("path") or "工作区")).name
+                                detail = f"目标：{tlabel}" + (f" · 约 {content_len} 字符" if content_len else "")
                             await emit(
                                 card,
                                 "success",
@@ -535,6 +538,9 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
                     res_text = sanitize_text(str(event.get("result") or ""), max_len=1000)
                     if is_err:
                         result_error_msg = res_text or "Claude Code 返回执行错误"
+                    if ctx.task_kind == "sfs" and not is_err:
+                        await emit("thinking", "success", "模型调用结束", "准备读取并校验 SFS 草稿", elapsed)
+                        continue
                     await emit(
                         "thinking",
                         "error" if is_err else "success",

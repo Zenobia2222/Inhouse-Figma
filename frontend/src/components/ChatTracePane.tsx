@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   Crosshair,
+  FileText,
   FileWarning,
   Eye,
   ImagePlus,
@@ -78,6 +79,7 @@ interface ChatTracePaneProps {
   onOpenElementPicker: () => void
   onOpenDeconstructModal: () => void
   onOpenByokModal: () => void
+  onGenerateSfsFromSelection?: (targets: SelectedCanvasTarget[]) => void
   onSubmitPrompt: (prompt: string, elementIds: string[], mode: 'auto' | 'revise' | 'create') => Promise<void>
   onCancelRun: (runId: string) => Promise<void>
   onRetryRun: (run: RunItem) => Promise<void>
@@ -128,6 +130,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   onOpenElementPicker,
   onOpenDeconstructModal,
   onOpenByokModal,
+  onGenerateSfsFromSelection,
   onSubmitPrompt,
   onCancelRun,
   onRetryRun,
@@ -1201,6 +1204,23 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   <Sparkles className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
                   <span>拆图元</span>
                 </button>
+
+                {onGenerateSfsFromSelection && (
+                  <button
+                    type="button"
+                    disabled={!project || isRunning || selectedCanvasTargets.length === 0}
+                    onClick={() => onGenerateSfsFromSelection(selectedCanvasTargets)}
+                    title={
+                      selectedCanvasTargets.length > 0
+                        ? `为画布已选的 ${selectedCanvasTargets.length} 个组件生成组件级 SFS 文档`
+                        : '先在画布开启可视化拖拽并选中组件，再生成组件级 SFS'
+                    }
+                    className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
+                  >
+                    <FileText className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+                    <span>SFS{selectedCanvasTargets.length > 0 ? ` (${selectedCanvasTargets.length})` : ''}</span>
+                  </button>
+                )}
 
                 {profiles.length > 0 && (
                   <select

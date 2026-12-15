@@ -111,6 +111,8 @@ class UserApiKeyOut(BaseModel):
     dc_contract_prompt: str = ""
     gen_default_rules_prompt: str = ""
     gen_contract_prompt: str = ""
+    sfs_default_rules_prompt: str = ""
+    sfs_contract_prompt: str = ""
     engine_type: str
     updated_at: Optional[datetime] = None
 
@@ -374,20 +376,26 @@ class TargetComponentIn(BaseModel):
     x: Optional[int] = Field(default=None, ge=-4000, le=8192)
     y: Optional[int] = Field(default=None, ge=-4000, le=8192)
     text_preview: str = Field(default="", max_length=200)
+    outer_html: str = Field(default="", max_length=30000)
+    data_action: str = Field(default="", max_length=120)
 
 
 class SfsRunCreate(BaseModel):
-    source: Literal["latest", "version", "html", "folder"]
+    source: Literal["latest", "version", "html", "folder", "selection"]
     version_num: Optional[int] = Field(default=None, ge=1)
     include_session: bool = False
     instruction: str = Field(default="", max_length=4000)
+    targets: list[TargetComponentIn] = Field(default_factory=list, max_length=50)
+    # Per-run skill override: "v12" (business-clarity style) or "zh" (fixed template).
+    # None = use the user's harness default (sfs_skill).
+    skill_override: Optional[Literal["v12", "zh"]] = None
 
 
 class SfsRunOut(BaseModel):
     id: str
     project_id: str
     page_id: Optional[str] = None
-    source: Literal["latest", "version", "html", "folder"]
+    source: Literal["latest", "version", "html", "folder", "selection"]
     version_num: Optional[int] = None
     include_session: bool
     instruction: str

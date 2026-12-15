@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
-import { CheckCircle2, FileText, Layers, RotateCcw, Save, ShieldAlert, Sparkles, X } from 'lucide-react'
+import { CheckCircle2, ClipboardList, FileText, Layers, Loader2, RotateCcw, Save, ShieldAlert, Sparkles, X } from 'lucide-react'
 import { api } from '../api'
-import type { HarnessSettings, UserApiKeyStatus } from '../types'
+import type { HarnessSettings, SfsSkillMeta, UserApiKeyStatus } from '../types'
 
 const V0_DIRECT_PROMPT_STORAGE_KEY = 'protoforge_v0_direct_prompt_v1'
 
@@ -30,7 +30,7 @@ export function saveV0DirectPrompt(value: string): void {
   }
 }
 
-type PromptTabId = 'gen' | 'v0' | 'dc'
+type PromptTabId = 'gen' | 'v0' | 'dc' | 'sfs'
 
 const FALLBACK_HARNESS: HarnessSettings = {
   gen_max_output_tokens: 32768,
@@ -64,9 +64,37 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
   const [genPrompt, setGenPrompt] = useState('')
   const [v0Prompt, setV0Prompt] = useState(DEFAULT_V0_DIRECT_PROMPT)
   const [dcPrompt, setDcPrompt] = useState('')
+  const [sfsSkill, setSfsSkill] = useState<'v12' | 'zh'>('v12')
+  const [sfsPrompt, setSfsPrompt] = useState('')
+  const [skillContent, setSkillContent] = useState('')
+  const [skillOriginal, setSkillOriginal] = useState('')
+  const [skillMeta, setSkillMeta] = useState<SfsSkillMeta | null>(null)
+  const [skillLoading, setSkillLoading] = useState(false)
+  const [skillSaving, setSkillSaving] = useState(false)
+  const [skillMsg, setSkillMsg] = useState('')
+  const [skillError, setSkillError] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
+
+  const loadSkillBody = async (skillId: 'v12' | 'zh') => {
+    setSkillLoading(true)
+    setSkillError('')
+    setSkillMsg('')
+    try {
+      const out = await api.getSfsSkill(skillId)
+      setSkillMeta(out)
+      setSkillContent(out.content)
+      setSkillOriginal(out.content)
+    } catch (err) {
+      setSkillError(err instanceof Error ? err.message : 'Skill 内容加载失败')
+      setSkillMeta(null)
+      setSkillContent('')
+      setSkillOriginal('')
+    } finally {
+      setSkillLoading(false)
+    }
+  }
 
   useEffect(() => {
     if (open) {
@@ -74,10 +102,20 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
       setGenPrompt(status?.harness?.gen_extra_prompt || status?.gen_default_rules_prompt || '')
       setV0Prompt(loadV0DirectPrompt())
       setDcPrompt(status?.harness?.dc_extra_prompt || status?.dc_default_guidance_prompt || '')
+      setSfsSkill(status?.harness?.sfs_skill || 'v12')
+      setSfsPrompt(status?.harness?.sfs_extra_prompt || '')
       setError('')
       setSuccessMsg('')
     }
   }, [open, status])
+
+  // Load the selected skill's body each time the SFS tab opens or the skill selection changes.
+  useEffect(() => {
+    if (open && tab === 'sfs') {
+      void loadSkillBody(sfsSkill)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, tab, sfsSkill])
 
   if (!open) return null
 
@@ -95,9 +133,12 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
     // 2. Normalize server-side prompts: send "" when unmodified so dynamic viewport/layout rules stay active
     const normGen = genPrompt.trim() === defaultGen ? '' : genPrompt.trim()
     const normDc = dcPrompt.trim() === defaultDc ? '' : dcPrompt.trim()
+    const normSfs = sfsPrompt.trim()
     const serverChanged =
       normGen !== (status?.harness?.gen_extra_prompt || '').trim() ||
-      normDc !== (status?.harness?.dc_extra_prompt || '').trim()
+      normDc !== (status?.harness?.dc_extra_prompt || '').trim() ||
+      normSfs !== (status?.harness?.sfs_extra_prompt || '').trim() ||
+      sfsSkill !== (status?.harness?.sfs_skill || 'v12')
 
     if (!status?.configured) {
       if (serverChanged) {
@@ -115,6 +156,8 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
         ...(status.harness || {}),
         gen_extra_prompt: normGen,
         dc_extra_prompt: normDc,
+        sfs_skill: sfsSkill,
+        sfs_extra_prompt: normSfs,
       }
       const updated = await api.saveUserApiKey({ harness: mergedHarness })
       onUpdated(updated)
@@ -126,6 +169,30 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
     }
   }
 
+  const saveSkillBody = async () => {
+    if (!skillMeta || skillSaving) return
+    setSkillSaving(true)
+    setSkillError('')
+    setSkillMsg('')
+    try {
+      const out = await api.saveSfsSkill(skillMeta.skill_id, skillContent)
+      setSkillMeta(out)
+      setSkillContent(out.content)
+      setSkillOriginal(out.content)
+      setSkillMsg(`Skill「${out.name}」已保存，下一次 SFS 生成立即生效`)
+    } catch (err) {
+      setSkillError(err instanceof Error ? err.message : 'Skill 保存失败，请重试')
+    } finally {
+      setSkillSaving(false)
+    }
+  }
+
+  const resetSkillBody = () => {
+    setSkillContent(skillOriginal)
+    setSkillError('')
+    setSkillMsg('')
+  }
+
   const resetCurrentTab = () => {
     setError('')
     setSuccessMsg('')
@@ -133,6 +200,10 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
       setGenPrompt(status?.gen_default_rules_prompt || '')
     } else if (tab === 'v0') {
       setV0Prompt(DEFAULT_V0_DIRECT_PROMPT)
+    } else if (tab === 'sfs') {
+      setSfsPrompt(status?.sfs_default_rules_prompt || '')
+      setSfsSkill('v12')
+      // Skill body edits are saved explicitly via saveSkillBody; no silent reset here.
     } else {
       setDcPrompt(status?.dc_default_guidance_prompt || '')
     }
@@ -168,7 +239,7 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
                 提示词配置中心
               </h3>
               <p className="text-[11px]" style={{ color: 'var(--pf-text-muted)' }}>
-                独立管理 Demo 生成规则、V0 一键还原与拆图元提示词；固定安全/契约段由后端锁定不可覆盖
+                独立管理 Demo 生成规则、V0 一键还原、拆图元与 SFS 生成规则；固定安全/契约段由后端锁定不可覆盖
               </p>
             </div>
           </div>
@@ -190,6 +261,7 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
                 {tabBtn('gen', 'Demo 生成规则', <FileText className="w-3.5 h-3.5" />)}
                 {tabBtn('v0', 'V0 一键还原', <Sparkles className="w-3.5 h-3.5" />)}
                 {tabBtn('dc', '拆图元规则', <Layers className="w-3.5 h-3.5" />)}
+                {tabBtn('sfs', 'SFS 生成规则', <ClipboardList className="w-3.5 h-3.5" />)}
               </div>
               <button
                 type="button"
@@ -281,6 +353,119 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
                       style={{ color: 'var(--pf-text-secondary)' }}
                     >
                       {status.dc_contract_prompt}
+                    </pre>
+                  </details>
+                )}
+              </section>
+            )}
+
+            {tab === 'sfs' && (
+              <section className="space-y-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
+                    SFS Skill 风格（{sfsSkill === 'v12' ? '默认：业务澄清型 v12' : '当前：模板套填型 zh'}，决定文档骨架与措辞纪律）
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {([
+                      { id: 'v12' as const, label: '业务澄清型（v12 推荐）', detail: '需求概述→需求澄清→界面交互→工作流推演→中英文定义；源自真实 UIH 飞书 SFS 骨架' },
+                      { id: 'zh' as const, label: '模板套填型（reverse-sfs-zh）', detail: '需求目标→功能描述→字段资源→界面设计；严格固定模板章节' },
+                    ]).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSfsSkill(opt.id)}
+                        className={`text-left p-3 border transition cursor-pointer ${sfsSkill === opt.id ? 'pf-btn-accent-soft' : 'pf-card-interactive'}`}
+                        style={{ borderRadius: 'var(--pf-radius-md)', borderColor: sfsSkill === opt.id ? 'var(--pf-accent-border)' : 'var(--pf-border)' }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium" style={{ color: sfsSkill === opt.id ? 'var(--pf-accent-text)' : 'var(--pf-text)' }}>{opt.label}</span>
+                          {sfsSkill === opt.id && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-accent)' }} />}
+                        </div>
+                        <div className="text-[10px] mt-1 leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>{opt.detail}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Online SKILL.md body viewer/editor for the currently selected skill */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
+                      Skill 正文在线编辑（{skillMeta ? `《${skillMeta.name}》· ${(skillMeta.bytes / 1024).toFixed(1)} KB · 更新于 ${new Date(skillMeta.updated_at).toLocaleString()}` : '加载中…'}）
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={skillLoading || skillSaving || skillContent === skillOriginal}
+                        onClick={resetSkillBody}
+                        className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        还原未保存修改
+                      </button>
+                      <button
+                        type="button"
+                        disabled={skillLoading || skillSaving || skillContent.trim() === skillOriginal.trim()}
+                        onClick={saveSkillBody}
+                        className="pf-btn-primary px-2.5 py-1 text-[11px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                      >
+                        {skillSaving ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
+                        保存 Skill
+                      </button>
+                    </div>
+                  </div>
+                  {skillError && (
+                    <div className="text-[11px] p-2 rounded" style={{ color: 'var(--pf-danger-text)', backgroundColor: 'var(--pf-danger-bg)', border: '1px solid var(--pf-danger-border)' }}>{skillError}</div>
+                  )}
+                  {skillMsg && (
+                    <div className="text-[11px] p-2 rounded" style={{ color: 'var(--pf-success-text)', backgroundColor: 'var(--pf-success-bg, rgba(34,197,94,0.08))', border: '1px solid rgba(34,197,94,0.35)' }}>{skillMsg}</div>
+                  )}
+                  {skillLoading ? (
+                    <div className="h-48 flex items-center justify-center text-xs" style={{ color: 'var(--pf-text-muted)' }}>
+                      <Loader2 className="w-4 h-4 animate-spin mr-2" /> 正在加载 Skill 内容…
+                    </div>
+                  ) : (
+                    <textarea
+                      value={skillContent}
+                      onChange={(e) => setSkillContent(e.target.value)}
+                      rows={16}
+                      maxLength={190000}
+                      spellCheck={false}
+                      className="pf-input w-full px-3 py-2 text-[11px] leading-relaxed resize-y font-mono"
+                      placeholder="Skill Markdown 正文（YAML front-matter 自动保留，不在编辑范围）"
+                    />
+                  )}
+                  <p className="text-[10px] leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>
+                    保存后仅对你的下一次及后续 SFS 生成生效。系统模板和其他用户的设置保持不变，YAML 头部原样保留。
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
+                    SFS 业务补充规则（可选，追加在 Skill 之后；留空使用纯 Skill 默认）
+                  </label>
+                  <textarea
+                    value={sfsPrompt}
+                    onChange={(e) => setSfsPrompt(e.target.value)}
+                    rows={6}
+                    maxLength={4000}
+                    placeholder="例如：所有交互行为必须写明触发条件与状态流转；按钮描述需包含置灰/禁用场景；禁止出现任何代码标识符。"
+                    className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y font-mono"
+                  />
+                </div>
+                {status?.sfs_contract_prompt && (
+                  <details className="text-xs">
+                    <summary
+                      className="cursor-pointer select-none font-medium"
+                      style={{ color: 'var(--pf-text-secondary)' }}
+                    >
+                      冻结契约段（业务语义纪律与安全红线，不可编辑）
+                    </summary>
+                    <pre
+                      className="pf-input mt-1.5 w-full px-3 py-2 text-[11px] leading-relaxed whitespace-pre-wrap font-mono"
+                      style={{ color: 'var(--pf-text-secondary)' }}
+                    >
+                      {status.sfs_contract_prompt}
                     </pre>
                   </details>
                 )}

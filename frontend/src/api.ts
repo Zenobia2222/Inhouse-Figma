@@ -6,6 +6,15 @@ import type {
   DeconstructItem,
   ElementUploadOut,
   ExperimentProfile,
+  HtmlElementIn,
+  HtmlElementObject,
+  HtmlPackageManifest,
+  HtmlRelation,
+  HtmlRelationIn,
+  HtmlStateGraph,
+  HtmlAddStateOut,
+  HtmlStateIn,
+  HtmlVersionImportOut,
   ImportHtmlOut,
   ModelProbeOut,
   PrivateAssetIn,
@@ -23,11 +32,40 @@ import type {
   StandardTraceEvent,
   SfsRunItem,
   SfsDonePayload,
+  SfsSkillMeta,
+  SfsDraftIn,
+  SfsDraftOut,
+  SfsSnapshotRecord,
+  HtmlAnalysisSnapshot,
+  SfsSnapshotRef,
   UserApiKeyStatus,
   UserInfo,
   UserSettingsUpdate,
   VisualPatchOp,
 } from './types'
+
+interface SfsRunInput {
+  source: SfsRunItem['source']
+  version_num?: number
+  include_session: boolean
+  instruction: string
+  files?: File[]
+  targets?: SelectedCanvasTarget[]
+  skill_override?: 'v12' | 'zh'
+}
+
+function submitSfsRun(path: string, { files, ...input }: SfsRunInput) {
+  if (!files?.length) {
+    return request<SfsRunItem>(path, { method: 'POST', body: JSON.stringify(input) })
+  }
+  const body = new FormData()
+  body.append('source', input.source)
+  body.append('include_session', String(input.include_session))
+  body.append('instruction', input.instruction)
+  if (input.skill_override) body.append('skill_override', input.skill_override)
+  files.forEach((file) => body.append('files', file, file.webkitRelativePath || file.name))
+  return request<SfsRunItem>(path, { method: 'POST', body })
+}
 
 export class ApiError extends Error {
   status: number
@@ -165,36 +203,8 @@ export const api = {
     request<{ ok: boolean }>(`/api/pages/${pageId}/designs/${designId}`, {
       method: 'DELETE',
     }),
-  createPageSfsRun: (
-    pageId: string,
-    payload: {
-      source: SfsRunItem['source']
-      version_num?: number
-      include_session: boolean
-      instruction: string
-      files?: File[]
-    },
-  ) => {
-    const files = payload.files
-    if (files?.length) {
-      const fd = new FormData()
-      fd.append('source', payload.source)
-      if (payload.version_num !== undefined) fd.append('version_num', String(payload.version_num))
-      fd.append('include_session', String(payload.include_session))
-      fd.append('instruction', payload.instruction)
-      files.forEach((file) => fd.append('files', file, file.webkitRelativePath || file.name))
-      return request<SfsRunItem>(`/api/pages/${pageId}/sfs-runs`, { method: 'POST', body: fd })
-    }
-    return request<SfsRunItem>(`/api/pages/${pageId}/sfs-runs`, {
-      method: 'POST',
-      body: JSON.stringify({
-        source: payload.source,
-        version_num: payload.version_num,
-        include_session: payload.include_session,
-        instruction: payload.instruction,
-      }),
-    })
-  },
+  createPageSfsRun: (pageId: string, input: SfsRunInput) =>
+    submitSfsRun(`/api/pages/${pageId}/sfs-runs`, input),
   listPageRuns: (pageId: string) => request<RunItem[]>(`/api/pages/${pageId}/runs`),
   createPageRun: (
     pageId: string,
@@ -393,59 +403,62 @@ export const api = {
     }),
 
   // SFS Reverse Specification
-  createSfsRun: (
-    projectId: string,
-    payload: {
-      source: SfsRunItem['source']
-      version_num?: number
-      include_session: boolean
-      instruction: string
-      files?: File[]
-    },
-  ) => {
-    const files = payload.files
-    if (files?.length) {
-      const fd = new FormData()
-      fd.append('source', payload.source)
-      if (payload.version_num !== undefined) fd.append('version_num', String(payload.version_num))
-      fd.append('include_session', String(payload.include_session))
-      fd.append('instruction', payload.instruction)
-      files.forEach((file) => fd.append('files', file, file.webkitRelativePath || file.name))
-      return request<SfsRunItem>(`/api/projects/${projectId}/sfs-runs`, { method: 'POST', body: fd })
-    }
-    return request<SfsRunItem>(`/api/projects/${projectId}/sfs-runs`, {
-      method: 'POST',
-      body: JSON.stringify({
-        source: payload.source,
-        version_num: payload.version_num,
-        include_session: payload.include_session,
-        instruction: payload.instruction,
-      }),
-    })
-  },
+  createSfsRun: (projectId: string, input: SfsRunInput) =>
+    submitSfsRun(`/api/projects/${projectId}/sfs-runs`, input),
   getSfsRun: (runId: string) => request<SfsRunItem>(`/api/sfs-runs/${runId}`),
+
+  // SFS Skill online viewing & editing
+  listSfsSkills: () =>
+    request<SfsSkillMeta[]>(`/api/sfs-skills`, { method: 'GET' }),
+  getSfsSkill: (skillId: string) =>
+    request<SfsSkillMeta & { content: string }>(`/api/sfs-skills/${skillId}`, { method: 'GET' }),
+  saveSfsSkill: (skillId: string, content: string) =>
+    request<SfsSkillMeta & { content: string }>(`/api/sfs-skills/${skillId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    }),
   subscribeSfsRunStream: (runId: string, callbacks: {
     onTrace: (event: StandardTraceEvent) => void
     onDone: (payload: SfsDonePayload) => void
     onConnectionChange?: (state: 'connected' | 'reconnecting') => void
+    onHeartbeat?: () => void
   }): (() => void) => {
     let closed = false
     let lastSeq = 0
     let es: EventSource | null = null
     let retryTimer: number | null = null
+    let watchdog: number | undefined
+    const reconnect = () => {
+      if (closed || retryTimer !== null) return
+      window.clearTimeout(watchdog)
+      es?.close()
+      callbacks.onConnectionChange?.('reconnecting')
+      retryTimer = window.setTimeout(connect, 1500)
+    }
+    const received = () => {
+      window.clearTimeout(watchdog)
+      watchdog = window.setTimeout(reconnect, 30000)
+      callbacks.onConnectionChange?.('connected')
+      callbacks.onHeartbeat?.()
+    }
     const connect = () => {
       if (closed) return
+      retryTimer = null
+      watchdog = window.setTimeout(reconnect, 30000)
       es = new EventSource(`/api/sfs-runs/${encodeURIComponent(runId)}/stream?afterSeq=${lastSeq}`, { withCredentials: true })
-      es.onopen = () => callbacks.onConnectionChange?.('connected')
+      es.addEventListener('ping', received)
       es.addEventListener('trace', (event) => {
         try {
           const parsed = JSON.parse((event as MessageEvent).data) as StandardTraceEvent
-          lastSeq = Math.max(lastSeq, parsed.seq)
+          if (parsed.run_id !== runId || parsed.seq <= lastSeq) return
+          received()
+          lastSeq = parsed.seq
           callbacks.onTrace(parsed)
         } catch { /* ignore malformed trace */ }
       })
       es.addEventListener('done', (event) => {
         closed = true
+        window.clearTimeout(watchdog)
         es?.close()
         try {
           callbacks.onDone(JSON.parse((event as MessageEvent).data) as SfsDonePayload)
@@ -453,17 +466,12 @@ export const api = {
           callbacks.onDone({ run_id: runId, status: 'failed', markdown: null, warnings: [], error_message_safe: '事件流已结束' })
         }
       })
-      es.onerror = () => {
-        es?.close()
-        if (!closed) {
-          callbacks.onConnectionChange?.('reconnecting')
-          retryTimer = window.setTimeout(connect, 1500)
-        }
-      }
+      es.onerror = reconnect
     }
     connect()
     return () => {
       closed = true
+      window.clearTimeout(watchdog)
       if (retryTimer !== null) window.clearTimeout(retryTimer)
       es?.close()
     }
@@ -535,6 +543,90 @@ export const api = {
   getExportUrl: (projectId: string, versionNum: number) =>
     `/api/projects/${projectId}/versions/${versionNum}/export`,
   getErrorReportUrl: (runId: string) => `/api/runs/${runId}/error-report`,
+  importHtmlVersion: (pageId: string, body: { source_dir: string; entry: string; label?: string }) =>
+    request<HtmlVersionImportOut>(`/api/pages/${pageId}/html-versions`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  uploadHtmlVersion: (pageId: string, files: Array<{ file: File; path: string }>, entry: string) => {
+    const form = new FormData()
+    form.append('entry', entry)
+    for (const item of files) form.append('files', item.file, item.path)
+    return request<HtmlVersionImportOut>(`/api/pages/${pageId}/html-versions/upload`, {
+      method: 'POST',
+      body: form,
+    })
+  },
+  getHtmlManifest: (pageId: string, versionNum: number) =>
+    request<HtmlPackageManifest>(`/api/pages/${pageId}/html-versions/${versionNum}/manifest`),
+  htmlVersionFileUrl: (pageId: string, versionNum: number, file: string) =>
+    `/api/pages/${pageId}/html-versions/${versionNum}/files/${file.split('/').map(encodeURIComponent).join('/')}`,
+  getHtmlStates: (pageId: string, versionNum: number) =>
+    request<HtmlStateGraph>(`/api/pages/${pageId}/html-versions/${versionNum}/states`),
+  addHtmlState: (pageId: string, versionNum: number, body: HtmlStateIn) =>
+    request<HtmlAddStateOut>(`/api/pages/${pageId}/html-versions/${versionNum}/states`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  lockHtmlElement: (pageId: string, versionNum: number, body: HtmlElementIn) =>
+    request<HtmlElementObject>(`/api/pages/${pageId}/html-versions/${versionNum}/elements`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  relateHtmlElements: (pageId: string, versionNum: number, body: HtmlRelationIn) =>
+    request<HtmlRelation>(`/api/pages/${pageId}/html-versions/${versionNum}/relations`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  saveSfsDraft: (pageId: string, versionNum: number, body: SfsDraftIn) =>
+    request<SfsDraftOut>(`/api/pages/${pageId}/html-versions/${versionNum}/sfs/draft`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  getSfsDraft: (pageId: string, versionNum: number, docId: string) =>
+    request<SfsDraftOut>(`/api/pages/${pageId}/html-versions/${versionNum}/sfs/${encodeURIComponent(docId)}/draft`),
+  createSfsSnapshot: (pageId: string, versionNum: number, docId: string) =>
+    request<SfsSnapshotRef>(
+      `/api/pages/${pageId}/html-versions/${versionNum}/sfs/${encodeURIComponent(docId)}/snapshots`,
+      { method: 'POST' },
+    ),
+  startHtmlAnalysis: (pageId: string, versionNum: number) =>
+    request<HtmlAnalysisSnapshot & { job_id: string }>(
+      `/api/pages/${pageId}/html-versions/${versionNum}/analysis`,
+      { method: 'POST' },
+    ),
+  pollHtmlAnalysis: (pageId: string, versionNum: number, jobId: string, afterSeq = 0) =>
+    request<HtmlAnalysisSnapshot>(
+      `/api/pages/${pageId}/html-versions/${versionNum}/analysis/${jobId}?after_seq=${afterSeq}`,
+    ),
+  reportHtmlCandidates: (
+    pageId: string,
+    versionNum: number,
+    jobId: string,
+    candidates: Array<{ key: string; label: string; action: string }>,
+  ) =>
+    request<HtmlAnalysisSnapshot>(
+      `/api/pages/${pageId}/html-versions/${versionNum}/analysis/${jobId}/candidates`,
+      { method: 'PUT', body: JSON.stringify({ candidates }) },
+    ),
+  answerHtmlDecision: (pageId: string, versionNum: number, jobId: string, decisionId: string, answer: string) =>
+    request<HtmlAnalysisSnapshot>(
+      `/api/pages/${pageId}/html-versions/${versionNum}/analysis/${jobId}/decisions/${encodeURIComponent(decisionId)}`,
+      { method: 'POST', body: JSON.stringify({ answer }) },
+    ),
+  buildSfsSkeleton: (pageId: string, versionNum: number, scopeObjectIds: string[]) =>
+    request<{ markdown: string }>(
+      `/api/pages/${pageId}/html-versions/${versionNum}/sfs/skeleton`,
+      { method: 'POST', body: JSON.stringify({ scope_object_ids: scopeObjectIds }) },
+    ),
+  getSfsSnapshot: (pageId: string, versionNum: number, docId: string, number: number) =>
+    request<SfsSnapshotRecord>(
+      `/api/pages/${pageId}/html-versions/${versionNum}/sfs/${encodeURIComponent(docId)}/snapshots/${number}`,
+    ),
+  listSfsSnapshots: (pageId: string, versionNum: number, docId: string) =>
+    request<SfsSnapshotRef[]>(
+      `/api/pages/${pageId}/html-versions/${versionNum}/sfs/${encodeURIComponent(docId)}/snapshots`,
+    ),
 }
 
 /**

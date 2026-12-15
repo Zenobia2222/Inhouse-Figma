@@ -27,6 +27,7 @@ os.environ["RUN_TIMEOUT_SECONDS"] = "60"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app.config import settings
 from app.crypto import encrypt_api_key, mask_api_key
 from app.database import init_db, async_session_factory, engine
 from app.main import app
@@ -353,7 +354,7 @@ async def test_us03_us04_us08_shared_elements_permissions_soft_delete_and_zip_ex
                 await asyncio.sleep(0.05)
 
         # Verify .context/elements/manifest.json snapshot was written for Agent
-        manifest_file = TEST_ROOT / "work" / "zhangsan" / pid / "pages" / page_id_a / ".context" / "elements" / "manifest.json"
+        manifest_file = settings.work_path / "zhangsan" / pid / "pages" / page_id_a / ".context" / "elements" / "manifest.json"
         assert manifest_file.exists()
         mdata = json.loads(manifest_file.read_text(encoding="utf-8"))
         assert mdata["elements"][0]["image_hash"] == img_hash
@@ -425,7 +426,8 @@ async def test_us05_us06_validation_gate_rollback_revert_and_timeout():
 
         p_after_bad = (await client.get(f"/api/projects/{pid}")).json()
         assert p_after_bad["current_version"] == 1
-        assert "VERSION_ONE" in (TEST_ROOT / "work" / "zhangsan" / pid / "pages" / page_id_b / "index.html").read_text(encoding="utf-8")
+        page_html = settings.work_path / "zhangsan" / pid / "pages" / page_id_b / "index.html"
+        assert "VERSION_ONE" in page_html.read_text(encoding="utf-8")
 
         # 3. Valid V2
         r2 = SlowMockRunner(delay=0.05, html="<!DOCTYPE html><html><head><title>V2</title></head><body><h1>VERSION_TWO</h1></body></html>")
@@ -442,7 +444,7 @@ async def test_us05_us06_validation_gate_rollback_revert_and_timeout():
         assert rev["baseline_version"] == 1
         assert rev["session_id"] == orig_session
         assert rev["pending_revert_note"] and "V1" in rev["pending_revert_note"]
-        assert "VERSION_ONE" in (TEST_ROOT / "work" / "zhangsan" / pid / "pages" / page_id_b / "index.html").read_text(encoding="utf-8")
+        assert "VERSION_ONE" in page_html.read_text(encoding="utf-8")
 
         # 5. Iterate from reverted baseline -> runner sees preserved session_id + revert anchor -> commits V3
         r3 = SlowMockRunner(delay=0.05, html="<!DOCTYPE html><html><head><title>V3</title></head><body><h1>VERSION_THREE</h1></body></html>")
@@ -458,7 +460,6 @@ async def test_us05_us06_validation_gate_rollback_revert_and_timeout():
         assert (await client.get(f"/api/projects/{pid}")).json()["current_version"] == 3
 
         # 6. Hard timeout auto-rollback test
-        from app.config import settings
         old_timeout = settings.run_timeout_seconds
         settings.run_timeout_seconds = 1
         r_hang = SlowMockRunner(delay=5.0)
@@ -472,7 +473,7 @@ async def test_us05_us06_validation_gate_rollback_revert_and_timeout():
                 runs = (await client.get(f"/api/projects/{pid}/runs")).json()
                 t_run = [x for x in runs if x["id"] == run_t["id"]][0]
                 assert t_run["status"] == "timeout"
-                assert "VERSION_THREE" in (TEST_ROOT / "work" / "zhangsan" / pid / "pages" / page_id_b / "index.html").read_text(encoding="utf-8")
+                assert "VERSION_THREE" in page_html.read_text(encoding="utf-8")
         finally:
             settings.run_timeout_seconds = old_timeout
     finally:

@@ -101,6 +101,12 @@ def get_project_sessions_dir(user_ldap: str, project_id: str, page_id: Optional[
 #   <NAS>/assets/elements/<sha256>.png
 #   <NAS>/workspaces/<user_ldap>/<project_id>/versions/v{N}/index.html
 # ---------------------------------------------------------------------------
+def get_user_sfs_skill_path(user_ldap: str, skill_id: str) -> Path:
+    owner = _assert_safe_segment(user_ldap, "user_ldap")
+    skill = _assert_safe_segment(skill_id, "skill_id")
+    return _assert_within(settings.nas_path, settings.nas_path / "sfs_skills" / owner / f"{skill}.md")
+
+
 def get_project_sfs_dir(user_ldap: str, project_id: str, run_id: str) -> Path:
     u = _assert_safe_segment(user_ldap, "user_ldap")
     p = _assert_safe_segment(project_id, "project_id")

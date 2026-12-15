@@ -6,6 +6,7 @@ import {
   BoxSelect,
   Check,
   Download,
+  FileText,
   FileUp,
   History,
   Loader2,
@@ -23,6 +24,9 @@ import {
   Undo2,
   Wrench,
   X,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  GripHorizontal,
 } from 'lucide-react'
 import { api } from '../api'
 import {
@@ -56,6 +60,7 @@ interface PreviewCanvasProps {
   onRepairRuntimeError: (errorMsg: string) => void
   onVisualPatched?: (res: ImportHtmlOut) => Promise<void> | void
   onSelectedTargetsChange?: (targets: SelectedCanvasTarget[]) => void
+  onGenerateSfsFromSelection?: (targets: SelectedCanvasTarget[]) => void
   deselectTargetSignal?: { pf_id: string; seq: number } | null
 }
 
@@ -120,6 +125,9 @@ interface SelectedVisualElement {
   canMovePrev: boolean
   canMoveNext: boolean
   textPreview: string
+  /** snake_case to match visualEditBridge serializeEl() payload keys verbatim */
+  outer_html?: string
+  data_action?: string
 }
 
 export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
@@ -140,6 +148,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   onRepairRuntimeError,
   onVisualPatched,
   onSelectedTargetsChange,
+  onGenerateSfsFromSelection,
   deselectTargetSignal,
 }) => {
   const [resetKey, setResetKey] = useState(0)
@@ -152,6 +161,73 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
   // Route-B Figma-style Visual Edit State
   const [visualEditMode, setVisualEditMode] = useState(false)
+  // Floating inspector bar: draggable position + 3-level density (compact/normal/expanded).
+  const [veBarPos, setVeBarPos] = useState<{ x: number; y: number } | null>(null)
+  const [veBarScale, setVeBarScale] = useState<0.85 | 1 | 1.15>(() => {
+    const saved = Number(localStorage.getItem('pf_ve_bar_scale'))
+    return saved === 0.85 || saved === 1.15 ? (saved as 0.85 | 1 | 1.15) : 1
+  })
+  const veBarRef = useRef<HTMLDivElement | null>(null)
+  const veBarDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null)
+
+  // Restore last floating position (clamped into the stage) once edit mode turns on.
+  useEffect(() => {
+    if (!visualEditMode) {
+      setVeBarPos(null)
+      return
+    }
+    const stage = stageRef.current
+    if (!stage) return
+    try {
+      const saved = JSON.parse(localStorage.getItem('pf_ve_bar_pos') || 'null') as { x: number; y: number } | null
+      if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+        const sr = stage.getBoundingClientRect()
+        setVeBarPos({
+          x: Math.max(8, Math.min(saved.x, sr.width - 240)),
+          y: Math.max(8, Math.min(saved.y, sr.height - 80)),
+        })
+      }
+    } catch {
+      // ignore malformed saved position
+    }
+  }, [visualEditMode])
+
+  const onVeBarDragStart = (e: React.MouseEvent) => {
+    const stage = stageRef.current
+    const bar = veBarRef.current
+    if (!stage || !bar) return
+    e.preventDefault()
+    const sr = stage.getBoundingClientRect()
+    const br = bar.getBoundingClientRect()
+    const cur = veBarPos ?? {
+      x: br.left - sr.left,
+      y: br.top - sr.top,
+    }
+    veBarDragRef.current = { startX: e.clientX, startY: e.clientY, origX: cur.x, origY: cur.y }
+    const onMove = (ev: MouseEvent) => {
+      const d = veBarDragRef.current
+      if (!d) return
+      const nx = Math.max(4, Math.min(d.origX + (ev.clientX - d.startX), sr.width - 160))
+      const ny = Math.max(4, Math.min(d.origY + (ev.clientY - d.startY), sr.height - 44))
+      setVeBarPos({ x: nx, y: ny })
+    }
+    const onUp = () => {
+      veBarDragRef.current = null
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      setVeBarPos((p) => {
+        if (p) localStorage.setItem('pf_ve_bar_pos', JSON.stringify({ x: Math.round(p.x), y: Math.round(p.y) }))
+        return p
+      })
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
+  const changeVeBarScale = (next: 0.85 | 1 | 1.15) => {
+    setVeBarScale(next)
+    localStorage.setItem('pf_ve_bar_scale', String(next))
+  }
   const [veTool, setVeTool] = useState<'select' | 'marquee'>('select')
   const [selectedEl, setSelectedEl] = useState<SelectedVisualElement | null>(null)
   const [selectedList, setSelectedList] = useState<SelectedVisualElement[]>([])
@@ -235,6 +311,8 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             x: item.x ?? 0,
             y: item.y ?? 0,
             text_preview: item.textPreview || '',
+            outer_html: item.outer_html || '',
+            data_action: item.data_action || '',
           })),
         )
         if (Array.isArray(data.patches)) {
@@ -695,7 +773,46 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
       {/* Route-B Floating Figma Visual-Edit Inspector Bar */}
       {visualEditMode && previewHtml && (
-        <div className="pf-popover absolute bottom-3.5 left-1/2 -translate-x-1/2 z-30 max-w-[96%] px-3 py-2 rounded-xl flex flex-wrap items-center gap-2 text-[11px] shadow-2xl">
+        <div
+          ref={veBarRef}
+          className={`pf-popover z-30 px-3 py-2 rounded-xl flex flex-wrap items-center gap-2 text-[11px] shadow-2xl ${
+            veBarPos ? 'absolute' : 'absolute bottom-3.5 left-1/2 -translate-x-1/2'
+          } ${veBarScale !== 1 ? 'origin-bottom' : ''}`}
+          style={
+            veBarPos
+              ? { left: veBarPos.x, top: veBarPos.y, transform: `scale(${veBarScale})`, maxWidth: '96%' }
+              : { maxWidth: '96%', transform: `translateX(-50%) scale(${veBarScale})`, transformOrigin: 'bottom center' }
+          }
+        >
+          {/* Drag handle + density controls */}
+          <div
+            onMouseDown={onVeBarDragStart}
+            title="按住拖动此工具条；松手后位置自动记忆"
+            className="flex items-center gap-0.5 pl-0.5 pr-1 cursor-move select-none shrink-0"
+          >
+            <GripHorizontal className="w-3.5 h-3.5" style={{ color: 'var(--pf-text-muted)' }} />
+          </div>
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => changeVeBarScale(veBarScale === 0.85 ? 1 : 0.85)}
+              disabled={veBarScale === 0.85}
+              title={veBarScale === 0.85 ? '已是最小' : '缩小工具条'}
+              className="pf-btn-ghost p-0.5 cursor-pointer disabled:opacity-30"
+            >
+              <ChevronsDownUp className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => changeVeBarScale(veBarScale === 1.15 ? 1 : 1.15)}
+              disabled={veBarScale === 1.15}
+              title={veBarScale === 1.15 ? '已是最大' : '放大工具条'}
+              className="pf-btn-ghost p-0.5 cursor-pointer disabled:opacity-30"
+            >
+              <ChevronsUpDown className="w-3 h-3" />
+            </button>
+          </div>
+
           <div className="pf-seg-track flex items-center p-0.5 rounded-lg">
             <button
               type="button"
@@ -801,6 +918,32 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                 放弃 ({pendingPatches.length})
               </button>
             )}
+            <button
+              type="button"
+              disabled={selectedList.length === 0 || !onGenerateSfsFromSelection}
+              onClick={() => {
+                if (!onGenerateSfsFromSelection || selectedList.length === 0) return
+                onGenerateSfsFromSelection(
+                  selectedList.map((item) => ({
+                    pf_id: item.pf_id,
+                    component_name: item.component_name || `${item.tag} #${item.pf_id}`,
+                    tag: item.tag,
+                    width: item.width,
+                    height: item.height,
+                    x: item.x ?? 0,
+                    y: item.y ?? 0,
+                    text_preview: item.textPreview || '',
+                    outer_html: item.outer_html || '',
+                    data_action: item.data_action || '',
+                  })),
+                )
+              }}
+              title="为选中的组件生成组件级 SFS 文档（沿用正式 SFS 章节结构）"
+              className="pf-btn px-2.5 py-1 text-[11px] font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+            >
+              <FileText className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+              生成 SFS ({selectedList.length})
+            </button>
             <button
               type="button"
               disabled={pendingPatches.length === 0 || savingPatches}

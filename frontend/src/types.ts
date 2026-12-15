@@ -15,6 +15,8 @@ export interface HarnessSettings {
   gen_extra_prompt: string
   dc_gateway_base_url: string
   dc_extra_prompt: string
+  sfs_skill?: 'v12' | 'zh'
+  sfs_extra_prompt?: string
 }
 
 export interface UserApiKeyStatus {
@@ -32,6 +34,8 @@ export interface UserApiKeyStatus {
   dc_contract_prompt?: string
   gen_default_rules_prompt?: string
   gen_contract_prompt?: string
+  sfs_default_rules_prompt?: string
+  sfs_contract_prompt?: string
   engine_type: string
   updated_at: string | null
 }
@@ -171,6 +175,8 @@ export interface SelectedCanvasTarget {
   x: number
   y: number
   text_preview: string
+  outer_html?: string
+  data_action?: string
 }
 
 export interface SharedElement {
@@ -345,7 +351,7 @@ export interface RunDonePayload {
   error_message_safe: string | null
 }
 
-export type SfsSource = 'latest' | 'version' | 'html' | 'folder'
+export type SfsSource = 'latest' | 'version' | 'html' | 'folder' | 'selection'
 export type SfsRunStatus = 'running' | 'success' | 'failed' | 'cancelled'
 
 export interface SfsRunItem {
@@ -375,6 +381,178 @@ export interface SfsDonePayload {
   error_message_safe: string | null
 }
 
+export interface SfsSkillMeta {
+  skill_id: string
+  name: string
+  description: string
+  is_default: boolean
+  bytes: number
+  updated_at: string
+}
+
+export type HtmlReproLevel = 'self-contained' | 'partial' | 'interactive-dependent' | 'invalid'
+
+export interface HtmlReproCheck {
+  entry_found: boolean
+  missing_refs: string[]
+  external_refs: string[]
+  fetch_calls: string[]
+  host_api_refs: string[]
+  level: HtmlReproLevel
+  notes: string[]
+}
+
+export interface HtmlFileEntry {
+  path: string
+  size: number
+  sha256: string
+}
+
+export interface HtmlPackageManifest {
+  input_kind: 'single-file' | 'folder'
+  entry: string
+  files: HtmlFileEntry[]
+  total_bytes: number
+  package_sha256: string
+  repro: HtmlReproCheck
+}
+
+export interface HtmlVersionImportOut {
+  version_num: number
+  label: string
+  manifest: HtmlPackageManifest
+}
+
+export interface HtmlStateStep {
+  action: string
+  target_key: string
+}
+
+export interface HtmlStateSnapshot {
+  state_id: string
+  version_id: string
+  name: string
+  parent_state_id: string | null
+  steps: HtmlStateStep[]
+  screenshot_ref: string | null
+  screen_signature?: string | null
+}
+
+export interface HtmlElementObject {
+  object_id: string
+  version_id: string
+  state_id: string
+  state_element_key: string
+  label: string
+  semantic: Record<string, string>
+  bbox: [number, number, number, number] | null
+}
+
+export interface HtmlRelation {
+  from_object_id: string
+  to_object_id: string
+  kind: 'triggers' | 'navigates_to' | 'saves_to' | 'same_business_entity'
+  note: string
+}
+
+export interface HtmlStateGraph {
+  version_id: string
+  states: HtmlStateSnapshot[]
+  objects: HtmlElementObject[]
+  relations: HtmlRelation[]
+}
+
+export interface HtmlStateIn {
+  state_id: string
+  name: string
+  parent_state_id?: string | null
+  steps?: HtmlStateStep[]
+  screen_signature?: string | null
+}
+
+export interface HtmlElementIn {
+  object_id: string
+  state_id: string
+  state_element_key: string
+  label: string
+  semantic?: Record<string, string>
+  bbox?: number[] | null
+}
+
+export interface HtmlRelationIn {
+  from_object_id: string
+  to_object_id: string
+  kind: HtmlRelation['kind']
+  note?: string
+}
+
+export interface SfsDraftOut {
+  doc_id: string
+  version_id: string
+  scope_object_ids: string[]
+  title: string
+  body_md: string
+  decisions: Array<Record<string, unknown>>
+}
+
+export interface SfsDraftIn {
+  doc_id: string
+  scope_object_ids?: string[]
+  title: string
+  body_md?: string
+  decisions?: Array<Record<string, unknown>>
+}
+
+export interface SfsSnapshotRef {
+  number: number
+  sha256: string
+}
+
+export interface HtmlAddStateOut {
+  state_id: string
+  graph: HtmlStateGraph
+}
+
+export interface SfsSnapshotRecord {
+  number: number
+  sha256: string
+  draft: SfsDraftOut
+}
+
+export type HtmlPhaseStatus = 'pending' | 'running' | 'done' | 'waiting_decision' | 'failed'
+
+export interface HtmlAnalysisPhase {
+  name: string
+  status: HtmlPhaseStatus
+  detail: string
+}
+
+export interface HtmlAnalysisDecision {
+  decision_id: string
+  kind: string
+  question: string
+  options: string[]
+  answer: string | null
+  note: string
+}
+
+export interface HtmlAnalysisEvent {
+  seq: number
+  phase: string
+  message: string
+}
+
+export interface HtmlAnalysisSnapshot {
+  job_id: string
+  version_id: string
+  cancelled: boolean
+  phases: HtmlAnalysisPhase[]
+  decisions: HtmlAnalysisDecision[]
+  findings: Record<string, string[]>
+  candidates: Array<{ key: string; label: string; action: string }>
+  events: HtmlAnalysisEvent[]
+  pending_decision_ids: string[]
+}
 
 export interface SketchArtboardSummary {
   id: string

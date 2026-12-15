@@ -7,6 +7,7 @@ import { DesignDeconstructModal } from './components/DesignDeconstructModal'
 import { ElementLibraryModal } from './components/ElementLibraryModal'
 import { ImportHtmlModal } from './components/ImportHtmlModal'
 import { SfsGeneratorModal } from './components/SfsGeneratorModal'
+import { HtmlStudioHost } from './components/HtmlStudioHost'
 import { LoginPage } from './components/LoginPage'
 import { PreviewCanvas } from './components/PreviewCanvas'
 import { loadV0DirectPrompt, PromptConfigModal } from './components/PromptConfigModal'
@@ -113,7 +114,8 @@ export default function App() {
   const [byokModalOpen, setByokModalOpen] = useState(false)
   const [promptModalOpen, setPromptModalOpen] = useState(false)
   const [importModalOpen, setImportModalOpen] = useState(false)
-  const [sfsModalOpen, setSfsModalOpen] = useState(false)
+  const [htmlStudioOpen, setHtmlStudioOpen] = useState(false)
+  const [sfsTargets, setSfsTargets] = useState<SelectedCanvasTarget[] | null>(null)
 
   // Resizable split-pane ratio (left artboard canvas % of main stage)
   const [leftRatio, setLeftRatio] = useState<number>(() => {
@@ -123,6 +125,8 @@ export default function App() {
   const splitContainerRef = useRef<HTMLDivElement | null>(null)
   const draggingRef = useRef(false)
   const sseUnsubRef = useRef<(() => void) | null>(null)
+  const pageRequest = useRef(0)
+  const previewRequest = useRef(0)
 
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const toast = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
@@ -214,18 +218,21 @@ export default function App() {
   // 3. Load preview HTML for selected version (Page-scoped)
   const loadVersionPreview = useCallback(
     async (pageId: string, versionNum: number | null) => {
+      const requestId = ++previewRequest.current
+      setPreviewHtml('')
+      setSelectedCanvasTargets([])
       if (!pageId || !versionNum || versionNum <= 0) {
-        setPreviewHtml('')
+        setLoadingPreview(false)
         return
       }
       setLoadingPreview(true)
       try {
         const html = await api.getPageVersionPreviewHtml(pageId, versionNum)
-        setPreviewHtml(html)
+        if (requestId === previewRequest.current) setPreviewHtml(html)
       } catch (err) {
-        toast(err instanceof Error ? err.message : '加载预览失败', 'error')
+        if (requestId === previewRequest.current) toast(err instanceof Error ? err.message : '加载预览失败', 'error')
       } finally {
-        setLoadingPreview(false)
+        if (requestId === previewRequest.current) setLoadingPreview(false)
       }
     },
     [toast],
@@ -234,6 +241,7 @@ export default function App() {
   // 4. Attach SSE stream with `afterSeq` catch-up (Page-scoped)
   const attachToRunStream = useCallback(
     (pageId: string, runId: string, afterSeq: number) => {
+      const requestId = pageRequest.current
       sseUnsubRef.current?.()
       setSseState('connected')
 
@@ -269,6 +277,7 @@ export default function App() {
               api.listProjects(),
               api.listPageVersions(pageId),
             ])
+            if (requestId !== pageRequest.current) return
             setProjects(freshProjects)
             setVersions(freshVersions)
             if (donePayload.status === 'success' && donePayload.result_version) {
@@ -292,6 +301,7 @@ export default function App() {
   // 5. Load active page state & auto-resume running SSE
   const loadPageState = useCallback(
     async (projectId: string, pageId: string) => {
+      const requestId = ++pageRequest.current
       sseUnsubRef.current?.()
       sseUnsubRef.current = null
       setSseState('idle')
@@ -309,6 +319,7 @@ export default function App() {
           api.listPageRuns(pageId),
           api.listPageDesigns(pageId).catch(() => []),
         ])
+        if (requestId !== pageRequest.current) return
         setProjects((prev) => prev.map((p) => (p.id === proj.id ? proj : p)))
         setVersions(vers)
         setRuns(runList)
@@ -323,6 +334,7 @@ export default function App() {
               : null
         setSelectedVersion(targetVer)
         await loadVersionPreview(pageId, targetVer)
+        if (requestId !== pageRequest.current) return
 
         const runningRun = runList.find((r) => r.status === 'running')
         if (runningRun) {
@@ -339,17 +351,24 @@ export default function App() {
   const effectivePageId = activePage?.id ?? null
 
   useEffect(() => {
+    setSfsTargets(null)
+    setHtmlStudioOpen(false)
+    setVersions([])
+    setRuns([])
+    setSelectedVersion(null)
+    setPreviewHtml('')
+    setLoadingPreview(false)
+  }, [activeProjectId, effectivePageId])
+
+  useEffect(() => {
     if (activeProjectId && effectivePageId) {
       loadPageState(activeProjectId, effectivePageId)
     } else {
-      sseUnsubRef.current?.()
-      setVersions([])
-      setRuns([])
       setProjectDesigns([])
-      setSelectedVersion(null)
-      setPreviewHtml('')
     }
     return () => {
+      pageRequest.current++
+      previewRequest.current++
       sseUnsubRef.current?.()
     }
   }, [activeProjectId, effectivePageId, loadPageState])
@@ -774,7 +793,8 @@ export default function App() {
           setCreateFormOpen(true)
         }}
         onOpenImportHtml={() => setImportModalOpen(true)}
-        onOpenSfsGenerator={() => setSfsModalOpen(true)}
+        onOpenSfsGenerator={() => setSfsTargets([])}
+        onOpenHtmlStudio={() => setHtmlStudioOpen(true)}
         onOpenByokModal={() => setByokModalOpen(true)}
         onOpenPromptModal={() => setPromptModalOpen(true)}
         onToggleTheme={() => setShellTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
@@ -804,6 +824,7 @@ export default function App() {
         <main ref={splitContainerRef} className="flex-1 min-w-0 h-full flex relative overflow-hidden">
           <div style={{ width: `${leftRatio}%` }} className="h-full min-w-0">
             <PreviewCanvas
+              key={effectivePageId}
               project={activeProject}
               activePage={activePage}
               versions={versions}
@@ -833,6 +854,7 @@ export default function App() {
                 toast(`已将可视化拖拽微调写回代码，落盘新版本 V${res.version.version_num}`, 'success')
               }}
               onSelectedTargetsChange={setSelectedCanvasTargets}
+              onGenerateSfsFromSelection={setSfsTargets}
               deselectTargetSignal={deselectTargetSignal}
             />
           </div>
@@ -872,6 +894,7 @@ export default function App() {
               attachedElements={attachedElements}
               attachedPrivateAssets={attachedPrivateAssets}
               selectedCanvasTargets={selectedCanvasTargets}
+              onGenerateSfsFromSelection={setSfsTargets}
               referenceImageUrl={referenceImage?.url ?? null}
               projectDesigns={projectDesigns}
               selectedDesignIds={selectedDesignIds}
@@ -996,16 +1019,33 @@ export default function App() {
         onUpdated={(next) => setByokStatus(next)}
       />
 
-      <SfsGeneratorModal
-        open={sfsModalOpen}
-        project={activeProject}
-        activePage={activePage}
-        versions={versions}
-        selectedVersion={selectedVersion}
-        previewHtml={previewHtml}
-        runs={runs}
-        onClose={() => setSfsModalOpen(false)}
-      />
+      {sfsTargets && activeProject && (
+        <SfsGeneratorModal
+          project={activeProject}
+          activePage={activePage}
+          versions={versions}
+          selectedVersion={selectedVersion}
+          initialTargets={sfsTargets}
+          defaultSkill={byokStatus?.harness?.sfs_skill}
+          previewHtml={previewHtml}
+          runs={runs}
+          onClose={() => setSfsTargets(null)}
+        />
+      )}
+
+      {htmlStudioOpen && activeProjectId && activePage && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6">
+          <div className="relative flex h-[85vh] w-[92vw] flex-col rounded-lg bg-white text-gray-900 shadow-xl">
+            <div className="flex items-center justify-between border-b px-4 py-2 text-sm">
+              <span>HTML 原型工作台 · {activePage.name}</span>
+              <button className="rounded px-2 py-1" onClick={() => setHtmlStudioOpen(false)}>关闭</button>
+            </div>
+            <div className="min-h-0 flex-1">
+              <HtmlStudioHost pageId={activePage.id} onImported={() => void loadPageState(activeProjectId, activePage.id)} />
+            </div>
+          </div>
+        </div>
+      )}
 
       <PromptConfigModal
         open={promptModalOpen}

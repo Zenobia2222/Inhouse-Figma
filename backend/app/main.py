@@ -18,10 +18,11 @@ mimetypes.add_type("image/svg+xml", ".svg")
 mimetypes.add_type("application/wasm", ".wasm")
 
 import httpx
-from fastapi import Form, Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -49,7 +50,16 @@ from app.runners.cc_cli import _GEN_SECURITY_CONTRACT, _default_gen_rules_prompt
 from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness
 from app.llm_probe import list_gateway_models, ping_model
 from app.models import Project, ProjectDesign, ProjectPage, ProjectVersion, Run, SharedElement, SfsRun, UserSetting, utcnow
-from app.sfs_manager import sfs_manager
+from app import html_routes
+from app.sfs_manager import (
+    sfs_manager,
+    SFS_DEFAULT_RULES_PROMPT,
+    SFS_FROZEN_CONTRACT,
+    read_skill_markdown,
+    write_skill_markdown,
+    get_skill_meta,
+    _SKILL_PATHS,
+)
 from app.profiles import list_experiment_profiles
 from app.run_manager import run_manager
 from app.visual_editor import (
@@ -144,6 +154,7 @@ from app.validator import build_offline_export_package, build_preview_html, bund
 async def lifespan(_app: FastAPI):
     await init_db()
     await run_manager.recover_orphaned_runs()
+    await sfs_manager.recover_orphaned_runs()
     async with async_session_factory() as db:
         await seed_preset_elements(db)
         # Seed encrypted BYOK key for demo user (e.g. zhangsan) on first boot if configured,
@@ -171,6 +182,8 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+app.include_router(html_routes.router, prefix="/api/projects/{project_id}")
+app.include_router(html_routes.router, prefix="/api/pages/{page_id}")
 
 app.add_middleware(
     CORSMiddleware,
@@ -381,7 +394,7 @@ def _serialize_sfs_run(r: SfsRun) -> SfsRunOut:
     return SfsRunOut(
         id=r.id,
         project_id=r.project_id,
-        page_id=getattr(r, "page_id", None),
+        page_id=r.page_id,
         source=r.source,
         version_num=r.version_num,
         include_session=r.include_session,
@@ -502,6 +515,8 @@ def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
         dc_contract_prompt=_DC_CONTRACT_PROMPT,
         gen_default_rules_prompt=_default_gen_rules_prompt(),
         gen_contract_prompt=_GEN_SECURITY_CONTRACT,
+        sfs_default_rules_prompt=SFS_DEFAULT_RULES_PROMPT,
+        sfs_contract_prompt=SFS_FROZEN_CONTRACT,
         engine_type="cc_cli",
         updated_at=_as_utc(row.updated_at) if row else None,
     )
@@ -1577,33 +1592,41 @@ async def create_sfs_run(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    content_type = request.headers.get("content-type", "")
+    project = await _require_owned_project(db, project_id, user)
+    page = await _get_default_screen_page(db, project)
+    return await _start_sfs_run(request, db, user, page)
+
+
+async def _start_sfs_run(request: Request, db: AsyncSession, user: UserInfo, page: ProjectPage) -> SfsRunOut:
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].lower()
     uploads: list[tuple[str, bytes]] = []
-    if content_type.startswith("multipart/form-data"):
-        form = await request.form()
-        source = str(form.get("source") or "")
-        raw_version = form.get("version_num")
-        version_num = int(raw_version) if raw_version not in (None, "") else None
-        include_session = str(form.get("include_session") or "false").lower() == "true"
-        instruction = str(form.get("instruction") or "")
-        for item in form.getlist("files"):
-            if hasattr(item, "read"):
-                uploads.append((str(getattr(item, "filename", "") or "input.html"), await item.read()))
-    else:
-        body = SfsRunCreate.model_validate(await request.json())
-        source = body.source
-        version_num = body.version_num
-        include_session = body.include_session
-        instruction = body.instruction
+    try:
+        if content_type in {"multipart/form-data", "application/x-www-form-urlencoded"}:
+            async with request.form() as form:
+                fields = dict(form)
+                if isinstance(fields.get("targets"), str):
+                    fields["targets"] = json.loads(fields["targets"])
+                body = SfsRunCreate.model_validate(fields)
+                for item in form.getlist("files"):
+                    if hasattr(item, "read"):
+                        uploads.append((item.filename or "input.html", await item.read()))
+        else:
+            body = SfsRunCreate.model_validate_json(await request.body())
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors(include_input=False, include_url=False)) from exc
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=422, detail="组件列表格式错误") from exc
     run = await sfs_manager.start_run(
         db=db,
         user_ldap=user.ldap_username,
-        project_id=project_id,
-        source=source,
-        version_num=version_num,
-        include_session=include_session,
-        instruction=instruction,
+        page=page,
+        source=body.source,
+        version_num=body.version_num,
+        include_session=body.include_session,
+        instruction=body.instruction,
         files=uploads,
+        targets=[item.model_dump() for item in body.targets],
+        skill_override=body.skill_override,
     )
     return _serialize_sfs_run(run)
 
@@ -1616,6 +1639,41 @@ async def get_sfs_run(
 ):
     run = await sfs_manager.get_run(db, user.ldap_username, run_id)
     return _serialize_sfs_run(run)
+
+
+# ---------------------------------------------------------------------------
+# SFS Skill online viewing & editing (SKILL.md bodies under .claude/skills/)
+# ---------------------------------------------------------------------------
+
+class SfsSkillContentIn(BaseModel):
+    content: str = Field(..., min_length=1, max_length=200_000)
+
+
+@app.get("/api/sfs-skills")
+async def list_sfs_skills(user: UserInfo = Depends(get_current_user)):
+    """List available SFS skills with metadata; default skill is flagged."""
+    return [get_skill_meta(skill_id, user.ldap_username) for skill_id in _SKILL_PATHS]
+
+
+@app.get("/api/sfs-skills/{skill_id}")
+async def get_sfs_skill(
+    skill_id: str,
+    user: UserInfo = Depends(get_current_user),
+):
+    """Return one skill's editable Markdown body (front-matter stripped)."""
+    meta = get_skill_meta(skill_id, user.ldap_username)
+    return {**meta, "content": read_skill_markdown(skill_id, user.ldap_username)}
+
+
+@app.put("/api/sfs-skills/{skill_id}")
+async def save_sfs_skill(
+    skill_id: str,
+    body: SfsSkillContentIn,
+    user: UserInfo = Depends(get_current_user),
+):
+    """Persist an edited SKILL.md body; front-matter is preserved from the original file."""
+    content = write_skill_markdown(skill_id, body.content, user.ldap_username)
+    return {**get_skill_meta(skill_id, user.ldap_username), "content": content}
 
 
 @app.get("/api/sfs-runs/{run_id}/stream")
@@ -2546,37 +2604,12 @@ async def create_page_run(
 @app.post("/api/pages/{page_id}/sfs-runs", response_model=SfsRunOut, status_code=status.HTTP_202_ACCEPTED)
 async def create_page_sfs_run(
     page_id: str,
-    source: str = Form("latest"),
-    version_num: Optional[int] = Form(None),
-    include_session: bool = Form(False),
-    instruction: str = Form(""),
-    files: Optional[list[UploadFile]] = File(None),
+    request: Request,
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj, pg = await _require_owned_page(db, page_id, user)
-    uploaded_files: list[tuple[str, bytes]] = []
-    if files:
-        for f in files:
-            raw = await f.read()
-            if raw:
-                uploaded_files.append((f.filename or "index.html", raw))
-    effective_ver = version_num if version_num is not None else (pg.current_version or None)
-    sfs_run = await sfs_manager.start_run(
-        db=db,
-        user_ldap=user.ldap_username,
-        project_id=proj.id,
-        page_id=pg.id,
-        source=source,
-        version_num=effective_ver,
-        include_session=include_session,
-        instruction=instruction,
-        files=uploaded_files or None,
-    )
-    res = await db.execute(
-        select(SfsRun).options(selectinload(SfsRun.events)).where(SfsRun.id == sfs_run.id)
-    )
-    return _serialize_sfs_run(res.scalar_one())
+    _, page = await _require_owned_page(db, page_id, user)
+    return await _start_sfs_run(request, db, user, page)
 
 
 @app.post("/api/pages/{page_id}/import-html", response_model=ImportHtmlOut, status_code=status.HTTP_201_CREATED)
