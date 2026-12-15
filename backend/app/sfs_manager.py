@@ -481,11 +481,14 @@ class SfsManager:
             self._locks.pop(run_id, None)
 
     @staticmethod
-    async def _session_summary(project_id: str, page_id: str, user_ldap: str) -> str:
+    async def _session_summary(project_id: str, page_id: Optional[str], user_ldap: str) -> str:
         async with async_session_factory() as db:
+            conds = [Run.project_id == project_id, Run.user_ldap == user_ldap, Run.status != "running"]
+            if page_id:
+                conds.append(Run.page_id == page_id)
             result = await db.execute(
                 select(Run)
-                .where(Run.project_id == project_id, Run.page_id == page_id, Run.user_ldap == user_ldap, Run.status != "running")
+                .where(*conds)
                 .order_by(Run.created_at.desc())
                 .limit(6)
             )

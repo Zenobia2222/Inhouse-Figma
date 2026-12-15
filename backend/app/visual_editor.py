@@ -6,6 +6,8 @@ from typing import Optional
 from lxml import html as lxml_html
 from pydantic import BaseModel, Field
 
+from .schemas import VisualRoleTarget
+
 
 class VisualPatchOp(BaseModel):
     pf_id: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
@@ -16,6 +18,7 @@ class VisualPatchOp(BaseModel):
     height: Optional[int] = Field(default=None, ge=12, le=4096)
     text: Optional[str] = Field(default=None, max_length=2000)
     reorder_delta: Optional[int] = Field(default=None, ge=-20, le=20)
+    role_target: Optional[VisualRoleTarget] = Field(default=None)
 
 
 class VisualPatchRequest(BaseModel):
@@ -26,7 +29,7 @@ class VisualPatchRequest(BaseModel):
 _TAGGABLE_TAGS = {
     "header", "nav", "main", "aside", "section", "article", "footer",
     "div", "form", "table", "ul", "ol", "li",
-    "button", "a", "h1", "h2", "h3", "h4", "h5", "h6", "p", "img", "canvas", "svg",
+    "button", "input", "textarea", "select", "a", "h1", "h2", "h3", "h4", "h5", "h6", "p", "img", "canvas", "svg",
 }
 
 _PROTECTED_BLOCK_RE = re.compile(
@@ -108,14 +111,112 @@ def _parse_existing_override_rules(css_text: str) -> dict[str, dict[str, str]]:
     return rules
 
 
-def _serialize_override_rules(rules: dict[str, dict[str, str]]) -> str:
+_ROLE_BASE_CSS = (
+    '[data-pf-role="button"] { cursor: pointer; transition: transform 0.12s ease, filter 0.12s ease; }\n'
+    '[data-pf-role="button"]:hover { filter: brightness(1.06); }\n'
+    '[data-pf-role="button"]:active { transform: scale(0.98); }\n'
+    '[data-pf-role="texture"] { pointer-events: none; user-select: none; }\n'
+    '[data-pf-role="textbox"] { box-sizing: border-box; }'
+)
+
+
+def _serialize_override_rules(rules: dict[str, dict[str, str]], include_role_css: bool = False) -> str:
     lines = ["/* ProtoForge Route-B Visual Edit Overrides */"]
+    if include_role_css:
+        lines.append(_ROLE_BASE_CSS)
     for selector, props in rules.items():
         if not props:
             continue
         decls = " ".join(f"{k}: {v};" for k, v in props.items())
         lines.append(f"{selector} {{ {decls} }}")
     return "\n".join(lines)
+
+
+def _apply_role_target_lxml(el: lxml_html.HtmlElement, role_target: str) -> lxml_html.HtmlElement:
+    """Losslessly convert an lxml element between texture / button / textbox while preserving geometry & origin img."""
+    parent = el.getparent()
+    tag = (el.tag or "").lower() if isinstance(el.tag, str) else ""
+
+    orig_src = el.attrib.get("data-pf-origin-src") or ""
+    orig_alt = el.attrib.get("data-pf-origin-alt") or ""
+    orig_text = el.attrib.get("data-pf-origin-text") or ""
+
+    if not orig_src and tag == "img" and el.attrib.get("src"):
+        orig_src = el.attrib.get("src", "")
+        orig_alt = el.attrib.get("alt", "")
+
+    if not orig_text:
+        raw_txt = (el.text_content() or "").strip() if tag != "input" else (el.attrib.get("value") or el.attrib.get("placeholder") or "").strip()
+        orig_text = raw_txt or orig_alt
+
+    preserved_attrs: dict[str, str] = {}
+    for k in ("id", "class", "style", "data-pf-id", "data-pf-component", "aria-label", "title"):
+        if k in el.attrib and el.attrib[k]:
+            preserved_attrs[k] = el.attrib[k]
+    if orig_src:
+        preserved_attrs["data-pf-origin-src"] = orig_src
+    if orig_alt:
+        preserved_attrs["data-pf-origin-alt"] = orig_alt
+    if orig_text:
+        preserved_attrs["data-pf-origin-text"] = orig_text[:200]
+    preserved_attrs["data-pf-role"] = role_target
+
+    if role_target == "button":
+        new_el = lxml_html.Element("button")
+        new_el.attrib["type"] = "button"
+        for k, v in preserved_attrs.items():
+            new_el.attrib[k] = v
+        if orig_src:
+            style_val = new_el.attrib.get("style", "")
+            if "background:" not in style_val and "background-color:" not in style_val:
+                style_val = f"{style_val}; padding:0; border:none; background:transparent; cursor:pointer;".lstrip("; ")
+            new_el.attrib["style"] = style_val
+            inner_img = lxml_html.Element("img")
+            inner_img.attrib["src"] = orig_src
+            if orig_alt:
+                inner_img.attrib["alt"] = orig_alt
+            inner_img.attrib["style"] = "width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;"
+            new_el.append(inner_img)
+        else:
+            if tag not in ("input", "textarea", "img") and len(el) > 0:
+                new_el.text = el.text
+                for child in list(el):
+                    new_el.append(child)
+            else:
+                new_el.text = orig_text or "按钮"
+    elif role_target == "textbox":
+        new_el = lxml_html.Element("input")
+        new_el.attrib["type"] = "text"
+        for k, v in preserved_attrs.items():
+            new_el.attrib[k] = v
+        new_el.attrib["placeholder"] = (orig_text or orig_alt or "请输入...")[:80]
+        if tag == "input" and el.attrib.get("value"):
+            new_el.attrib["value"] = el.attrib["value"]
+    else:  # texture
+        if orig_src:
+            new_el = lxml_html.Element("img")
+            new_el.attrib["src"] = orig_src
+            if orig_alt:
+                new_el.attrib["alt"] = orig_alt
+            for k, v in preserved_attrs.items():
+                new_el.attrib[k] = v
+        else:
+            new_el = lxml_html.Element("div")
+            for k, v in preserved_attrs.items():
+                new_el.attrib[k] = v
+            if tag not in ("input", "textarea", "img") and len(el) > 0:
+                new_el.text = el.text
+                for child in list(el):
+                    new_el.append(child)
+            else:
+                new_el.text = orig_text
+
+    new_el.tail = el.tail
+    if parent is not None:
+        idx = list(parent).index(el)
+        parent.remove(el)
+        parent.insert(idx, new_el)
+    return new_el
 
 
 def apply_visual_patches(raw_html: str, patches: list[VisualPatchOp]) -> str:
@@ -153,7 +254,7 @@ def apply_visual_patches(raw_html: str, patches: list[VisualPatchOp]) -> str:
             props["max-width"] = "none !important"
         if op.height is not None:
             props["height"] = f"{op.height}px !important"
-        if op.text is not None or (op.reorder_delta is not None and op.reorder_delta != 0):
+        if op.text is not None or (op.reorder_delta is not None and op.reorder_delta != 0) or op.role_target is not None:
             dom_ops.append(op)
 
     # 2. Apply DOM-level text / sibling reorder ops while protecting <script> & <style> blocks
@@ -175,9 +276,13 @@ def apply_visual_patches(raw_html: str, patches: list[VisualPatchOp]) -> str:
             if not nodes:
                 continue
             el = nodes[0]
+            if op.role_target is not None:
+                el = _apply_role_target_lxml(el, op.role_target)
             if op.text is not None:
                 # Replace primary text cleanly (preserve child icons if any, else replace text)
-                if len(el) == 0:
+                if el.tag == "input":
+                    el.attrib["placeholder"] = op.text
+                elif len(el) == 0:
                     el.text = op.text
                 else:
                     el.text = op.text
@@ -199,7 +304,8 @@ def apply_visual_patches(raw_html: str, patches: list[VisualPatchOp]) -> str:
         html = serialized
 
     # 3. Write updated <style id="pf-visual-overrides"> block right before </head>
-    css_body = _serialize_override_rules(rules)
+    has_role_ops = any(op.role_target is not None for op in patches) or ('data-pf-role="' in html)
+    css_body = _serialize_override_rules(rules, include_role_css=has_role_ops)
     style_tag = f'<style id="pf-visual-overrides">\n{css_body}\n</style>'
     if _OVERRIDE_STYLE_RE.search(html):
         html = _OVERRIDE_STYLE_RE.sub(lambda _: style_tag, html, count=1)
@@ -260,16 +366,18 @@ def build_visual_overrides_script(patches: list[VisualPatchOp], existing_js: str
             props["max-width"] = "none !important"
         if op.height is not None:
             props["height"] = f"{op.height}px !important"
-        if op.text is not None or (op.reorder_delta is not None and op.reorder_delta != 0):
+        if op.text is not None or (op.reorder_delta is not None and op.reorder_delta != 0) or op.role_target is not None:
             dom_ops.append(
                 {
                     "selector": selector,
                     "text": op.text,
                     "reorder_delta": op.reorder_delta,
+                    "role_target": op.role_target,
                 }
             )
 
-    css_text = _serialize_override_rules(css_rules)
+    has_role_ops = any(d.get("role_target") for d in dom_ops)
+    css_text = _serialize_override_rules(css_rules, include_role_css=has_role_ops)
     state_json = _json.dumps(state, ensure_ascii=False)
     css_json = _json.dumps(css_text, ensure_ascii=False)
     dom_json = _json.dumps(dom_ops, ensure_ascii=False)
@@ -282,6 +390,63 @@ def build_visual_overrides_script(patches: list[VisualPatchOp], existing_js: str
         "  window.__PF_VISUAL_OVERRIDES_INSTALLED__ = true;\n"
         f"  var CSS_TEXT = {css_json};\n"
         f"  var DOM_OPS = {dom_json};\n"
+        "  function applyRoleConversion(el, roleTarget) {\n"
+        "    if (!el || !el.parentNode) return el;\n"
+        "    var tag = (el.tagName || '').toLowerCase();\n"
+        "    var origSrc = el.getAttribute('data-pf-origin-src') || '';\n"
+        "    var origAlt = el.getAttribute('data-pf-origin-alt') || '';\n"
+        "    var origText = el.getAttribute('data-pf-origin-text') || '';\n"
+        "    if (!origSrc && tag === 'img' && el.getAttribute('src')) {\n"
+        "      origSrc = el.getAttribute('src') || '';\n"
+        "      origAlt = el.getAttribute('alt') || '';\n"
+        "    }\n"
+        "    if (!origText) {\n"
+        "      origText = (tag === 'input' ? (el.value || el.placeholder || '') : (el.innerText || el.textContent || '')).trim() || origAlt;\n"
+        "    }\n"
+        "    var rect = el.getBoundingClientRect();\n"
+        "    var keepAttrs = ['id', 'class', 'style', 'data-pf-id', 'data-pf-component', 'aria-label', 'title'];\n"
+        "    var nextEl;\n"
+        "    if (roleTarget === 'button') {\n"
+        "      nextEl = document.createElement('button');\n"
+        "      nextEl.type = 'button';\n"
+        "    } else if (roleTarget === 'textbox') {\n"
+        "      nextEl = document.createElement('input');\n"
+        "      nextEl.type = 'text';\n"
+        "    } else {\n"
+        "      nextEl = document.createElement(origSrc ? 'img' : 'div');\n"
+        "    }\n"
+        "    for (var k = 0; k < keepAttrs.length; k++) {\n"
+        "      var v = el.getAttribute(keepAttrs[k]);\n"
+        "      if (v) nextEl.setAttribute(keepAttrs[k], v);\n"
+        "    }\n"
+        "    if (origSrc) nextEl.setAttribute('data-pf-origin-src', origSrc);\n"
+        "    if (origAlt) nextEl.setAttribute('data-pf-origin-alt', origAlt);\n"
+        "    if (origText) nextEl.setAttribute('data-pf-origin-text', origText.slice(0, 200));\n"
+        "    nextEl.setAttribute('data-pf-role', roleTarget);\n"
+        "    if (rect.width > 0 && !nextEl.style.width) nextEl.style.width = Math.round(rect.width) + 'px';\n"
+        "    if (rect.height > 0 && !nextEl.style.height) nextEl.style.height = Math.round(rect.height) + 'px';\n"
+        "    if (roleTarget === 'button') {\n"
+        "      if (origSrc) {\n"
+        "        nextEl.style.padding = '0'; nextEl.style.border = 'none'; nextEl.style.background = 'transparent'; nextEl.style.cursor = 'pointer';\n"
+        "        var im = document.createElement('img');\n"
+        "        im.src = origSrc; im.alt = origAlt;\n"
+        "        im.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;';\n"
+        "        nextEl.appendChild(im);\n"
+        "      } else {\n"
+        "        nextEl.textContent = origText || '按钮';\n"
+        "      }\n"
+        "    } else if (roleTarget === 'textbox') {\n"
+        "      nextEl.placeholder = (origText || origAlt || '请输入...').slice(0, 80);\n"
+        "    } else {\n"
+        "      if (origSrc) {\n"
+        "        nextEl.src = origSrc; nextEl.alt = origAlt;\n"
+        "      } else {\n"
+        "        nextEl.textContent = origText;\n"
+        "      }\n"
+        "    }\n"
+        "    el.parentNode.replaceChild(nextEl, el);\n"
+        "    return nextEl;\n"
+        "  }\n"
         "  function applyOverrides() {\n"
         "    var styleEl = document.getElementById('pf-visual-overrides');\n"
         "    if (!styleEl) {\n"
@@ -294,8 +459,13 @@ def build_visual_overrides_script(patches: list[VisualPatchOp], existing_js: str
         "      var op = DOM_OPS[i];\n"
         "      var el = document.querySelector(op.selector);\n"
         "      if (!el) continue;\n"
-        "      if (op.text !== null && op.text !== undefined && el.getAttribute('data-pf-text-applied') !== String(i)) {\n"
-        "        el.textContent = op.text;\n"
+        "      if (op.role_target && el.getAttribute('data-pf-role-applied') !== String(i)) {\n"
+        "        el = applyRoleConversion(el, op.role_target);\n"
+        "        if (el) el.setAttribute('data-pf-role-applied', String(i));\n"
+        "      }\n"
+        "      if (op.text !== null && op.text !== undefined && el && el.getAttribute('data-pf-text-applied') !== String(i)) {\n"
+        "        if (el.tagName === 'INPUT') el.placeholder = op.text;\n"
+        "        else el.textContent = op.text;\n"
         "        el.setAttribute('data-pf-text-applied', String(i));\n"
         "      }\n"
         "    }\n"

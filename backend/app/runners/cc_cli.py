@@ -25,8 +25,6 @@ def _normalize_anthropic_base_url(url: str) -> str:
 
 
 def _is_design_reconstruction_ctx(ctx: AgentRunContext) -> bool:
-    if (ctx.sketch_spec_markdown or "").strip():
-        return True
     manifest = ctx.elements_manifest or {}
     manifest_elements = manifest.get("elements") or []
     manifest_refs = manifest.get("reference_images") or []
@@ -205,10 +203,6 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
     if ctx.pending_revert_note:
         parts.append(f"【基线回退提示】\n{ctx.pending_revert_note}")
 
-    # Disable style profile completely during 1:1 design reconstruction to prevent style contamination
-    if ctx.profile_skill_prompt and not is_design_reconstruction:
-        parts.append(f"【本轮实验配置包规范（Profile: {ctx.profile_id}）】\n{ctx.profile_skill_prompt}")
-
     if ctx.mode in ("create", "redesign"):
         parts.append(f"【本轮模式：重新设计】请从零重构整体视觉布局与交互架构，直接覆盖写入上述文件（{files_phrase}）。")
     elif is_multi_screen and ctx.baseline_version > 0 and ctx.has_modular_src:
@@ -285,15 +279,28 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
                     f"w {bbox_rel.get('w_pct')}%, h {bbox_rel.get('h_pct')}%"
                 )
             extra_text = f" | {' ; '.join(extra_bits)}" if extra_bits else ""
-            svg_hint = "（仅允许 `<img src>` 引用，严禁复制 SVG 源码）" if ext == "svg" else ""
-            elem_lines.append(
-                f"- 图元「{item.get('name')}」({item.get('category')}, {item.get('source', 'shared')}, .{ext}): {item.get('description')}{extra_text} "
-                f"| 本地快照: `{local_rel}` | 引用方式: `<img src=\"{export_path}\">`{svg_hint}"
-            )
+            raw_kind = str(item.get("element_kind") or "").strip().lower()
+            if raw_kind in ("control", "texture"):
+                elem_kind = raw_kind
+            elif ext == "svg":
+                elem_kind = "texture"
+            else:
+                elem_kind = "control"
+            if elem_kind == "texture":
+                svg_hint = "（仅允许 `<img src>` 引用，严禁复制 SVG 源码）" if ext == "svg" else ""
+                elem_lines.append(
+                    f"- [贴图] 图元「{item.get('name')}」({item.get('category')}, {item.get('source', 'shared')}, .{ext}): {item.get('description')}{extra_text} "
+                    f"| 本地快照: `{local_rel}` | 引用方式: `<img src=\"{export_path}\">`（务必标注 `data-pf-role=\"texture\"`，如 `<img src=\"{export_path}\" data-pf-role=\"texture\" alt=\"{item.get('name')}\">`，静态视觉贴图必须原样嵌入，严禁重画）{svg_hint}"
+                )
+            else:
+                elem_lines.append(
+                    f"- [控件] 图元「{item.get('name')}」({item.get('category')}, {item.get('source', 'shared')}, .{ext}): {item.get('description')}{extra_text} "
+                    f"| 局部外观参考图: `{local_rel}` | **要求：禁止用 `<img>` 贴死图，请参考局部缩略图外观与基准尺寸，编写真实可交互 HTML 控件（如 `<button data-pf-role=\"button\">`、`<input data-pf-role=\"textbox\">`、`<select>` 等）**"
+                )
         parts.append(
             "【本轮挂载的参考设计稿与共享视觉图元】\n"
             + "\n".join(elem_lines)
-            + "\n请务必用 `Read` 查看上述图片快照，严格参考其外观、效果、交互描述与相对位置，并在需要展示原图素材时直接使用清单中给出的 `<img src=\"./assets/<hash>.<ext>\">` 嵌入。"
+            + "\n请务必用 `Read` 查看上述图片快照，严格区分 `[贴图]`（必须使用 `<img src=\"./assets/<hash>.<ext>\" data-pf-role=\"texture\">` 原样嵌入）与 `[控件]`（禁止贴死图，必须编写真实可交互 HTML 控件并标注 `data-pf-role`）。"
         )
 
     if ctx.target_components:
@@ -323,18 +330,6 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             + "\n".join(t_lines)
         )
 
-    if (ctx.sketch_spec_markdown or "").strip():
-        ab_label = ctx.sketch_artboard_name or "选中画板"
-        parts.append(
-            f"【Sketch 源文档精确结构与 Design Tokens（画板：{ab_label}）】\n"
-            "以下内容直接提取自设计师原版 `.sketch` 源文件，坐标、色值、渐变、透明度、字号、圆角、文案与位图映射均为 100% 真值（优先级高于任何风格推测）。\n"
-            "**语义化高保真还原铁律**：\n"
-            "1. **语义化 Flex/Grid 布局**：以 Sketch 画板尺寸为基准构建响应式居中视口容器，内部使用现代 Flexbox/Grid 与 CSS 变量（`--bg-*`, `--accent-*`）组织结构，**禁止整页退化为僵硬的逐像素绝对定位死图**。\n"
-            "2. **像素级视觉还原**：严格使用 Spec 中的精确背景色、渐变（含 `grad(...,op=...)` 半透明毛玻璃与 `backdrop-filter: blur(...)`）、边框、圆角、字号与字重；遇到 `[渐变文字:...]` 标注时，**必须**使用 `background: linear-gradient(...); -webkit-background-clip: text; color: transparent;` 还原文字渐变。\n"
-            "3. **零编造文案与真实素材**：所有文字内容必须 100% 照抄下方文案清单；位图素材直接使用 `<img src=\"./assets/<hash>.png\">`（竖向人像放入偏方框槽位时用 `object-fit: cover; object-position: top center` 避免拉伸变形）；**Spec 中已自动导出为 `./assets/<hash>.svg` 的复杂矢量图标与品牌 Logo 必须直接用 `<img src=\"./assets/<hash>.svg\">` 1:1 复用，严禁手写简化 SVG 替代**；仅对未导出的极简线条图标使用内联 `<svg>`。\n"
-            "4. **交互闭环**：为页面中的按钮、开关、选择器、输入框与弹窗实现真实可用的前端状态交互（不破坏原始视觉层级）。\n\n"
-            + ctx.sketch_spec_markdown.strip()
-        )
 
     parts.append(f"【用户需求】\n{ctx.prompt}")
     return "\n\n".join(parts)
@@ -363,8 +358,6 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
             ctx_dir = ctx.project_dir / ".context"
             ctx_dir.mkdir(parents=True, exist_ok=True)
             (ctx_dir / "last_prompt.txt").write_text(full_prompt, encoding="utf-8")
-            if (ctx.sketch_spec_markdown or "").strip():
-                (ctx_dir / "sketch_spec.md").write_text(ctx.sketch_spec_markdown, encoding="utf-8")
         except Exception:
             pass
 
@@ -386,9 +379,6 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
             "--permission-prompts",
             "none",
         ]
-        use_plugin = bool(ctx.plugin_dir and ctx.plugin_dir.is_dir() and not is_design_reconstruction)
-        if use_plugin:
-            cmd.extend(["--plugin-dir", str(ctx.plugin_dir)])
         if ctx.session_id and _UUID_RE.match(ctx.session_id):
             cmd.extend(["--resume", ctx.session_id])
 
@@ -413,7 +403,7 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
         if int(ctx.thinking_tokens or 0) > 0:
             env["MAX_THINKING_TOKENS"] = str(int(ctx.thinking_tokens))
 
-        plugin_note = " | 设计稿 1:1 还原（已禁用风格包）" if is_design_reconstruction else (f" | 插件包：{ctx.profile_id}" if use_plugin else "")
+        plugin_note = " | 设计稿 1:1 还原" if is_design_reconstruction else ""
         t_start = time.monotonic()
         await emit(
             "thinking",

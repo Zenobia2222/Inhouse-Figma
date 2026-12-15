@@ -27,8 +27,6 @@ import type {
   RuntimeConfig,
   SelectedCanvasTarget,
   SharedElement,
-  SketchDraftPromptOut,
-  SketchStatusOut,
   StandardTraceEvent,
   SfsRunItem,
   SfsDonePayload,
@@ -236,10 +234,10 @@ export const api = {
         target_components: opts?.target_components ?? [],
         base_version: opts?.base_version,
         auto_match_elements: opts?.auto_match_elements ?? true,
-        profile_id: opts?.profile_id ?? 'clinical-dark',
+        ...(opts?.profile_id ? { profile_id: opts.profile_id } : {}),
         mode: opts?.mode ?? 'auto',
-        viewport_width: opts?.viewport_width ?? 1440,
-        viewport_height: opts?.viewport_height ?? 900,
+        viewport_width: opts?.viewport_width ?? 1920,
+        viewport_height: opts?.viewport_height ?? 1080,
       }),
     }),
   listPageVersions: (pageId: string) =>
@@ -282,35 +280,6 @@ export const api = {
     request<{ ok: boolean }>(`/api/projects/${projectId}/designs/${designId}`, {
       method: 'DELETE',
     }),
-  getProjectSketch: (projectId: string) =>
-    request<SketchStatusOut>(`/api/projects/${projectId}/sketch`),
-  importProjectSketch: async (projectId: string, file: File): Promise<SketchStatusOut> => {
-    const fd = new FormData()
-    fd.append('file', file)
-    return request<SketchStatusOut>(`/api/projects/${projectId}/sketch/import`, {
-      method: 'POST',
-      body: fd,
-    })
-  },
-  compileProjectSketch: (projectId: string, artboardId: string) =>
-    request<ImportHtmlOut>(`/api/projects/${projectId}/sketch/compile`, {
-      method: 'POST',
-      body: JSON.stringify({ artboard_id: artboardId }),
-    }),
-  draftSketchPrompt: (
-    projectId: string,
-    artboardId: string,
-    referenceImageHash?: string | null,
-    userHint?: string | null,
-  ) =>
-    request<SketchDraftPromptOut>(`/api/projects/${projectId}/sketch/draft-prompt`, {
-      method: 'POST',
-      body: JSON.stringify({
-        artboard_id: artboardId,
-        reference_image_hash: referenceImageHash ?? null,
-        user_hint: userHint ?? null,
-      }),
-    }),
 
   // Shared Elements
   listElements: (q?: string, category?: string) => {
@@ -338,6 +307,7 @@ export const api = {
     interaction_desc?: string
     base_width?: number | null
     base_height?: number | null
+    element_kind?: 'control' | 'texture' | null
   }) =>
     request<SharedElement>('/api/elements', {
       method: 'POST',
@@ -355,6 +325,7 @@ export const api = {
       interaction_desc?: string
       base_width?: number | null
       base_height?: number | null
+      element_kind?: 'control' | 'texture' | null
     },
   ) =>
     request<SharedElement>(`/api/elements/${id}`, {
@@ -395,12 +366,24 @@ export const api = {
       interaction_desc: string
       base_width?: number
       base_height?: number
+      element_kind?: 'control' | 'texture'
     },
   ) =>
     request<SharedElement>(`/api/projects/${projectId}/deconstruct/promote`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  finalizeDeconstructKinds: (
+    projectId: string,
+    items: Array<{ element_id: string; element_kind: 'control' | 'texture' }>,
+  ) =>
+    request<{ ok: boolean; finalized_ids: string[] }>(
+      `/api/projects/${projectId}/deconstruct/finalize-kinds`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ items }),
+      },
+    ),
 
   // SFS Reverse Specification
   createSfsRun: (projectId: string, input: SfsRunInput) =>
@@ -493,7 +476,6 @@ export const api = {
       reference_image_hash?: string | null
       reference_image_hashes?: string[]
       target_components?: SelectedCanvasTarget[]
-      sketch_artboard_id?: string | null
     },
   ) =>
     request<RunItem>(`/api/projects/${projectId}/runs`, {
@@ -505,13 +487,12 @@ export const api = {
         reference_image_hash: opts?.reference_image_hash ?? null,
         reference_image_hashes: opts?.reference_image_hashes ?? [],
         target_components: opts?.target_components ?? [],
-        sketch_artboard_id: opts?.sketch_artboard_id ?? null,
         base_version: opts?.base_version,
         auto_match_elements: opts?.auto_match_elements ?? true,
-        profile_id: opts?.profile_id ?? 'clinical-dark',
+        ...(opts?.profile_id ? { profile_id: opts.profile_id } : {}),
         mode: opts?.mode ?? 'auto',
-        viewport_width: opts?.viewport_width ?? 1440,
-        viewport_height: opts?.viewport_height ?? 900,
+        viewport_width: opts?.viewport_width ?? 1920,
+        viewport_height: opts?.viewport_height ?? 1080,
       }),
     }),
   retryRun: (runId: string, exclude_element_ids: string[] = []) =>

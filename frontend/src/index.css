@@ -32,6 +32,21 @@
     --pf-accent-border: #b3ddff;
     --pf-accent-text: #0066cc;
 
+    --pf-mode-define-bg: #edf7ff;
+    --pf-mode-define-border: #b3ddff;
+    --pf-mode-define-text: #0066cc;
+
+    --pf-mode-edit-bg: #fff7ed;
+    --pf-mode-edit-border: #fed7aa;
+    --pf-mode-edit-text: #c2410c;
+
+    --pf-mode-present-bg: #ecfdf3;
+    --pf-mode-present-border: #abefc6;
+    --pf-mode-present-text: #067647;
+    --pf-purple-text: #7e22ce;
+    --pf-edit-grid-line: rgba(217, 119, 6, 0.12);
+    --pf-edit-grid-dot: rgba(217, 119, 6, 0.30);
+
     --pf-primary-bg: #111827;
     --pf-primary-hover: #1f2937;
     --pf-primary-text: #ffffff;
@@ -112,6 +127,21 @@
     --pf-accent-soft: rgba(59, 130, 246, 0.16);
     --pf-accent-border: rgba(59, 130, 246, 0.36);
     --pf-accent-text: #93c5fd;
+
+    --pf-mode-define-bg: rgba(13, 153, 255, 0.16);
+    --pf-mode-define-border: rgba(56, 189, 248, 0.35);
+    --pf-mode-define-text: #60a5fa;
+
+    --pf-mode-edit-bg: rgba(245, 158, 11, 0.16);
+    --pf-mode-edit-border: rgba(251, 191, 36, 0.36);
+    --pf-mode-edit-text: #fbbf24;
+
+    --pf-mode-present-bg: rgba(16, 185, 129, 0.16);
+    --pf-mode-present-border: rgba(52, 211, 153, 0.35);
+    --pf-mode-present-text: #34d399;
+    --pf-purple-text: #d8b4fe;
+    --pf-edit-grid-line: rgba(251, 191, 36, 0.14);
+    --pf-edit-grid-dot: rgba(251, 191, 36, 0.28);
 
     --pf-primary-bg: #2563eb;
     --pf-primary-hover: #3b82f6;
@@ -359,6 +389,15 @@
 .pf-stage-frame {
   box-shadow: var(--pf-shadow-stage);
   border-radius: var(--pf-radius-lg);
+}
+
+.canvas-edit-grid {
+  background-color: var(--pf-bg-canvas);
+  background-image:
+    radial-gradient(circle, var(--pf-edit-grid-dot) 1.5px, transparent 1.5px),
+    linear-gradient(to right, var(--pf-edit-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--pf-edit-grid-line) 1px, transparent 1px);
+  background-size: 24px 24px;
 }
 
 .pf-theme-switching *,

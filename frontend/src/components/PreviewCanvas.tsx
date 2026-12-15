@@ -1,26 +1,23 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   BoxSelect,
   Check,
+  Crosshair,
   Download,
   FileText,
   FileUp,
   History,
   Loader2,
-  Maximize2,
-  Minimize2,
+  Minus,
   Monitor,
-  MonitorPlay,
   MousePointer2,
-  Move,
+  Plus,
   RotateCw,
   ShieldCheck,
-  Smartphone,
   Sparkles,
-  Tablet,
   Undo2,
   Wrench,
   X,
@@ -29,18 +26,30 @@ import {
   GripHorizontal,
 } from 'lucide-react'
 import { api } from '../api'
-import {
-  VIEWPORT_PRESETS,
-  type ImportHtmlOut,
-  type Project,
-  type ProjectPage,
-  type ProjectVersion,
-  type SelectedCanvasTarget,
-  type ShellLayout,
-  type ViewportSpec,
-  type VisualPatchOp,
+import type {
+  ImportHtmlOut,
+  PageControlItem,
+  Project,
+  ProjectPage,
+  ProjectVersion,
+  SelectedCanvasTarget,
+  ShellLayout,
+  ViewportSpec,
+  VisualPatchOp,
+  VisualRoleTarget,
+  WorkspaceMode,
 } from '../types'
 import { buildVisualEditProbeScript } from '../utils/visualEditBridge'
+
+export interface PreviewCanvasHandle {
+  savePendingPatches: () => Promise<boolean>
+  discardPendingPatches: () => void
+  focusControl: (pfId: string) => void
+  pingControl: (pfId: string) => void
+  convertControlRole: (pfId: string, targetRole: VisualRoleTarget) => void
+  undoLastPatch: () => void
+  clearSelection: () => void
+}
 
 interface PreviewCanvasProps {
   project: Project | null
@@ -52,7 +61,8 @@ interface PreviewCanvasProps {
   isRunning: boolean
   viewport: ViewportSpec
   shellLayout: ShellLayout
-  onViewportChange: (vp: ViewportSpec) => void
+  workspaceMode: WorkspaceMode
+  onPendingPatchCountChange?: (count: number) => void
   onSelectVersion: (v: number) => void
   onSetBaseline: (v: number) => Promise<void>
   onQuickPrompt: (prompt: string) => void
@@ -60,8 +70,14 @@ interface PreviewCanvasProps {
   onRepairRuntimeError: (errorMsg: string) => void
   onVisualPatched?: (res: ImportHtmlOut) => Promise<void> | void
   onSelectedTargetsChange?: (targets: SelectedCanvasTarget[]) => void
+  onPageControlsChange?: (controls: PageControlItem[]) => void
   onGenerateSfsFromSelection?: (targets: SelectedCanvasTarget[]) => void
   deselectTargetSignal?: { pf_id: string; seq: number } | null
+  pickForChatActive?: boolean
+  onPickElementForChat?: (target: SelectedCanvasTarget, shiftKey: boolean) => void
+  onCancelPickForChat?: () => void
+  onTogglePickForChat?: () => void
+  onIframeHotkey?: (action: string) => void
 }
 
 const STARTER_IDEAS = [
@@ -116,6 +132,8 @@ interface SelectedVisualElement {
   pf_id: string
   component_name?: string
   tag: string
+  role?: VisualRoleTarget
+  rect?: { x: number; y: number; w: number; h: number }
   width: number
   height: number
   x?: number
@@ -130,7 +148,7 @@ interface SelectedVisualElement {
   data_action?: string
 }
 
-export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
+export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>(({
   project,
   activePage,
   versions,
@@ -140,7 +158,8 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   isRunning,
   viewport,
   shellLayout,
-  onViewportChange,
+  workspaceMode,
+  onPendingPatchCountChange,
   onSelectVersion,
   onSetBaseline,
   onQuickPrompt,
@@ -148,19 +167,25 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   onRepairRuntimeError,
   onVisualPatched,
   onSelectedTargetsChange,
+  onPageControlsChange,
   onGenerateSfsFromSelection,
   deselectTargetSignal,
-}) => {
+  pickForChatActive = false,
+  onPickElementForChat,
+  onCancelPickForChat,
+  onTogglePickForChat,
+  onIframeHotkey,
+}, ref) => {
   const [resetKey, setResetKey] = useState(0)
-  const [fullscreen, setFullscreen] = useState(false)
   const [settingBaseline, setSettingBaseline] = useState(false)
   const [runtimeError, setRuntimeError] = useState<string | null>(null)
   const [stageSize, setStageSize] = useState({ width: 900, height: 620 })
   const stageRef = useRef<HTMLDivElement | null>(null)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
 
-  // Route-B Figma-style Visual Edit State
-  const [visualEditMode, setVisualEditMode] = useState(false)
+  // Controlled by TopBar 3-mode switcher
+  const visualEditMode = workspaceMode === 'edit'
+  const isPresentMode = workspaceMode === 'present'
   // Floating inspector bar: draggable position + 3-level density (compact/normal/expanded).
   const [veBarPos, setVeBarPos] = useState<{ x: number; y: number } | null>(null)
   const [veBarScale, setVeBarScale] = useState<0.85 | 1 | 1.15>(() => {
@@ -234,6 +259,45 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   const [pendingPatches, setPendingPatches] = useState<VisualPatchOp[]>([])
   const [savingPatches, setSavingPatches] = useState(false)
   const [visualEditError, setVisualEditError] = useState<string | null>(null)
+  const [isIframeDragging, setIsIframeDragging] = useState(false)
+
+  // QoL-2: Miro-style canvas zoom & pan (active in define & edit modes only)
+  const [userZoom, setUserZoom] = useState(1)
+  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const panRef = useRef({ x: 0, y: 0 })
+  panRef.current = pan
+  const [spacePanning, setSpacePanning] = useState(false)
+  const [panDragging, setPanDragging] = useState(false)
+  const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
+
+  const clampUserZoom = (z: number) => Math.max(0.25, Math.min(2.5, Number(z.toFixed(3))))
+  const resetPanZoom = () => {
+    setUserZoom(1)
+    setPan({ x: 0, y: 0 })
+  }
+  const applyWheelZoom = (deltaY: number) => {
+    const factor = deltaY < 0 ? 1.1 : 1 / 1.1
+    setUserZoom((prev) => clampUserZoom(prev * factor))
+  }
+
+  // Reset pan & zoom when entering Present mode or switching project/page
+  useEffect(() => {
+    if (isPresentMode) {
+      setUserZoom(1)
+      setPan({ x: 0, y: 0 })
+      setSpacePanning(false)
+      setPanDragging(false)
+    }
+  }, [isPresentMode])
+
+  useEffect(() => {
+    setUserZoom(1)
+    setPan({ x: 0, y: 0 })
+  }, [project?.id, activePage?.id])
+
+  useEffect(() => {
+    onPendingPatchCountChange?.(pendingPatches.length)
+  }, [pendingPatches.length, onPendingPatchCountChange])
 
   const frameChannel = useMemo(
     () => `pf_${project?.id || 'none'}_${selectedVersion || 0}_${resetKey}_${Math.random().toString(36).slice(2, 8)}`,
@@ -250,11 +314,12 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     setSelectedEl(null)
     setSelectedList([])
     onSelectedTargetsChange?.([])
+    onPageControlsChange?.([])
     setPendingPatches([])
     setVisualEditError(null)
   }, [project?.id, selectedVersion, resetKey, previewHtml])
 
-  // Sync visual edit mode toggle into iframe probe
+  // Sync visual edit mode & tool into iframe probe
   useEffect(() => {
     const win = iframeRef.current?.contentWindow
     if (win) {
@@ -264,9 +329,106 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     if (!visualEditMode) {
       setSelectedEl(null)
       setSelectedList([])
-      onSelectedTargetsChange?.([])
     }
   }, [visualEditMode, veTool, frameChannel])
+
+  // Sync define-mode element picker independently so toggling pick mode never triggers ve_set_mode(false)
+  useEffect(() => {
+    const win = iframeRef.current?.contentWindow
+    if (win) {
+      win.postMessage(
+        { channel: frameChannel, type: 've_set_pick_mode', enabled: Boolean(pickForChatActive && !visualEditMode && !isPresentMode) },
+        '*',
+      )
+    }
+  }, [pickForChatActive, visualEditMode, isPresentMode, frameChannel])
+
+  // Clear edit-mode canvas selections when leaving edit mode
+  const prevEditModeRef = useRef(visualEditMode)
+  useEffect(() => {
+    if (prevEditModeRef.current && !visualEditMode) {
+      onSelectedTargetsChange?.([])
+    }
+    prevEditModeRef.current = visualEditMode
+  }, [visualEditMode, onSelectedTargetsChange])
+
+  // Global keyboard shortcuts for Space pan & Shift+1 fit (non-input focus only)
+  useEffect(() => {
+    if (isPresentMode) return
+    const isTypingTarget = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null
+      if (!el) return false
+      const tag = (el.tagName || '').toLowerCase()
+      return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return
+      if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault()
+        setSpacePanning(true)
+      } else if (e.shiftKey && (e.key === '!' || e.code === 'Digit1')) {
+        e.preventDefault()
+        resetPanZoom()
+      }
+    }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpacePanning(false)
+        setPanDragging(false)
+        panStartRef.current = null
+      }
+    }
+    const onBlur = () => {
+      setSpacePanning(false)
+      setPanDragging(false)
+      panStartRef.current = null
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [isPresentMode])
+
+  // Parent-stage Ctrl/Cmd + Wheel zoom (non-passive so browser zoom is prevented)
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el || isPresentMode) return
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault()
+        applyWheelZoom(e.deltaY)
+      }
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [isPresentMode])
+
+  // Smooth pan drag mousemove / mouseup listeners (screenX/screenY works seamlessly across iframe boundary)
+  useEffect(() => {
+    if (!panDragging) return
+    const onMove = (e: MouseEvent) => {
+      const start = panStartRef.current
+      if (!start) return
+      setPan({
+        x: Math.round(start.panX + (e.screenX - start.x)),
+        y: Math.round(start.panY + (e.screenY - start.y)),
+      })
+    }
+    const onUp = () => {
+      setPanDragging(false)
+      panStartRef.current = null
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+  }, [panDragging])
 
   // Sync external chip removal ("×" in chat composer) back into iframe selection
   useEffect(() => {
@@ -292,8 +454,74 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         if (win) {
           win.postMessage({ channel: frameChannel, type: 've_set_mode', enabled: visualEditMode }, '*')
           win.postMessage({ channel: frameChannel, type: 've_set_tool', tool: veTool }, '*')
+          win.postMessage(
+            { channel: frameChannel, type: 've_set_pick_mode', enabled: Boolean(pickForChatActive && !visualEditMode && !isPresentMode) },
+            '*',
+          )
         }
+      } else if (data.type === 've_pick_element') {
+        const picked: SelectedCanvasTarget = {
+          pf_id: String(data.pf_id || ''),
+          component_name: String(data.component_name || data.label || `${data.tag || 'el'} #${data.pf_id}`),
+          tag: String(data.tag || 'div'),
+          role: data.role === 'button' || data.role === 'textbox' || data.role === 'texture' ? data.role : undefined,
+          width: Number(data.width) || 0,
+          height: Number(data.height) || 0,
+          x: Number(data.x) || 0,
+          y: Number(data.y) || 0,
+          text_preview: String(data.text || data.label || ''),
+        }
+        if (picked.pf_id) {
+          onPickElementForChat?.(picked, Boolean(data.shiftKey))
+        }
+      } else if (data.type === 've_pick_escape') {
+        onCancelPickForChat?.()
+      } else if (data.type === 've_toggle_pick_shortcut') {
+        onTogglePickForChat?.()
+      } else if (data.type === 've_wheel_zoom') {
+        if (!isPresentMode && typeof data.deltaY === 'number') {
+          applyWheelZoom(data.deltaY)
+        }
+      } else if (data.type === 've_middle_pan_start') {
+        if (!isPresentMode && typeof data.screenX === 'number' && typeof data.screenY === 'number') {
+          panStartRef.current = {
+            x: data.screenX,
+            y: data.screenY,
+            panX: panRef.current.x,
+            panY: panRef.current.y,
+          }
+          setPanDragging(true)
+        }
+      } else if (data.type === 've_space_pan') {
+        if (!isPresentMode) {
+          setSpacePanning(Boolean(data.active))
+          if (!data.active) {
+            setPanDragging(false)
+            panStartRef.current = null
+          }
+        }
+      } else if (data.type === 've_fit_canvas') {
+        if (!isPresentMode) {
+          resetPanZoom()
+        }
+      } else if (data.type === 've_drag_state') {
+        setIsIframeDragging(Boolean(data.dragging))
+      } else if (data.type === 've_hotkey') {
+        const action = String(data.action || '')
+        if (action === 'undo') {
+          if (visualEditMode && pendingPatches.length > 0) {
+            iframeRef.current?.contentWindow?.postMessage({ channel: frameChannel, type: 've_undo_last' }, '*')
+          }
+        } else if (action) {
+          onIframeHotkey?.(action)
+        }
+      } else if (data.type === 've_controls_list') {
+        onPageControlsChange?.(Array.isArray(data.controls) ? data.controls : [])
       } else if (data.type === 've_select') {
+        if (!visualEditMode) return
+        if (typeof data.dragging === 'boolean') {
+          setIsIframeDragging(data.dragging)
+        }
         setSelectedEl(data.selected || null)
         const list: SelectedVisualElement[] = Array.isArray(data.selectedList)
           ? data.selectedList
@@ -306,6 +534,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             pf_id: item.pf_id,
             component_name: item.component_name || `${item.tag} #${item.pf_id}`,
             tag: item.tag,
+            role: item.role,
             width: item.width,
             height: item.height,
             x: item.x ?? 0,
@@ -322,7 +551,20 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [frameChannel, onSelectedTargetsChange, visualEditMode, veTool])
+  }, [
+    frameChannel,
+    onSelectedTargetsChange,
+    onPageControlsChange,
+    onPickElementForChat,
+    onCancelPickForChat,
+    onTogglePickForChat,
+    onIframeHotkey,
+    visualEditMode,
+    veTool,
+    pickForChatActive,
+    isPresentMode,
+    pendingPatches.length,
+  ])
 
   useEffect(() => {
     const el = stageRef.current
@@ -331,17 +573,22 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       setStageSize({ width: el.clientWidth, height: el.clientHeight })
     }
     update()
+    const rafId = window.requestAnimationFrame(update)
     const obs = new ResizeObserver(update)
     obs.observe(el)
-    return () => obs.disconnect()
-  }, [fullscreen, shellLayout])
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      obs.disconnect()
+    }
+  }, [workspaceMode, shellLayout, previewHtml])
 
-  const pad = fullscreen ? 32 : shellLayout === 'floating-figma' ? 28 : 24
+  const pad = isPresentMode ? 16 : shellLayout === 'floating-figma' ? 28 : 24
   const availW = Math.max(240, stageSize.width - pad)
   const availH = Math.max(200, stageSize.height - pad)
-  const scale = Math.min(availW / viewport.width, availH / viewport.height, 1)
-  const scaledW = Math.max(180, Math.round(viewport.width * scale))
-  const scaledH = Math.max(160, Math.round(viewport.height * scale))
+  const fitScale = Math.min(availW / viewport.width, availH / viewport.height, 1)
+  const scale = isPresentMode ? fitScale : fitScale * userZoom
+  const scaledW = Math.max(120, Math.round(viewport.width * scale))
+  const scaledH = Math.max(90, Math.round(viewport.height * scale))
   const scalePct = Math.round(scale * 100)
 
   const currentVerObj = versions.find((v) => v.version_num === selectedVersion) || null
@@ -358,15 +605,6 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     }
   }
 
-  const vpIcons = {
-    fluid: Maximize2,
-    desktop: Monitor,
-    widescreen: MonitorPlay,
-    tablet: Tablet,
-    mobile: Smartphone,
-  } as const
-
-  const isFluid = viewport.id === 'fluid'
   const sortedAscVersions = useMemo(
     () => [...versions].sort((a, b) => a.version_num - b.version_num),
     [versions],
@@ -403,60 +641,87 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     </div>
   )
 
-  const viewportGroupEl = (compact = false) => (
+  const viewportGroupEl = (_compact = false) => (
     <div
-      className="pf-seg-track flex items-center p-0.5"
-      style={{
-        borderRadius:
-          shellLayout === 'floating-figma'
-            ? '9999px'
-            : shellLayout === 'clinical-console'
-              ? '2px'
-              : 'var(--pf-radius-md)',
-      }}
+      className="flex items-center gap-1.5 px-2 h-7 text-[11px] font-mono select-none shrink-0"
+      style={{ color: 'var(--pf-text-muted)' }}
+      title="逻辑画布锁定 1920×1080"
     >
-      {VIEWPORT_PRESETS.map((vp) => {
-        const Icon = vpIcons[vp.id]
-        const active = viewport.id === vp.id
-        return (
-          <button
-            key={vp.id}
-            type="button"
-            onClick={() => onViewportChange(vp)}
-            title={`逻辑画布：${vp.label}`}
-            className={`px-2 py-0.5 text-[11px] flex items-center gap-1 whitespace-nowrap transition cursor-pointer ${
-              active ? 'pf-seg-active font-medium' : 'pf-seg-idle'
-            }`}
-            style={{
-              borderRadius: shellLayout === 'floating-figma' ? '9999px' : undefined,
-            }}
-          >
-            <Icon className="w-3 h-3 shrink-0" />
-            {!compact && <span className="hidden lg:inline">{vp.label.split(' ')[0]}</span>}
-          </button>
-        )
-      })}
+      <Monitor className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+      <span>{viewport.width}×{viewport.height}</span>
+      <span className="opacity-50">·</span>
+      <span>{scalePct}%</span>
     </div>
   )
 
-  const handleSaveVisualPatches = async () => {
-    if (!project || selectedVersion === null || pendingPatches.length === 0 || savingPatches) return
+  const handleSaveVisualPatches = async (): Promise<boolean> => {
+    if (!project || selectedVersion === null || pendingPatches.length === 0 || savingPatches) return false
     setSavingPatches(true)
     setVisualEditError(null)
     try {
       const res = activePage
         ? await api.applyPageVisualPatch(activePage.id, selectedVersion, pendingPatches)
         : await api.applyVisualPatch(project.id, selectedVersion, pendingPatches)
-      setVisualEditMode(false)
+      iframeRef.current?.contentWindow?.postMessage({ channel: frameChannel, type: 've_clear_undo' }, '*')
       setPendingPatches([])
       setSelectedEl(null)
+      setSelectedList([])
+      setIsIframeDragging(false)
       await onVisualPatched?.(res)
+      return true
     } catch (err) {
       setVisualEditError(err instanceof Error ? err.message : '保存可视化微调失败')
+      return false
     } finally {
       setSavingPatches(false)
     }
   }
+
+  const handleDiscardVisualPatches = () => {
+    iframeRef.current?.contentWindow?.postMessage({ channel: frameChannel, type: 've_clear_undo' }, '*')
+    setResetKey((k) => k + 1)
+    setPendingPatches([])
+    setSelectedEl(null)
+    setSelectedList([])
+    setIsIframeDragging(false)
+    onSelectedTargetsChange?.([])
+    setVisualEditError(null)
+  }
+
+  const handleUndoLastPatch = () => {
+    if (!visualEditMode || pendingPatches.length === 0) return
+    iframeRef.current?.contentWindow?.postMessage({ channel: frameChannel, type: 've_undo_last' }, '*')
+  }
+
+  useImperativeHandle(ref, () => ({
+    savePendingPatches: handleSaveVisualPatches,
+    discardPendingPatches: handleDiscardVisualPatches,
+    focusControl: (pfId: string) => {
+      iframeRef.current?.contentWindow?.postMessage(
+        { channel: frameChannel, type: 've_focus_id', pf_id: pfId },
+        '*',
+      )
+    },
+    pingControl: (pfId: string) => {
+      iframeRef.current?.contentWindow?.postMessage(
+        { channel: frameChannel, type: 've_ping_id', pf_id: pfId },
+        '*',
+      )
+    },
+    convertControlRole: (pfId: string, targetRole: VisualRoleTarget) => {
+      iframeRef.current?.contentWindow?.postMessage(
+        { channel: frameChannel, type: 've_convert_role', pf_id: pfId, targetRole },
+        '*',
+      )
+    },
+    undoLastPatch: handleUndoLastPatch,
+    clearSelection: () => {
+      iframeRef.current?.contentWindow?.postMessage(
+        { channel: frameChannel, type: 've_clear_selection' },
+        '*',
+      )
+    },
+  }))
 
   const sendVeCommand = (type: string, extra?: Record<string, unknown>) => {
     iframeRef.current?.contentWindow?.postMessage({ channel: frameChannel, type, ...(extra || {}) }, '*')
@@ -464,63 +729,6 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
   const actionButtonsEl = (
     <div className="flex items-center gap-1.5 shrink-0">
-      <div
-        className="pf-seg-track h-7 p-0.5 flex items-center gap-0.5 shrink-0"
-        style={{
-          borderRadius:
-            shellLayout === 'floating-figma'
-              ? '9999px'
-              : shellLayout === 'clinical-console'
-                ? '2px'
-                : 'var(--pf-radius-sm)',
-        }}
-        title="原地切换演示交互与可视化编辑模式（不刷新画布，保留当前弹窗与表单状态）"
-      >
-        <button
-          type="button"
-          onClick={() => setVisualEditMode(false)}
-          disabled={!previewHtml || isRunning}
-          className={`h-6 px-2 text-[11px] flex items-center gap-1 whitespace-nowrap transition cursor-pointer disabled:opacity-30 ${
-            !visualEditMode ? 'pf-seg-active font-medium' : 'pf-seg-idle'
-          }`}
-          style={{
-            borderRadius:
-              shellLayout === 'floating-figma'
-                ? '9999px'
-                : shellLayout === 'clinical-console'
-                  ? '2px'
-                  : 'var(--pf-radius-sm)',
-          }}
-        >
-          <MonitorPlay className="w-3 h-3 shrink-0" />
-          <span>演示模式</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setVisualEditMode(true)}
-          disabled={!previewHtml || isRunning}
-          className={`h-6 px-2 text-[11px] flex items-center gap-1 whitespace-nowrap transition cursor-pointer disabled:opacity-30 ${
-            visualEditMode ? 'pf-seg-active font-medium' : 'pf-seg-idle'
-          }`}
-          style={{
-            borderRadius:
-              shellLayout === 'floating-figma'
-                ? '9999px'
-                : shellLayout === 'clinical-console'
-                  ? '2px'
-                  : 'var(--pf-radius-sm)',
-          }}
-        >
-          <Move className="w-3 h-3 shrink-0" style={{ color: visualEditMode ? 'var(--pf-accent)' : undefined }} />
-          <span>编辑模式</span>
-          {pendingPatches.length > 0 && (
-            <span className="px-1 py-0.2 rounded-full text-[9px] font-mono bg-[var(--pf-accent)] text-white">
-              {pendingPatches.length}
-            </span>
-          )}
-        </button>
-      </div>
-
       <button
         onClick={() => setResetKey((k) => k + 1)}
         disabled={!previewHtml}
@@ -528,24 +736,6 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         className="pf-btn-ghost h-7 px-2 disabled:opacity-30 flex items-center gap-1 text-[11px] whitespace-nowrap cursor-pointer"
       >
         <RotateCw className="w-3.5 h-3.5" />
-      </button>
-
-      <button
-        onClick={() => setFullscreen((f) => !f)}
-        disabled={!previewHtml}
-        title={fullscreen ? '退出全屏演示' : '全屏演示'}
-        className="pf-btn h-7 px-2 disabled:opacity-30 flex items-center gap-1 text-[11px] whitespace-nowrap cursor-pointer"
-        style={{
-          borderRadius:
-            shellLayout === 'floating-figma'
-              ? '9999px'
-              : shellLayout === 'clinical-console'
-                ? '2px'
-                : 'var(--pf-radius-sm)',
-        }}
-      >
-        {fullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-        <span className="hidden xl:inline">{fullscreen ? '退出' : '演示'}</span>
       </button>
 
       {project && selectedVersion !== null && (
@@ -574,6 +764,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
      Layout-Specific Header Chrome (4 Distinct Structural Compositions!)
      ========================================================================= */
   const renderHeader = () => {
+    if (isPresentMode) return null
     // A. Figma UI3 Floating Pill Bar — floats cleanly over the canvas!
     if (shellLayout === 'floating-figma') {
       return null // Rendered inside stageBody as a true floating island!
@@ -606,7 +797,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
                 color: 'var(--pf-text-muted)',
               }}
             >
-              {isFluid ? '100% 自适应' : `${viewport.width}×${viewport.height} (${scalePct}%)`}
+              {`${viewport.width}×${viewport.height} (${scalePct}%)`}
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -711,7 +902,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             className="hidden xl:inline font-mono tabular-nums text-[10px]"
             style={{ color: 'var(--pf-text-muted)' }}
           >
-            {isFluid ? 'FLUID 100%' : `${viewport.width}×${viewport.height} · ${scalePct}%`}
+            {`${viewport.width}×${viewport.height} · ${scalePct}%`}
           </span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -734,12 +925,64 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   const stageBody = (
     <div
       ref={stageRef}
-      className={`flex-1 canvas-dot-grid relative overflow-hidden flex items-center justify-center ${
-        shellLayout === 'floating-figma' ? 'pt-14 pb-3.5 px-3.5' : 'p-3.5'
+      onMouseDown={(e) => {
+        if (!isPresentMode && e.button === 1) {
+          e.preventDefault()
+          panStartRef.current = { x: e.screenX, y: e.screenY, panX: panRef.current.x, panY: panRef.current.y }
+          setPanDragging(true)
+        }
+      }}
+      onAuxClick={(e) => {
+        if (!isPresentMode && e.button === 1) {
+          e.preventDefault()
+        }
+      }}
+      className={`flex-1 ${visualEditMode ? 'canvas-edit-grid' : 'canvas-dot-grid'} relative overflow-hidden flex items-center justify-center ${
+        isPresentMode ? 'p-2' : shellLayout === 'floating-figma' ? 'pt-14 pb-3.5 px-3.5' : 'p-3.5'
       }`}
     >
-      {/* A. Figma UI3 Floating Centered Pill Toolbar */}
-      {shellLayout === 'floating-figma' && (
+      {/* Space / Middle-click transparent pan overlay over iframe (z-40 ensures it sits above iframe & controls) */}
+      {!isPresentMode && (spacePanning || panDragging) && (
+        <div
+          onMouseDown={(e) => {
+            if (e.button !== 0 && e.button !== 1) return
+            e.preventDefault()
+            panStartRef.current = { x: e.screenX, y: e.screenY, panX: panRef.current.x, panY: panRef.current.y }
+            setPanDragging(true)
+          }}
+          className={`absolute inset-0 z-40 ${panDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+          title="拖拽平移画布（松开 Space 或中键恢复交互）"
+        />
+      )}
+
+      {/* QoL-1: Pick-for-Chat Lightweight Top Banner (Define mode only) */}
+      {pickForChatActive && workspaceMode === 'define' && previewHtml && (
+        <div
+          className={`pf-popover absolute left-1/2 -translate-x-1/2 z-30 max-w-[92%] px-3 py-1.5 rounded-full border flex items-center gap-2 text-xs whitespace-nowrap shadow-xl ${
+            shellLayout === 'floating-figma' ? 'top-14' : 'top-3'
+          }`}
+          style={{
+            backgroundColor: 'var(--pf-mode-define-bg)',
+            borderColor: 'var(--pf-mode-define-border)',
+            color: 'var(--pf-mode-define-text)',
+          }}
+        >
+          <Crosshair className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate font-medium">
+            点选画布上任意元素加入对话（Shift+点击可连选，Esc 退出）
+          </span>
+          <button
+            type="button"
+            onClick={() => onCancelPickForChat?.()}
+            className="px-1.5 py-0.5 rounded text-[10px] font-medium border hover:opacity-80 cursor-pointer shrink-0"
+            style={{ borderColor: 'var(--pf-mode-define-border)' }}
+          >
+            退出
+          </button>
+        </div>
+      )}
+      {/* A. Figma UI3 Floating Centered Pill Toolbar (hidden in Present mode) */}
+      {!isPresentMode && shellLayout === 'floating-figma' && (
         <div className="pf-popover absolute top-2.5 left-1/2 -translate-x-1/2 z-20 px-2 py-1 rounded-full flex items-center gap-1.5 w-max max-w-[calc(100%-16px)]">
           {versionSelectEl}
           {isViewingOlder && (
@@ -772,7 +1015,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       )}
 
       {/* Route-B Floating Figma Visual-Edit Inspector Bar */}
-      {visualEditMode && previewHtml && (
+      {visualEditMode && !isPresentMode && previewHtml && (
         <div
           ref={veBarRef}
           className={`pf-popover z-30 px-3 py-2 rounded-xl flex flex-wrap items-center gap-2 text-[11px] shadow-2xl ${
@@ -812,7 +1055,6 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
               <ChevronsUpDown className="w-3 h-3" />
             </button>
           </div>
-
           <div className="pf-seg-track flex items-center p-0.5 rounded-lg">
             <button
               type="button"
@@ -861,10 +1103,42 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             </>
           ) : selectedEl ? (
             <>
-              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border max-w-[260px] truncate" style={{ borderColor: 'var(--pf-border)', color: 'var(--pf-text)' }}>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border max-w-[220px] truncate" style={{ borderColor: 'var(--pf-border)', color: 'var(--pf-text)' }}>
                 {selectedEl.component_name || `<${selectedEl.tag}> #${selectedEl.pf_id}`} · {selectedEl.width}×{selectedEl.height}
                 {(selectedEl.dx !== 0 || selectedEl.dy !== 0) ? ` · Δ(${selectedEl.dx},${selectedEl.dy})` : ''}
               </span>
+              <div
+                className="pf-seg-track flex items-center p-0.5 rounded-lg shrink-0"
+                title="页内三态无损互转（仅作用于当前页面，不修改公共图元库）"
+              >
+                {([
+                  { id: 'texture', label: '贴图' },
+                  { id: 'button', label: '按钮' },
+                  { id: 'textbox', label: '文本框' },
+                ] as const).map((item) => {
+                  const curRole: VisualRoleTarget = selectedEl.role || 'texture'
+                  const activeRole = curRole === item.id
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        if (!activeRole) {
+                          sendVeCommand('ve_convert_role', {
+                            pf_id: selectedEl.pf_id,
+                            targetRole: item.id,
+                          })
+                        }
+                      }}
+                      className={`px-2 py-0.5 text-[10px] rounded cursor-pointer transition ${
+                        activeRole ? 'pf-seg-active font-semibold' : 'pf-seg-idle'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  )
+                })}
+              </div>
               <button
                 type="button"
                 disabled={!selectedEl.canMovePrev}
@@ -896,7 +1170,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
             </>
           ) : (
             <span style={{ color: 'var(--pf-text-muted)' }}>
-              点击选中图元 · Ctrl+左键多选 · 切「PPT 框选」或拖空白处拉框多选 · 选中后自动带入对话框
+              点击选中控件 · 拖拽调位置 · 双击改文字 · Ctrl+Z 撤销
             </span>
           )}
 
@@ -905,14 +1179,20 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
           )}
 
           <div className="flex items-center gap-1.5 ml-auto">
+            <button
+              type="button"
+              disabled={pendingPatches.length === 0 || savingPatches}
+              onClick={handleUndoLastPatch}
+              title="撤销上一步 (Ctrl+Z)"
+              className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 disabled:opacity-35 cursor-pointer whitespace-nowrap"
+            >
+              <Undo2 className="w-3 h-3" />
+              <span>撤销</span>
+            </button>
             {pendingPatches.length > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  setResetKey((k) => k + 1)
-                  setPendingPatches([])
-                  setSelectedEl(null)
-                }}
+                onClick={handleDiscardVisualPatches}
                 className="pf-btn px-2 py-1 text-[11px] cursor-pointer"
               >
                 放弃 ({pendingPatches.length})
@@ -1013,12 +1293,21 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
           <span className="text-xs">正在加载安全沙箱预览...</span>
         </div>
       ) : previewHtml ? (
-        isFluid ? (
+        <div
+          style={{
+            width: `${scaledW}px`,
+            height: `${scaledH}px`,
+            transform: isPresentMode ? undefined : `translate3d(${pan.x}px, ${pan.y}px, 0)`,
+          }}
+          className={`relative shrink-0 ${panDragging ? '' : 'transition-[width,height] duration-150'}`}
+        >
           <div
-            className="pf-stage-frame w-full h-full overflow-hidden bg-white"
             style={{
-              borderRadius: shellLayout === 'clinical-console' ? '3px' : 'var(--pf-radius-lg)',
+              width: '100%',
+              height: '100%',
+              borderRadius: isPresentMode ? '4px' : shellLayout === 'clinical-console' ? '3px' : 'var(--pf-radius-lg)',
             }}
+            className="pf-stage-frame relative overflow-hidden bg-white"
           >
             <iframe
               ref={iframeRef}
@@ -1028,34 +1317,13 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
               srcDoc={instrumentedHtml}
               onLoad={() => {
                 const win = iframeRef.current?.contentWindow
-                if (win && visualEditMode) {
-                  win.postMessage({ channel: frameChannel, type: 've_set_mode', enabled: true }, '*')
-                  win.postMessage({ channel: frameChannel, type: 've_set_tool', tool: veTool }, '*')
-                }
-              }}
-              className="w-full h-full border-0 bg-white block"
-            />
-          </div>
-        ) : (
-          <div
-            style={{
-              width: `${scaledW}px`,
-              height: `${scaledH}px`,
-              borderRadius: shellLayout === 'clinical-console' ? '3px' : 'var(--pf-radius-lg)',
-            }}
-            className="pf-stage-frame relative overflow-hidden bg-white shrink-0 transition-[width,height] duration-200"
-          >
-            <iframe
-              ref={iframeRef}
-              key={`${project.id}-${selectedVersion}-${resetKey}`}
-              title={`Prototype V${selectedVersion}`}
-              sandbox="allow-scripts allow-forms"
-              srcDoc={instrumentedHtml}
-              onLoad={() => {
-                const win = iframeRef.current?.contentWindow
-                if (win && visualEditMode) {
-                  win.postMessage({ channel: frameChannel, type: 've_set_mode', enabled: true }, '*')
-                  win.postMessage({ channel: frameChannel, type: 've_set_tool', tool: veTool }, '*')
+                if (win) {
+                  if (visualEditMode) {
+                    win.postMessage({ channel: frameChannel, type: 've_set_mode', enabled: true }, '*')
+                    win.postMessage({ channel: frameChannel, type: 've_set_tool', tool: veTool }, '*')
+                  } else if (pickForChatActive && !isPresentMode) {
+                    win.postMessage({ channel: frameChannel, type: 've_set_pick_mode', enabled: true }, '*')
+                  }
                 }
               }}
               style={{
@@ -1067,7 +1335,74 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
               className="absolute top-0 left-0 border-0 bg-white block"
             />
           </div>
-        )
+
+          {/* QoL-3.1: Unscaled Floating Micro-Toolbar near single selected element in Edit mode */}
+          {visualEditMode &&
+            !isPresentMode &&
+            selectedList.length === 1 &&
+            selectedEl?.rect &&
+            !isIframeDragging &&
+            !spacePanning &&
+            !panDragging && (() => {
+              const r = selectedEl.rect
+              const rawCenterX = (r.x + r.w / 2) * scale
+              const clampedLeft = Math.max(115, Math.min(Math.max(115, scaledW - 115), rawCenterX))
+              const topAbove = r.y * scale - 40
+              const topPos =
+                topAbove < 8
+                  ? Math.min(Math.max(8, scaledH - 36), (r.y + r.h) * scale + 8)
+                  : topAbove
+              const curRole: VisualRoleTarget = selectedEl.role || 'texture'
+              return (
+                <div
+                  style={{
+                    left: `${Math.round(clampedLeft)}px`,
+                    top: `${Math.round(topPos)}px`,
+                  }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className="pf-popover absolute -translate-x-1/2 z-30 px-1.5 py-1 rounded-full border inline-flex items-center gap-1 text-[11px] shadow-xl backdrop-blur-md whitespace-nowrap"
+                >
+                  <div className="pf-seg-track flex items-center p-0.5 rounded-full">
+                    {([
+                      { id: 'texture', label: '贴图' },
+                      { id: 'button', label: '按钮' },
+                      { id: 'textbox', label: '文本框' },
+                    ] as const).map((item) => {
+                      const activeRole = curRole === item.id
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            if (!activeRole) {
+                              sendVeCommand('ve_convert_role', {
+                                pf_id: selectedEl.pf_id,
+                                targetRole: item.id,
+                              })
+                            }
+                          }}
+                          className={`px-2 py-0.5 text-[10px] rounded-full cursor-pointer transition ${
+                            activeRole ? 'pf-seg-active font-semibold' : 'pf-seg-idle'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <span className="h-3.5 w-px" style={{ backgroundColor: 'var(--pf-border)' }} />
+                  <button
+                    type="button"
+                    onClick={() => sendVeCommand('ve_reset_selected')}
+                    title="复位当前选中元素的位置与尺寸"
+                    className="pf-btn-ghost px-2 py-0.5 text-[10px] rounded-full cursor-pointer"
+                  >
+                    复位
+                  </button>
+                </div>
+              )
+            })()}
+        </div>
       ) : (
         <div className="w-full max-w-2xl mx-auto space-y-5 py-4 overflow-y-auto max-h-full px-2">
           <div className="text-center space-y-2.5">
@@ -1118,6 +1453,58 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
           </div>
         </div>
       )}
+
+      {/* QoL-2: Bottom-Right Floating Zoom Micro-Bar (Define & Edit modes only) */}
+      {!isPresentMode && previewHtml && (
+        <div
+          className="pf-popover absolute bottom-3.5 right-3.5 z-30 px-1.5 py-1 rounded-full border inline-flex items-center gap-0.5 text-[11px] font-mono shadow-lg backdrop-blur-md"
+          style={{ backgroundColor: 'color-mix(in srgb, var(--pf-bg-popover) 86%, transparent)' }}
+        >
+          <button
+            type="button"
+            onClick={() => setUserZoom((z) => clampUserZoom(z - 0.15))}
+            title="缩小画布 (-15%，或 Ctrl/⌘ + 滚轮)"
+            aria-label="缩小画布"
+            className="pf-btn-ghost w-6 h-6 rounded-full flex items-center justify-center cursor-pointer"
+          >
+            <Minus className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const nativeZoom = clampUserZoom(1 / Math.max(0.1, fitScale))
+              if (Math.abs(userZoom - nativeZoom) < 0.04) {
+                resetPanZoom()
+              } else {
+                setUserZoom(nativeZoom)
+                setPan({ x: 0, y: 0 })
+              }
+            }}
+            title="点击在 100% 原始像素与适应屏幕间切换"
+            className="pf-btn-ghost h-6 px-2 rounded-full text-[11px] tabular-nums cursor-pointer"
+          >
+            {scalePct}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setUserZoom((z) => clampUserZoom(z + 0.15))}
+            title="放大画布 (+15%，或 Ctrl/⌘ + 滚轮)"
+            aria-label="放大画布"
+            className="pf-btn-ghost w-6 h-6 rounded-full flex items-center justify-center cursor-pointer"
+          >
+            <Plus className="w-3 h-3" />
+          </button>
+          <span className="h-3.5 w-px mx-0.5" style={{ backgroundColor: 'var(--pf-border)' }} />
+          <button
+            type="button"
+            onClick={resetPanZoom}
+            title="适应屏幕并居中 (Shift+1 · 按住 Space 可拖拽平移)"
+            className="pf-btn-ghost h-6 px-2 rounded-full text-[10px] font-sans cursor-pointer whitespace-nowrap"
+          >
+            适应
+          </button>
+        </div>
+      )}
     </div>
   )
 
@@ -1125,6 +1512,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
      Layout-Specific Footer (Clinical Console gets Horizontal Version Strip!)
      ========================================================================= */
   const renderFooter = () => {
+    if (isPresentMode) return null
     if (shellLayout === 'clinical-console') {
       return (
         <footer
@@ -1202,20 +1590,10 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     )
   }
 
-  if (fullscreen) {
-    return (
-      <div className="pf-app fixed inset-0 z-50 flex flex-col">
-        {renderHeader()}
-        {stageBody}
-        {renderFooter()}
-      </div>
-    )
-  }
-
   return (
     <section
       className={`h-full flex flex-col min-w-0 ${
-        shellLayout === 'floating-figma' ? 'bg-transparent' : 'pf-app'
+        isPresentMode || shellLayout === 'floating-figma' ? 'bg-transparent' : 'pf-app'
       }`}
     >
       {renderHeader()}
@@ -1223,4 +1601,5 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       {renderFooter()}
     </section>
   )
-}
+})
+PreviewCanvas.displayName = 'PreviewCanvas'

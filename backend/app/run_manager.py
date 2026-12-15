@@ -14,12 +14,12 @@ from app.config import settings
 from app.crypto import decrypt_api_key
 from app.database import async_session_factory
 from app.models import Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
-from app.profiles import get_experiment_profile
 from app.runners import AgentRunContext, get_agent_runner
 from app.runners.base import CardStatus, CardType
 from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
 from app.storage import (
+    atomic_write_text,
     commit_html_to_nas_version,
     commit_workspace_src_to_nas_version,
     get_nas_deconstruct_asset_path,
@@ -218,13 +218,11 @@ class ConcurrentRunManager:
         viewport_height: int = 900,
         base_version: Optional[int] = None,
         auto_match_elements: bool = True,
-        profile_id: Optional[str] = "clinical-dark",
+        profile_id: Optional[str] = None,
         private_assets: Optional[list[dict]] = None,
         reference_image_hash: Optional[str] = None,
         reference_image_hashes: Optional[list[str]] = None,
         target_components: Optional[list[dict]] = None,
-        sketch_artboard_name: Optional[str] = None,
-        sketch_spec_markdown: Optional[str] = None,
         page_id: Optional[str] = None,
         source_page_ids: Optional[list[str]] = None,
     ) -> Run:
@@ -349,6 +347,15 @@ class ConcurrentRunManager:
             eff_desc = str(pa.get("effect_desc") or "").strip()
             int_desc = str(pa.get("interaction_desc") or "").strip()
             desc_parts = [p for p in [app_desc, eff_desc, int_desc] if p]
+            raw_pa_kind = str(pa.get("element_kind") or "").strip().lower()
+            if raw_pa_kind not in ("control", "texture"):
+                kind_sidecar = crop_path.with_suffix(".kind")
+                if kind_sidecar.exists():
+                    try:
+                        raw_pa_kind = kind_sidecar.read_text(encoding="utf-8").strip().lower()
+                    except Exception:
+                        raw_pa_kind = ""
+            eff_pa_kind = "texture" if raw_pa_kind == "texture" else "control"
             validated_private.append(
                 {
                     "element_id": f"crop_{crop_hash[:12]}_{idx}",
@@ -362,6 +369,7 @@ class ConcurrentRunManager:
                     "base_width": pa.get("base_width"),
                     "base_height": pa.get("base_height"),
                     "bbox_rel": pa.get("bbox_rel"),
+                    "element_kind": eff_pa_kind,
                     "image_hash": crop_hash,
                     "image_url": f"/api/projects/{project_id}/deconstruct/assets/crops/{crop_hash}.png",
                     "auto_matched": False,
@@ -390,6 +398,21 @@ class ConcurrentRunManager:
                 selected_elements = matched
                 was_auto_matched = True
 
+        # Load per-project kind overrides saved during deconstruct finalize-kinds (never mutates shared library)
+        kind_overrides: dict[str, str] = {}
+        try:
+            crops_dir = get_nas_deconstruct_asset_path(user_ldap, project_id, "crops", "0" * 64).parent
+            override_file = crops_dir.parent / "kind_overrides.json"
+            if override_file.exists():
+                loaded_ov = json.loads(override_file.read_text(encoding="utf-8"))
+                if isinstance(loaded_ov, dict):
+                    kind_overrides = {
+                        str(k): ("texture" if str(v).lower() == "texture" else "control")
+                        for k, v in loaded_ov.items()
+                    }
+        except Exception:
+            kind_overrides = {}
+
         shared_snapshots = [
             {
                 "element_id": e.id,
@@ -402,6 +425,14 @@ class ConcurrentRunManager:
                 "interaction_desc": getattr(e, "interaction_desc", None),
                 "base_width": getattr(e, "base_width", None),
                 "base_height": getattr(e, "base_height", None),
+                "element_kind": (
+                    kind_overrides.get(e.id)
+                    or (
+                        getattr(e, "element_kind", None)
+                        if getattr(e, "element_kind", None) in ("control", "texture")
+                        else "control"
+                    )
+                ),
                 "image_hash": e.image_hash,
                 "file_ext": "svg" if str(getattr(e, "nas_image_path", "") or "").lower().endswith(".svg") else "png",
                 "image_url": (
@@ -571,7 +602,7 @@ class ConcurrentRunManager:
                     {"image_hash": h, "name": name_by_hash.get(h) or f"设计稿 {idx}"}
                 )
 
-        exp_profile = get_experiment_profile(profile_id)
+        _ = profile_id
         task = asyncio.create_task(
             self._execute_run_background(
                 run_id=run.id,
@@ -601,14 +632,12 @@ class ConcurrentRunManager:
                 mode=mode,
                 viewport_width=viewport_width,
                 viewport_height=viewport_height,
-                profile_id=exp_profile.id,
-                plugin_dir=exp_profile.plugin_dir,
-                profile_skill_prompt=exp_profile.skill_markdown,
+                profile_id="",
+                plugin_dir=None,
+                profile_skill_prompt="",
                 harness_opts=harness_opts,
                 target_components=list(target_components or []),
                 project_design_count=project_design_count,
-                sketch_artboard_name=sketch_artboard_name,
-                sketch_spec_markdown=sketch_spec_markdown,
             ),
             name=f"proto-run-{run.id}",
         )
@@ -649,7 +678,7 @@ class ConcurrentRunManager:
         mode: str,
         viewport_width: int,
         viewport_height: int,
-        profile_id: str = "clinical-dark",
+        profile_id: str = "",
         plugin_dir=None,
         profile_skill_prompt: str = "",
         reference_image_hash: Optional[str] = None,
@@ -657,8 +686,6 @@ class ConcurrentRunManager:
         harness_opts: Optional[dict] = None,
         target_components: Optional[list[dict]] = None,
         project_design_count: int = 0,
-        sketch_artboard_name: Optional[str] = None,
-        sketch_spec_markdown: Optional[str] = None,
         page_id: Optional[str] = None,
         page_type: str = "screen",
         is_primary_screen: bool = True,
@@ -692,7 +719,7 @@ class ConcurrentRunManager:
                 mounted_source_pages, inherited_asset_hashes = prepare_flow_source_snapshot(
                     user_ldap, project_id, page_id, source_page_specs
                 )
-            _, manifest = prepare_run_element_snapshot(
+            manifest_path, manifest = prepare_run_element_snapshot(
                 user_ldap,
                 project_id,
                 run_id,
@@ -703,6 +730,18 @@ class ConcurrentRunManager:
                 source_pages=mounted_source_pages or None,
                 inherited_asset_hashes=inherited_asset_hashes or None,
             )
+            kind_by_eid = {
+                str(it.get("element_id") or ""): (
+                    "texture" if str(it.get("element_kind") or "").lower() == "texture" else "control"
+                )
+                for it in elem_dicts
+            }
+            if isinstance(manifest.get("elements"), list):
+                for entry in manifest["elements"]:
+                    if isinstance(entry, dict):
+                        eid = str(entry.get("element_id") or "")
+                        entry["element_kind"] = kind_by_eid.get(eid, "control")
+                atomic_write_text(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2))
             from pathlib import Path as _Path
             user_home_dir = _Path(settings.cc_home_root) / user_ldap
             user_home_dir.mkdir(parents=True, exist_ok=True)
@@ -753,8 +792,6 @@ class ConcurrentRunManager:
                 generation_mode=generation_mode,
                 project_design_count=project_design_count,
                 has_modular_src=modular_src_present,
-                sketch_artboard_name=sketch_artboard_name or "",
-                sketch_spec_markdown=sketch_spec_markdown or "",
                 **(harness_opts or {}),
             )
 
@@ -825,7 +862,7 @@ class ConcurrentRunManager:
                     nas_path=str(nas_path),
                     referenced_hashes=json.dumps(validation.referenced_hashes),
                     run_id=run_id,
-                    prompt_summary=f"[{profile_id}] {prompt[:180]}",
+                    prompt_summary=prompt[:180],
                 )
                 db.add(ver_row)
                 if page_id:

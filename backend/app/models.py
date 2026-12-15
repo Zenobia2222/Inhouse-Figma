@@ -139,6 +139,7 @@ class SharedElement(Base):
     interaction_desc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     base_width: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     base_height: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    element_kind: Mapped[Optional[str]] = mapped_column(String(16), nullable=True, default=None)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     image_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     nas_image_path: Mapped[str] = mapped_column(String(512), nullable=False)

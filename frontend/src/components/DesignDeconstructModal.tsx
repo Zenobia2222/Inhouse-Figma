@@ -26,6 +26,7 @@ import type {
   CropRect,
   DeconstructImageOut,
   DeconstructItem,
+  ElementKind,
   SharedElement,
 } from '../types'
 
@@ -34,6 +35,8 @@ interface EditableDeconstructNode extends DeconstructItem {
   origin: 'ai' | 'manual'
   linkedElementId: string | null
   autoMatched: boolean
+  element_kind: ElementKind
+  matched_element_kind?: ElementKind | null
 }
 
 interface DesignDeconstructModalProps {
@@ -103,6 +106,8 @@ function makeManualNode(rect: CropRect, index: number): EditableDeconstructNode 
     origin: 'manual',
     linkedElementId: null,
     autoMatched: false,
+    element_kind: 'control',
+    matched_element_kind: null,
   }
 }
 
@@ -140,8 +145,34 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const svgRef = useRef<SVGSVGElement | null>(null)
+  const canvasMainRef = useRef<HTMLElement | null>(null)
+  const listItemRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const extractAbortRef = useRef<AbortController | null>(null)
   const snapshotBeforeDragRef = useRef<EditableDeconstructNode[] | null>(null)
+
+  const scrollListToNode = (tempId: string) => {
+    window.requestAnimationFrame(() => {
+      listItemRefs.current[tempId]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    })
+  }
+
+  const scrollCanvasToNode = (node: EditableDeconstructNode) => {
+    const mainEl = canvasMainRef.current
+    const svgEl = svgRef.current
+    if (!mainEl || !svgEl || !imageInfo) return
+    const svgRect = svgEl.getBoundingClientRect()
+    if (svgRect.width <= 0 || svgRect.height <= 0) return
+    const scaleX = svgRect.width / imageInfo.width
+    const scaleY = svgRect.height / imageInfo.height
+    const boxCenterX = (node.rect.x + node.rect.w / 2) * scaleX
+    const boxCenterY = (node.rect.y + node.rect.h / 2) * scaleY
+    const mainRect = mainEl.getBoundingClientRect()
+    const svgOffsetLeft = svgRect.left - mainRect.left + mainEl.scrollLeft
+    const svgOffsetTop = svgRect.top - mainRect.top + mainEl.scrollTop
+    const targetLeft = Math.max(0, svgOffsetLeft + boxCenterX - mainEl.clientWidth / 2)
+    const targetTop = Math.max(0, svgOffsetTop + boxCenterY - mainEl.clientHeight / 2)
+    mainEl.scrollTo({ left: targetLeft, top: targetTop, behavior: 'smooth' })
+  }
 
   useEffect(() => {
     if (!extracting) return
@@ -322,7 +353,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       setUndoStack([])
       setRedoStack([])
       setZoom(1)
-      onToast(`设计稿已安全归一化 (${out.width}×${out.height})，可点击「AI 识别图元」或直接手画框`, 'success')
+      onToast(`设计稿已安全归一化 (${out.width}×${out.height})，可点击「图元拆解」或直接手画框`, 'success')
     } catch (err) {
       onToast(err instanceof Error ? err.message : '设计稿上传失败', 'error')
     } finally {
@@ -338,20 +369,24 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
     setExtractWarnings([])
     try {
       const res = await api.extractDeconstructItems(projectId, imageInfo.source_hash, ctrl.signal)
-      const sharedIdSet = new Set(sharedElements.map((s) => s.id))
+      const sharedById = new Map(sharedElements.map((s) => [s.id, s]))
       let autoHitCount = 0
       const mapped: EditableDeconstructNode[] = res.items.map((item) => {
-        const hitId =
-          item.matched_element_id && sharedIdSet.has(item.matched_element_id)
-            ? item.matched_element_id
-            : null
+        const hitEl = item.matched_element_id ? sharedById.get(item.matched_element_id) || null : null
+        const hitId = hitEl ? hitEl.id : null
         if (hitId) autoHitCount += 1
+        const matchedKind: ElementKind | null =
+          item.matched_element_kind ?? hitEl?.element_kind ?? null
+        const effKind: ElementKind =
+          matchedKind ?? (item.element_kind === 'texture' ? 'texture' : 'control')
         return {
           ...item,
           checked: Boolean(hitId),
           origin: 'ai',
           linkedElementId: hitId,
           autoMatched: Boolean(hitId),
+          element_kind: effKind,
+          matched_element_kind: matchedKind,
         }
       })
       commitNodes(mapped, nodes.length > 0)
@@ -360,7 +395,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       setExtractEmptyOk(mapped.length === 0)
       onToast(
         mapped.length === 0
-          ? `当前设计稿无需裁切独立视觉素材，可直接点击「进入 Demo 制作」整图 1:1 还原 (${(res.latency_ms / 1000).toFixed(1)}s)`
+          ? `当前设计稿无需裁切独立视觉素材，可直接点击「重建HTML 并进入demo制作」整图 1:1 还原 (${(res.latency_ms / 1000).toFixed(1)}s)`
           : `识别出 ${mapped.length} 个视觉资产${autoHitCount ? `（自动命中 ${autoHitCount} 个库内图元）` : ''} (${(res.latency_ms / 1000).toFixed(1)}s${res.repaired ? ' · 含结构修复' : ''})`,
         'success',
       )
@@ -368,9 +403,9 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       if ((err as Error)?.name === 'AbortError') {
         onToast('已停止识别并丢弃本次结果（已发出的模型调用可能仍计入额度）', 'info')
       } else {
-        const msg = err instanceof Error ? err.message : 'AI 识别失败'
+        const msg = err instanceof Error ? err.message : '图元拆解失败'
         if (msg.includes('API_KEY_REQUIRED')) {
-          onToast('请先配置您的个人 API Key 后再使用 AI 识别，或直接切换「手画框」标注', 'error')
+          onToast('请先配置您的个人 API Key 后再使用图元拆解，或直接切换「手画框」标注', 'error')
           onOpenByokModal()
         } else {
           onToast(`${msg}（可直接点「+ 手画框」兜底）`, 'error')
@@ -414,12 +449,17 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
     }
 
     const linkedShared: SharedElement[] = []
+    const linkedKindItems: Array<{ element_id: string; element_kind: ElementKind }> = []
     const toCrop: EditableDeconstructNode[] = []
     for (const item of checked) {
       if (item.linkedElementId) {
         const found = sharedElements.find((s) => s.id === item.linkedElementId)
         if (found) {
           linkedShared.push(found)
+          linkedKindItems.push({
+            element_id: found.id,
+            element_kind: item.element_kind,
+          })
           continue
         }
       }
@@ -428,6 +468,12 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
 
     setSubmittingAction('chat')
     try {
+      if (linkedKindItems.length > 0) {
+        const fin = await api.finalizeDeconstructKinds(projectId, linkedKindItems)
+        if (fin.finalized_ids.length > 0) {
+          await onSharedElementsUpdated()
+        }
+      }
       let cropped: CroppedAssetOut[] = []
       if (toCrop.length > 0) {
         const res = await api.cropDeconstructItems(
@@ -442,6 +488,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
               matched_element_id: _mi,
               match_confidence: _mc,
               match_reason: _mr,
+              matched_element_kind: _mk,
               ...rest
             }) => rest,
           ),
@@ -476,6 +523,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
         matched_element_id: _mi,
         match_confidence: _mc,
         match_reason: _mr,
+        matched_element_kind: _mk,
         ...rest
       } = node
       const cropRes = await api.cropDeconstructItems(projectId, imageInfo.source_hash, [rest])
@@ -490,12 +538,19 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
         interaction_desc: crop.interaction_desc,
         base_width: crop.base_width,
         base_height: crop.base_height,
+        element_kind: node.element_kind,
       })
       await onSharedElementsUpdated()
       setNodes((prev) =>
         prev.map((n) =>
           n.temp_id === node.temp_id
-            ? { ...n, linkedElementId: promo.id, autoMatched: false, checked: true }
+            ? {
+                ...n,
+                linkedElementId: promo.id,
+                autoMatched: false,
+                checked: true,
+                matched_element_kind: promo.element_kind ?? node.element_kind,
+              }
             : n,
         ),
       )
@@ -577,7 +632,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                 className="pf-btn-primary px-3.5 py-1.5 text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>AI 识别图元</span>
+                <span>图元拆解</span>
               </button>
             )}
 
@@ -600,7 +655,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
         >
           <div className="flex items-center gap-2 min-w-0">
             <span
-              title="设计稿仅用于当前项目识别与裁切；点击 AI 识别时图像将发往个人密钥对应的模型网关"
+              title="设计稿仅用于当前项目识别与裁切；点击图元拆解时图像将发往个人密钥对应的模型网关"
               className="inline-flex items-center cursor-help"
               style={{ color: 'var(--pf-accent)' }}
             >
@@ -664,7 +719,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
 
         {extractEmptyOk && nodes.length === 0 ? (
           <div className="px-5 py-1.5 text-[11px] pf-pill-success border-b" style={{ borderColor: 'var(--pf-divider)' }}>
-            当前设计稿未检测到需裁切的纯视觉素材（按钮/表单/卡片将由下游直接用 HTML/CSS 还原），可直接点击右上角「进入 Demo 制作」整图 1:1 还原，或点「+ 手画框」手动补充。
+            当前设计稿未检测到需裁切的纯视觉素材（按钮/表单/卡片将由下游直接用 HTML/CSS 还原），可直接点击右下角「重建HTML 并进入demo制作」整图 1:1 还原，或点「+ 手画框」手动补充。
           </div>
         ) : (
           extractWarnings.length > 0 && (
@@ -712,7 +767,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
               {nodes.length === 0 ? (
                 <div className="p-4 text-center text-[11px] leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>
                   {imageInfo
-                    ? '点击上方「AI 识别图元」自动拆解，或点「+ 手画框」直接在原图框选。'
+                    ? '点击上方「图元拆解」自动拆解，或点「+ 手画框」直接在原图框选。'
                     : '请先上传一张静态设计稿 (PNG / JPG / WebP)。'}
                 </div>
               ) : (
@@ -723,14 +778,22 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                   return (
                     <div
                       key={node.temp_id}
-                      onClick={() => setSelectedId(node.temp_id)}
+                      ref={(el) => {
+                        listItemRefs.current[node.temp_id] = el
+                      }}
+                      onClick={() => {
+                        setSelectedId(node.temp_id)
+                        scrollCanvasToNode(node)
+                      }}
                       className={`group p-2 rounded-lg text-xs flex items-center gap-2 cursor-pointer transition ${
                         isLinked ? 'border border-solid' : 'border border-dashed'
-                      } ${active ? 'ring-1' : ''}`}
+                      } ${active ? 'border-l-[3px] ring-2 shadow-md' : ''}`}
                       style={{
                         backgroundColor: active ? 'var(--pf-accent-soft)' : 'var(--pf-bg-panel)',
                         borderColor: stateColor,
-                        opacity: node.checked || active ? 1 : 0.72,
+                        borderLeftColor: active ? stateColor : undefined,
+                        boxShadow: active ? `0 0 0 1px ${stateColor}55` : undefined,
+                        opacity: active ? 1 : selectedId ? 0.72 : node.checked ? 1 : 0.78,
                       }}
                     >
                       <input
@@ -751,17 +814,31 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                         <span className="font-medium truncate">
                           {idx + 1}. {node.name}
                         </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            deleteNode(node.temp_id)
-                          }}
-                          className="p-0.5 rounded opacity-0 group-hover:opacity-100 hover:text-red-400 shrink-0 cursor-pointer transition"
-                          title="删除"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span
+                            className="text-[9px] px-1 py-0.2 rounded font-medium"
+                            style={{
+                              backgroundColor:
+                                node.element_kind === 'texture'
+                                  ? 'rgba(245,158,11,0.16)'
+                                  : 'rgba(99,102,241,0.14)',
+                              color: node.element_kind === 'texture' ? '#d97706' : 'var(--pf-accent)',
+                            }}
+                          >
+                            {node.element_kind === 'texture' ? '贴图' : '控件'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              deleteNode(node.temp_id)
+                            }}
+                            className="p-0.5 rounded opacity-0 group-hover:opacity-100 hover:text-red-400 shrink-0 cursor-pointer transition"
+                            title="删除"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )
@@ -772,6 +849,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
 
           {/* Center: Interactive Overlay Canvas */}
           <main
+            ref={canvasMainRef}
             className="overflow-auto p-4 flex items-start justify-center relative"
             style={{ backgroundColor: 'var(--pf-bg-canvas)' }}
           >
@@ -828,20 +906,25 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                 >
                   <image href={imageInfo.image_url} x={0} y={0} width={imageInfo.width} height={imageInfo.height} />
 
-                  {nodes.map((node, idx) => {
+                  {nodes
+                    .map((node, idx) => ({ node, idx }))
+                    .sort((a, b) => Number(a.node.temp_id === selectedId) - Number(b.node.temp_id === selectedId))
+                    .map(({ node, idx }) => {
                     const isSel = node.temp_id === selectedId
                     // Plan A color semantics: Green solid = linked to shared library; Purple dashed = new private crop
                     const isLinked = Boolean(node.linkedElementId)
                     const strokeColor = isLinked ? '#10b981' : '#a855f7'
                     const fillColor = isLinked
                       ? isSel
-                        ? 'rgba(16,185,129,0.18)'
-                        : 'rgba(16,185,129,0.07)'
+                        ? 'rgba(16,185,129,0.22)'
+                        : 'rgba(16,185,129,0.05)'
                       : isSel
-                        ? 'rgba(168,85,247,0.18)'
-                        : 'rgba(168,85,247,0.07)'
+                        ? 'rgba(168,85,247,0.22)'
+                        : 'rgba(168,85,247,0.05)'
                     const { x, y, w, h } = node.rect
                     const handleSize = Math.max(8, Math.round(Math.min(imageInfo.width, imageInfo.height) * 0.009))
+                    const hasAnySelection = Boolean(selectedId)
+                    const boxOpacity = isSel ? 1 : hasAnySelection ? (node.checked ? 0.42 : 0.25) : node.checked ? 0.92 : 0.45
                     const handles: Array<{
                       h: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
                       hx: number
@@ -858,7 +941,27 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                     ]
 
                     return (
-                      <g key={node.temp_id}>
+                      <g
+                        key={node.temp_id}
+                        style={
+                          isSel
+                            ? { filter: `drop-shadow(0 0 6px ${strokeColor}aa)` }
+                            : undefined
+                        }
+                      >
+                        {isSel && (
+                          <rect
+                            x={x}
+                            y={y}
+                            width={w}
+                            height={h}
+                            fill="none"
+                            stroke="#ffffff"
+                            strokeWidth={4.2}
+                            vectorEffect="non-scaling-stroke"
+                            className="pointer-events-none"
+                          />
+                        )}
                         <rect
                           x={x}
                           y={y}
@@ -866,15 +969,16 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                           height={h}
                           fill={fillColor}
                           stroke={strokeColor}
-                          strokeWidth={isSel ? 3 : 1.75}
-                          strokeDasharray={isLinked ? undefined : '6 4'}
-                          opacity={node.checked || isSel ? 1 : 0.45}
+                          strokeWidth={isSel ? 2.5 : 1.4}
+                          strokeDasharray={isSel ? undefined : isLinked ? undefined : '6 4'}
+                          opacity={boxOpacity}
                           vectorEffect="non-scaling-stroke"
                           className={drawMode ? 'pointer-events-none' : 'cursor-move'}
                           onPointerDown={(e) => {
                             if (drawMode) return
                             e.stopPropagation()
                             setSelectedId(node.temp_id)
+                            scrollListToNode(node.temp_id)
                             snapshotBeforeDragRef.current = nodes
                             const pt = toCanvasPoint(e.clientX, e.clientY)
                             setDragState({
@@ -886,16 +990,56 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                             })
                           }}
                         />
-                        <text
-                          x={x + 4}
-                          y={Math.max(14, y - 4)}
-                          fontSize={Math.max(12, Math.round(imageInfo.width * 0.011))}
-                          fill={strokeColor}
-                          fontWeight="600"
-                          className="pointer-events-none"
-                        >
-                          {isSel ? `#${idx + 1} ${node.name}` : `#${idx + 1}`}
-                        </text>
+                        {isSel && (
+                          <rect
+                            x={x}
+                            y={y}
+                            width={w}
+                            height={h}
+                            fill="none"
+                            stroke="#ffffff"
+                            strokeWidth={1.5}
+                            strokeDasharray="4 3"
+                            vectorEffect="non-scaling-stroke"
+                            className="pointer-events-none"
+                          />
+                        )}
+                        {(() => {
+                          const labelText = isSel ? `#${idx + 1} ${node.name}` : `#${idx + 1}`
+                          const fontSize = Math.max(12, Math.round(imageInfo.width * 0.011))
+                          const padX = Math.round(fontSize * 0.45)
+                          const pillH = Math.round(fontSize * 1.45)
+                          // Estimate width cleanly for CJK + ASCII characters
+                          let charUnits = 0
+                          for (let ci = 0; ci < labelText.length; ci += 1) {
+                            charUnits += labelText.charCodeAt(ci) > 127 ? 1.05 : 0.62
+                          }
+                          const pillW = Math.round(charUnits * fontSize + padX * 2)
+                          const pillY = Math.max(2, y - pillH - 2)
+                          const pillFill = isLinked ? '#059669' : '#7c3aed'
+                          return (
+                            <g className="pointer-events-none">
+                              <rect
+                                x={x}
+                                y={pillY}
+                                width={pillW}
+                                height={pillH}
+                                rx={Math.max(3, Math.round(fontSize * 0.25))}
+                                fill={pillFill}
+                                opacity={isSel ? 1 : 0.92}
+                              />
+                              <text
+                                x={x + padX}
+                                y={pillY + Math.round(pillH * 0.74)}
+                                fontSize={fontSize}
+                                fill="#ffffff"
+                                fontWeight="600"
+                              >
+                                {labelText}
+                              </text>
+                            </g>
+                          )
+                        })()}
 
                         {isSel &&
                           !drawMode &&
@@ -1042,6 +1186,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                               linkedElementId: null,
                               autoMatched: false,
                               matched_element_id: null,
+                              matched_element_kind: null,
                               match_confidence: null,
                               match_reason: null,
                             },
@@ -1056,6 +1201,38 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                       >
                         取消匹配
                       </button>
+                    </div>
+
+                    {/* Element Kind: Control vs Texture (never overwrites non-null library kind) */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium">图元类型</span>
+                        {(linked?.element_kind || selectedNode.matched_element_kind) && (
+                          <span className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>
+                            库内已定型：{(linked?.element_kind || selectedNode.matched_element_kind) === 'texture' ? '贴图' : '控件'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="pf-seg-track p-0.5 rounded-lg grid grid-cols-2 gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => updateSelectedNode({ element_kind: 'control' }, true)}
+                          className={`py-1 text-[11px] rounded-md cursor-pointer transition ${
+                            selectedNode.element_kind === 'control' ? 'pf-seg-active font-medium' : 'pf-seg-idle'
+                          }`}
+                        >
+                          控件
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateSelectedNode({ element_kind: 'texture' }, true)}
+                          className={`py-1 text-[11px] rounded-md cursor-pointer transition ${
+                            selectedNode.element_kind === 'texture' ? 'pf-seg-active font-medium' : 'pf-seg-idle'
+                          }`}
+                        >
+                          贴图
+                        </button>
+                      </div>
                     </div>
 
                     {/* Read-only grayed name from library */}
@@ -1145,7 +1322,31 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
               })()
             ) : (
               <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
-                {/* Purple / Todo box: Name + Appearance + Interaction + Promote */}
+                {/* Purple / Todo box: Element Kind + Name + Appearance + Interaction + Promote */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-medium block">图元类型</span>
+                  <div className="pf-seg-track p-0.5 rounded-lg grid grid-cols-2 gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => updateSelectedNode({ element_kind: 'control' }, true)}
+                      className={`py-1 text-[11px] rounded-md cursor-pointer transition ${
+                        selectedNode.element_kind === 'control' ? 'pf-seg-active font-medium' : 'pf-seg-idle'
+                      }`}
+                    >
+                      控件
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateSelectedNode({ element_kind: 'texture' }, true)}
+                      className={`py-1 text-[11px] rounded-md cursor-pointer transition ${
+                        selectedNode.element_kind === 'texture' ? 'pf-seg-active font-medium' : 'pf-seg-idle'
+                      }`}
+                    >
+                      贴图
+                    </button>
+                  </div>
+                </div>
+
                 <label className="block space-y-1">
                   <span className="text-[11px] font-medium">组件名称</span>
                   <input
@@ -1237,6 +1438,8 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                                   checked: true,
                                   match_confidence: null,
                                   match_reason: null,
+                                  matched_element_kind: el.element_kind ?? null,
+                                  ...(el.element_kind ? { element_kind: el.element_kind } : {}),
                                   name: el.name,
                                   category: el.category,
                                   appearance_desc: el.appearance_desc || el.purpose || el.description,
@@ -1394,8 +1597,8 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
               </span>
             )}
             {checkedPurpleCount > 0 && (
-              <span className="inline-flex items-center gap-1" style={{ color: '#a855f7' }}>
-                <span className="w-2 h-2 rounded-full bg-[#a855f7]" />
+              <span className="inline-flex items-center gap-1 font-medium" style={{ color: 'var(--pf-purple-text)' }}>
+                <span className="w-2 h-2 rounded-full bg-[#7c3aed]" />
                 {checkedPurpleCount}
               </span>
             )}
@@ -1412,7 +1615,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
             ) : (
               <Sparkles className="w-3.5 h-3.5" />
             )}
-            <span>{checkedCount > 0 ? `进入 Demo 制作 (${checkedCount})` : '进入 Demo 制作（纯整图）'}</span>
+            <span>{checkedCount > 0 ? `重建HTML 并进入demo制作 (${checkedCount})` : '重建HTML 并进入demo制作'}</span>
           </button>
         </div>
       </div>

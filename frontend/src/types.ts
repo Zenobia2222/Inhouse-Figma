@@ -86,19 +86,17 @@ export interface RuntimeConfig {
   require_byok: boolean
 }
 
+export type WorkspaceMode = 'define' | 'edit' | 'present'
+
 export interface ViewportSpec {
-  id: 'fluid' | 'desktop' | 'widescreen' | 'tablet' | 'mobile'
+  id: 'widescreen'
   label: string
   width: number
   height: number
 }
 
 export const VIEWPORT_PRESETS: ViewportSpec[] = [
-  { id: 'fluid', label: '自适应窗口 100%', width: 1440, height: 900 },
-  { id: 'desktop', label: '桌面 1440×900', width: 1440, height: 900 },
-  { id: 'widescreen', label: '宽屏 1920×1080', width: 1920, height: 1080 },
-  { id: 'tablet', label: '平板 768×1024', width: 768, height: 1024 },
-  { id: 'mobile', label: '手机 390×844', width: 390, height: 844 },
+  { id: 'widescreen', label: '1920×1080', width: 1920, height: 1080 },
 ]
 
 export type PageType = 'screen' | 'flow'
@@ -155,6 +153,14 @@ export interface ImportHtmlOut {
   warnings: string[]
 }
 
+export type VisualRoleTarget = 'texture' | 'button' | 'textbox'
+
+export interface PageControlItem {
+  pf_id: string
+  role: 'button' | 'textbox'
+  label: string
+}
+
 export interface VisualPatchOp {
   pf_id: string
   component_name?: string
@@ -164,12 +170,14 @@ export interface VisualPatchOp {
   height?: number
   text?: string
   reorder_delta?: number
+  role_target?: VisualRoleTarget
 }
 
 export interface SelectedCanvasTarget {
   pf_id: string
   component_name: string
   tag: string
+  role?: VisualRoleTarget
   width: number
   height: number
   x: number
@@ -178,6 +186,8 @@ export interface SelectedCanvasTarget {
   outer_html?: string
   data_action?: string
 }
+
+export type ElementKind = 'control' | 'texture'
 
 export interface SharedElement {
   id: string
@@ -190,6 +200,7 @@ export interface SharedElement {
   interaction_desc?: string | null
   base_width?: number | null
   base_height?: number | null
+  element_kind?: ElementKind | null
   description: string
   image_hash: string
   image_url: string
@@ -260,6 +271,8 @@ export interface DeconstructItem {
   matched_element_id?: string | null
   match_confidence?: 'high' | 'medium' | null
   match_reason?: string | null
+  element_kind?: ElementKind
+  matched_element_kind?: ElementKind | null
 }
 
 export interface DeconstructExtractOut {
@@ -287,6 +300,7 @@ export interface CroppedAssetOut {
   width: number
   height: number
   bbox_rel: BBoxRel
+  element_kind?: ElementKind
 }
 
 export interface DeconstructCropOut {
@@ -304,6 +318,7 @@ export interface PrivateAssetIn {
   base_width?: number
   base_height?: number
   bbox_rel?: BBoxRel
+  element_kind?: ElementKind
 }
 
 export interface AttachedElementSnapshot {
@@ -321,6 +336,7 @@ export interface AttachedElementSnapshot {
   base_width?: number | null
   base_height?: number | null
   bbox_rel?: BBoxRel | null
+  element_kind?: ElementKind
 }
 
 export type RunStatus = 'running' | 'success' | 'failed' | 'timeout' | 'cancelled'
@@ -552,35 +568,6 @@ export interface HtmlAnalysisSnapshot {
   candidates: Array<{ key: string; label: string; action: string }>
   events: HtmlAnalysisEvent[]
   pending_decision_ids: string[]
-}
-
-export interface SketchArtboardSummary {
-  id: string
-  name: string
-  page_name: string
-  width: number
-  height: number
-  layer_count: number
-  text_count: number
-  bitmap_count: number
-  spec_chars: number
-}
-
-export interface SketchStatusOut {
-  imported: boolean
-  filename?: string | null
-  imported_at?: string | null
-  asset_count: number
-  artboards: SketchArtboardSummary[]
-}
-
-export interface SketchDraftPromptOut {
-  prompt: string
-  artboard_name: string
-  used_reference_image: boolean
-  model_id: string
-  latency_ms: number
-  warnings: string[]
 }
 
 export interface ProjectDesign {

@@ -198,6 +198,10 @@ class ElementUploadOut(BaseModel):
     size_bytes: int
 
 
+ElementKind = Literal["control", "texture"]
+VisualRoleTarget = Literal["texture", "button", "textbox"]
+
+
 class ElementCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=60)
     category: str = Field(default="通用控件", max_length=48)
@@ -208,6 +212,7 @@ class ElementCreate(BaseModel):
     interaction_desc: Optional[str] = Field(default=None, max_length=600)
     base_width: Optional[int] = Field(default=None, ge=1, le=4096)
     base_height: Optional[int] = Field(default=None, ge=1, le=4096)
+    element_kind: Optional[ElementKind] = None
     description: str = Field(default="", max_length=2000)
     image_hash: str = Field(..., min_length=32, max_length=64)
 
@@ -222,6 +227,7 @@ class ElementUpdate(BaseModel):
     interaction_desc: Optional[str] = Field(default=None, max_length=600)
     base_width: Optional[int] = Field(default=None, ge=1, le=4096)
     base_height: Optional[int] = Field(default=None, ge=1, le=4096)
+    element_kind: Optional[ElementKind] = None
     description: Optional[str] = Field(default=None, max_length=2000)
     image_hash: Optional[str] = Field(default=None, min_length=32, max_length=64)
 
@@ -237,6 +243,7 @@ class ElementOut(BaseModel):
     interaction_desc: Optional[str] = None
     base_width: Optional[int] = None
     base_height: Optional[int] = None
+    element_kind: Optional[ElementKind] = None
     description: str
     image_hash: str
     image_url: str
@@ -290,6 +297,8 @@ class DeconstructItemOut(BaseModel):
     matched_element_id: Optional[str] = None
     match_confidence: Optional[Literal["high", "medium"]] = None
     match_reason: Optional[str] = None
+    element_kind: ElementKind = "control"
+    matched_element_kind: Optional[ElementKind] = None
 
 
 class DeconstructExtractOut(BaseModel):
@@ -313,6 +322,7 @@ class DeconstructCropItemIn(BaseModel):
     interaction_desc: str = Field(default="", max_length=600)
     base_width: int = Field(..., ge=1, le=8192)
     base_height: int = Field(..., ge=1, le=8192)
+    element_kind: ElementKind = "control"
 
 
 class DeconstructCropRequest(BaseModel):
@@ -334,6 +344,7 @@ class CroppedAssetOut(BaseModel):
     width: int
     height: int
     bbox_rel: BBoxRel
+    element_kind: ElementKind = "control"
 
 
 class DeconstructCropOut(BaseModel):
@@ -353,6 +364,16 @@ class DeconstructPromoteRequest(BaseModel):
     purpose: str = Field(default="", max_length=600)
     behavior: str = Field(default="", max_length=600)
     description: str = Field(default="", max_length=2000)
+    element_kind: ElementKind = "control"
+
+
+class DeconstructFinalizeKindItem(BaseModel):
+    element_id: str = Field(..., min_length=1, max_length=64)
+    element_kind: ElementKind = "control"
+
+
+class DeconstructFinalizeKindsRequest(BaseModel):
+    items: list[DeconstructFinalizeKindItem] = Field(default_factory=list, max_length=100)
 
 
 class PrivateAssetIn(BaseModel):
@@ -365,6 +386,7 @@ class PrivateAssetIn(BaseModel):
     base_width: Optional[int] = Field(default=None, ge=1, le=8192)
     base_height: Optional[int] = Field(default=None, ge=1, le=8192)
     bbox_rel: Optional[BBoxRel] = None
+    element_kind: ElementKind = "control"
 
 
 class TargetComponentIn(BaseModel):
@@ -438,7 +460,6 @@ class RunCreate(BaseModel):
     reference_image_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
     reference_image_hashes: list[str] = Field(default_factory=list, max_length=12)
     source_page_ids: list[str] = Field(default_factory=list, max_length=20)
-    sketch_artboard_id: Optional[str] = Field(default=None, max_length=64)
     base_version: Optional[int] = Field(default=None, ge=0)
     auto_match_elements: bool = True
     profile_id: Optional[str] = Field(default="clinical-dark", max_length=64)
@@ -466,6 +487,7 @@ class AttachedElementSnapshot(BaseModel):
     base_width: Optional[int] = None
     base_height: Optional[int] = None
     bbox_rel: Optional[BBoxRel] = None
+    element_kind: ElementKind = "control"
 
 
 class RunOut(BaseModel):
@@ -503,43 +525,3 @@ class ProjectDesignOut(BaseModel):
 
 class ProjectDesignRename(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
-
-
-# --- Sketch Source Document Import & Deterministic 1:1 Compiler ---
-class SketchArtboardSummary(BaseModel):
-    id: str
-    name: str
-    page_name: str = ""
-    width: int
-    height: int
-    layer_count: int = 0
-    text_count: int = 0
-    bitmap_count: int = 0
-    spec_chars: int = 0
-
-
-class SketchStatusOut(BaseModel):
-    imported: bool = False
-    filename: Optional[str] = None
-    imported_at: Optional[str] = None
-    asset_count: int = 0
-    artboards: list[SketchArtboardSummary] = Field(default_factory=list)
-
-
-class SketchCompileRequest(BaseModel):
-    artboard_id: str = Field(..., min_length=1, max_length=64)
-
-
-class SketchDraftPromptRequest(BaseModel):
-    artboard_id: str = Field(..., min_length=1, max_length=64)
-    reference_image_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
-    user_hint: Optional[str] = Field(default=None, max_length=500)
-
-
-class SketchDraftPromptOut(BaseModel):
-    prompt: str
-    artboard_name: str
-    used_reference_image: bool = False
-    model_id: str = ""
-    latency_ms: int = 0
-    warnings: list[str] = Field(default_factory=list)

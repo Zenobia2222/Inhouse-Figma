@@ -160,6 +160,7 @@ async def init_db() -> None:
                     ("interaction_desc", "TEXT"),
                     ("base_width", "INTEGER"),
                     ("base_height", "INTEGER"),
+                    ("element_kind", "VARCHAR(16)"),
                 ],
                 "runs": [
                     ("error_code", "VARCHAR(64)"),
@@ -243,6 +244,7 @@ async def init_db() -> None:
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS interaction_desc TEXT;",
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS base_width INTEGER;",
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS base_height INTEGER;",
+                "ALTER TABLE elements ADD COLUMN IF NOT EXISTS element_kind VARCHAR(16);",
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS error_code VARCHAR(64);",
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS source_page_ids_json TEXT NOT NULL DEFAULT '[]';",

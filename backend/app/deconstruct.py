@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 from PIL import Image, ImageDraw, ImageOps
 
+from app.config import settings
 from app.sanitizer import sanitize_text
 from app.schemas import BBoxRel, CropRect, DeconstructCropItemIn
 from app.storage import (
@@ -58,6 +59,7 @@ _DC_CONTRACT_PROMPT = """【安全隔离规则】
     {
       "name": "组件名称(简短中文, <=40字)",
       "category": "临床场景|检索控件|状态筛选|数据展示|详情交互|表单输入|操作反馈|导航布局|通用控件",
+      "element_kind": "control|texture",
       "bbox": [20, 50, 270, 110],
       "appearance_desc": "外观长相描述(底色、圆角、边框、内部图标文字排布)",
       "effect_desc": "悬停/选中/阴影等视觉效果说明",
@@ -68,8 +70,9 @@ _DC_CONTRACT_PROMPT = """【安全隔离规则】
     }
   ]
 }
-3. 输出不超过 30 个提取项（若画面无符合条件的纯视觉资产，返回 {"items": []}），按从上到下、从左到右排列。
-4. 若同时提供了第二张附图（带 `[#编号]` 的「已有共享图元参考图板」）与目录 JSON，请结合参考图板做**严格的真实视觉同款比对**：
+3. `element_kind` 判定规则：静态视觉素材（医学影像、照片、头像、插画、角色、品牌 Logo、光效贴图等）填 `"texture"`；可交互 UI 控件（按钮、输入框、下拉框、卡片、标签页、导航栏等）填 `"control"`；无法确定时默认填 `"control"`。
+4. 输出不超过 30 个提取项（若画面无符合条件的纯视觉资产，返回 {"items": []}），按从上到下、从左到右排列。
+5. 若同时提供了第二张附图（带 `[#编号]` 的「已有共享图元参考图板」）与目录 JSON，请结合参考图板做**严格的真实视觉同款比对**：
    - **必须视觉外观直接同款才允许命中**：只有当设计稿中该组件长得与参考图板中某张图元高度一致、且**可以直接用库里这张图替换设计稿局部**时，才填写 `matched_element_id`、`match_confidence`（`"high"` 或 `"medium"`）与 `match_reason`（≤60字中文）；
    - **严禁做宽泛的概念类比硬凑**：普通文字信息区、数值标签、按钮、滚动条等，只要与参考图板及目录中任何一项外观不一致，**必须**保持 `matched_element_id: null`；
    - 对同族相似视觉资产（不同配色、高亮态、光效或徽标形态），请仔细核对配色、轮廓与整体形态，匹配最贴合的那一项，无把握则保持 `null`，严禁编造目录中不存在的 ID。"""
@@ -268,6 +271,7 @@ def _validate_extracted_items(
     vision_w: int | None = None,
     vision_h: int | None = None,
     valid_catalog_ids: set[str] | None = None,
+    catalog_kind_by_id: dict[str, str | None] | None = None,
 ) -> tuple[list[dict], list[str]]:
     cleaned = _strip_json_fences(raw_json_text)
     data = json.loads(cleaned)
@@ -275,7 +279,7 @@ def _validate_extracted_items(
     if not isinstance(raw_items, list):
         raise ValueError("模型未返回有效的组件 items 数组")
     if len(raw_items) == 0:
-        return [], ["未识别到需要裁切的独立视觉资产，可直接进入 Demo 制作或手画框补充"]
+        return [], ["未识别到需要裁切的独立视觉资产，可直接重建HTML 并进入Demo制作或手画框补充"]
 
     warnings: list[str] = []
     if len(raw_items) > MAX_EXTRACT_ITEMS:
@@ -348,6 +352,7 @@ def _validate_extracted_items(
         matched_id: str | None = None
         match_conf: str | None = None
         match_reason: str | None = None
+        matched_kind: str | None = None
         if isinstance(raw_match_id, str):
             cand_id = raw_match_id.strip()
             if cand_id and valid_catalog_ids and cand_id in valid_catalog_ids:
@@ -356,6 +361,14 @@ def _validate_extracted_items(
                 match_conf = raw_conf if raw_conf in ("high", "medium") else "medium"
                 raw_reason = str(row.get("match_reason") or "").strip()[:60]
                 match_reason = raw_reason or "外观与业务语义匹配库内图元"
+                cand_kind = (catalog_kind_by_id or {}).get(cand_id)
+                if cand_kind in ("control", "texture"):
+                    matched_kind = cand_kind
+
+        raw_kind = str(row.get("element_kind") or "").strip().lower()
+        elem_kind = raw_kind if raw_kind in ("control", "texture") else "control"
+        if matched_kind in ("control", "texture"):
+            elem_kind = matched_kind
 
         out.append(
             {
@@ -371,6 +384,8 @@ def _validate_extracted_items(
                 "matched_element_id": matched_id,
                 "match_confidence": match_conf,
                 "match_reason": match_reason,
+                "element_kind": elem_kind,
+                "matched_element_kind": matched_kind,
             }
         )
 
@@ -378,7 +393,7 @@ def _validate_extracted_items(
         warnings.append(f"已自动过滤 {skipped_small} 个小于 {MIN_EXTRACT_EDGE}×{MIN_EXTRACT_EDGE}px 的极小图标碎片")
     if not out:
         if skipped_small:
-            warnings.append("未保留到需要裁切的独立视觉资产，可直接进入 Demo 制作或手画框补充")
+            warnings.append("未保留到需要裁切的独立视觉资产，可直接重建HTML 并进入Demo制作或手画框补充")
             return [], warnings
         raise ValueError("解析后无有效矩形坐标组件")
     return _dedupe_overlapping_items(out, iou_threshold=0.85), warnings
@@ -417,7 +432,8 @@ def _dedupe_overlapping_items(items: list[dict], iou_threshold: float = 0.85) ->
 
 
 async def _post_gateway_messages(endpoint: str, headers: dict[str, str], body: dict[str, Any]) -> httpx.Response:
-    async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+    timeout_s = max(30.0, float(settings.deconstruct_timeout_seconds))
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_s, connect=10.0)) as client:
         return await client.post(endpoint, headers=headers, json=body)
 
 
@@ -456,6 +472,7 @@ async def extract_components_via_vision(
     # backend and is never derived from user input, regardless of what `guidance_prompt` says.
     system_prompt = guidance_prompt + "\n\n" + _DC_CONTRACT_PROMPT
     valid_catalog_ids: set[str] = set()
+    catalog_kind_by_id: dict[str, str | None] = {}
     contact_sheet_bytes: bytes | None = None
     ref_map: dict[str, int] = {}
     user_instruction = (
@@ -470,6 +487,8 @@ async def extract_components_via_vision(
             if not cid:
                 continue
             valid_catalog_ids.add(cid)
+            ek = item.get("element_kind")
+            catalog_kind_by_id[cid] = ek if ek in ("control", "texture") else None
             entry: dict[str, Any] = {
                 "id": cid,
                 "name": str(item.get("name") or "")[:40],
@@ -532,7 +551,7 @@ async def extract_components_via_vision(
     try:
         resp = await _post_gateway_messages(endpoint, headers, body)
     except httpx.TimeoutException:
-        raise ValueError("AI 识别图元超时（超过 60 秒），请改用「手画框」标注或稍后重试")
+        raise ValueError(f"图元拆解超时（超过 {settings.deconstruct_timeout_seconds} 秒），请改用「手画框」标注或稍后重试")
     except Exception as exc:
         raise ValueError(f"连接模型网关失败: {sanitize_text(str(exc), 300)}")
 
@@ -549,6 +568,7 @@ async def extract_components_via_vision(
             vision_w=vision_w,
             vision_h=vision_h,
             valid_catalog_ids=valid_catalog_ids,
+            catalog_kind_by_id=catalog_kind_by_id,
         )
     except Exception as parse_err:
         # At most 1 controlled JSON-repair call
@@ -572,7 +592,7 @@ async def extract_components_via_vision(
         try:
             resp2 = await _post_gateway_messages(endpoint, headers, repair_body)
         except httpx.TimeoutException:
-            raise ValueError("AI 识别图元修复超时（超过 60 秒），请改用「手画框」标注")
+            raise ValueError(f"图元拆解修复超时（超过 {settings.deconstruct_timeout_seconds} 秒），请改用「手画框」标注")
         except Exception as exc:
             raise ValueError(f"连接模型网关失败: {sanitize_text(str(exc), 300)}")
         if resp2.status_code >= 400:
@@ -586,6 +606,7 @@ async def extract_components_via_vision(
                 vision_w=vision_w,
                 vision_h=vision_h,
                 valid_catalog_ids=valid_catalog_ids,
+                catalog_kind_by_id=catalog_kind_by_id,
             )
         except Exception as err2:
             raise ValueError(f"AI 识别返回格式经修复后仍不合法，请直接使用「手画框」标注: {sanitize_text(str(err2), 200)}")
@@ -627,6 +648,8 @@ def crop_design_regions(
             target_path = get_nas_deconstruct_asset_path(user_ldap, project_id, "crops", crop_hash)
             if not target_path.exists():
                 atomic_write_bytes(target_path, crop_bytes)
+            elem_kind = "texture" if getattr(item, "element_kind", "control") == "texture" else "control"
+            atomic_write_bytes(target_path.with_suffix(".kind"), elem_kind.encode("utf-8"))
 
             bbox_rel = BBoxRel(
                 x_pct=round(r.x / canvas_w * 100.0, 2),
@@ -649,6 +672,7 @@ def crop_design_regions(
                     "width": r.w,
                     "height": r.h,
                     "bbox_rel": bbox_rel.model_dump(),
+                    "element_kind": elem_kind,
                 }
             )
         return results

@@ -89,6 +89,7 @@ class Settings(BaseSettings):
 
     # Concurrency & Safety Controls
     run_timeout_seconds: int = 600
+    deconstruct_timeout_seconds: int = 600
     log_level: str = "INFO"
     max_concurrent_runs: int = 10
     max_agent_steps: int = 10

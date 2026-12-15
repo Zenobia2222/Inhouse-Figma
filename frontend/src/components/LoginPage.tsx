@@ -19,13 +19,6 @@ interface LoginPageProps {
   onSuccess: (user: UserInfo) => void
 }
 
-const DEMO_ACCOUNTS = [
-  { username: 'zhangsan', password: '123456', role: '产品经理' },
-  { username: 'lisi', password: '123456', role: '交互设计师' },
-  { username: 'wangwu', password: '123456', role: '前端架构师' },
-  { username: 'admin', password: 'admin123', role: '平台管理员' },
-]
-
 export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -245,32 +238,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
               </button>
             </form>
 
-            {/* Quick-fill demo LDAP accounts for seed testing */}
-            <div className="mt-6 pt-5 border-t border-white/[0.07]">
-              <div className="flex items-center justify-between mb-2.5">
-                <span className="text-[11px] font-medium text-slate-400">内网演示 / 种子测试域账号（点击快填）</span>
-                <span className="text-[10px] font-mono text-slate-500">Mock LDAP Ready</span>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {DEMO_ACCOUNTS.map((acc) => (
-                  <button
-                    key={acc.username}
-                    type="button"
-                    onClick={() => {
-                      setUsername(acc.username)
-                      setPassword(acc.password)
-                      setError(null)
-                    }}
-                    className="text-left px-3 py-2 rounded-lg bg-white/[0.03] hover:bg-indigo-500/15 border border-white/[0.07] hover:border-indigo-400/35 transition cursor-pointer group"
-                  >
-                    <div className="text-xs font-mono text-slate-200 group-hover:text-indigo-200">
-                      {acc.username}
-                    </div>
-                    <div className="text-[10px] text-slate-500">{acc.role}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
           </div>
         </motion.div>
       </div>

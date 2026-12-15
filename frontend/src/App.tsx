@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { Loader2, X } from 'lucide-react'
 import { api, ApiError, subscribeRunStream } from './api'
 import { ApiKeyModal } from './components/ApiKeyModal'
 import { ChatTracePane } from './components/ChatTracePane'
@@ -9,15 +9,15 @@ import { ImportHtmlModal } from './components/ImportHtmlModal'
 import { SfsGeneratorModal } from './components/SfsGeneratorModal'
 import { HtmlStudioHost } from './components/HtmlStudioHost'
 import { LoginPage } from './components/LoginPage'
-import { PreviewCanvas } from './components/PreviewCanvas'
+import { PreviewCanvas, type PreviewCanvasHandle } from './components/PreviewCanvas'
 import { loadV0DirectPrompt, PromptConfigModal } from './components/PromptConfigModal'
 import { StudioRailAndNav } from './components/StudioRailAndNav'
 import { TopBar } from './components/TopBar'
 import {
   VIEWPORT_PRESETS,
   type CroppedAssetOut,
-  type ExperimentProfile,
   type ImportHtmlOut,
+  type PageControlItem,
   type Project,
   type ProjectDesign,
   type ProjectPage,
@@ -30,6 +30,7 @@ import {
   type UserApiKeyStatus,
   type UserInfo,
   type ViewportSpec,
+  type WorkspaceMode,
 } from './types'
 
 interface ToastItem {
@@ -52,28 +53,11 @@ function pickDefaultPage(proj: Project | null, preferredPageId?: string | null):
   return proj.pages.find((pg) => pg.page_type === 'screen') || proj.pages[0]
 }
 
-function computeAspectPreservingViewport(origW: number, origH: number): { width: number; height: number } {
-  if (!origW || !origH || origW <= 0 || origH <= 0) {
-    return { width: 1440, height: 900 }
-  }
-  const ratio = origH / origW
-  if (origW >= origH) {
-    const width = 1440
-    const height = Math.max(600, Math.min(1200, Math.round(width * ratio)))
-    return { width, height }
-  }
-  const width = ratio >= 1.6 ? 390 : 768
-  const height = Math.max(640, Math.min(1400, Math.round(width * ratio)))
-  return { width, height }
-}
-
 export default function App() {
   const [authChecked, setAuthChecked] = useState(false)
   const [user, setUser] = useState<UserInfo | null>(null)
   const [runtimeConfig, setRuntimeConfig] = useState<RuntimeConfig | null>(null)
   const [byokStatus, setByokStatus] = useState<UserApiKeyStatus | null>(null)
-  const [profiles, setProfiles] = useState<ExperimentProfile[]>([])
-  const [selectedProfileId, setSelectedProfileId] = useState<string>('clinical-dark')
   const [shellTheme, setShellTheme] = useState<ShellTheme>(() => {
     const saved = localStorage.getItem('protoforge_shell_theme_v3') || localStorage.getItem('protoforge_shell_theme_v2')
     if (saved === 'dark' || saved === 'clinical-dark' || saved === 'linear-dark') return 'dark'
@@ -91,11 +75,19 @@ export default function App() {
   const [loadingPreview, setLoadingPreview] = useState(false)
   const [runs, setRuns] = useState<RunItem[]>([])
 
-  const [viewport, setViewport] = useState<ViewportSpec>(VIEWPORT_PRESETS[0])
+  const viewport: ViewportSpec = VIEWPORT_PRESETS[0]
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('define')
+  const [lastNonPresentMode, setLastNonPresentMode] = useState<'define' | 'edit'>('define')
+  const [pendingPatchCount, setPendingPatchCount] = useState(0)
+  const [pendingModeSwitch, setPendingModeSwitch] = useState<WorkspaceMode | null>(null)
+  const [savingModeSwitch, setSavingModeSwitch] = useState(false)
+  const previewCanvasRef = useRef<PreviewCanvasHandle | null>(null)
   const [promptDraft, setPromptDraft] = useState('')
   const [attachedElements, setAttachedElements] = useState<SharedElement[]>([])
   const [attachedPrivateAssets, setAttachedPrivateAssets] = useState<CroppedAssetOut[]>([])
   const [selectedCanvasTargets, setSelectedCanvasTargets] = useState<SelectedCanvasTarget[]>([])
+  const [pageControls, setPageControls] = useState<PageControlItem[]>([])
+  const [pickForChatActive, setPickForChatActive] = useState(false)
   const [deselectTargetSignal, setDeselectTargetSignal] = useState<{ pf_id: string; seq: number } | null>(null)
   const [referenceImage, setReferenceImage] = useState<{ hash: string; url: string } | null>(null)
   const [projectDesigns, setProjectDesigns] = useState<ProjectDesign[]>([])
@@ -113,6 +105,7 @@ export default function App() {
   const [deconstructModalOpen, setDeconstructModalOpen] = useState(false)
   const [byokModalOpen, setByokModalOpen] = useState(false)
   const [promptModalOpen, setPromptModalOpen] = useState(false)
+  const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false)
   const [importModalOpen, setImportModalOpen] = useState(false)
   const [htmlStudioOpen, setHtmlStudioOpen] = useState(false)
   const [sfsTargets, setSfsTargets] = useState<SelectedCanvasTarget[] | null>(null)
@@ -153,6 +146,105 @@ export default function App() {
     localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarOpen ? '1' : '0')
   }, [sidebarOpen])
 
+  const applyWorkspaceMode = useCallback((next: WorkspaceMode) => {
+    if (next !== 'present') {
+      setLastNonPresentMode(next)
+    }
+    setWorkspaceMode(next)
+  }, [])
+
+  const handleRequestWorkspaceMode = useCallback(
+    (next: WorkspaceMode) => {
+      if (next === workspaceMode) return
+      if (workspaceMode === 'edit' && pendingPatchCount > 0) {
+        setPendingModeSwitch(next)
+        return
+      }
+      applyWorkspaceMode(next)
+    },
+    [workspaceMode, pendingPatchCount, applyWorkspaceMode],
+  )
+
+  useEffect(() => {
+    const isTypingTarget = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null
+      if (!el) return false
+      const tag = (el.tagName || '').toLowerCase()
+      return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && (e.key === 's' || e.key === 'S')) {
+        if (workspaceMode === 'define' && previewHtml) {
+          e.preventDefault()
+          setPickForChatActive((v) => !v)
+        }
+        return
+      }
+      if (e.key === 'Escape') {
+        if (pickForChatActive) {
+          e.preventDefault()
+          setPickForChatActive(false)
+          return
+        }
+        if (workspaceMode === 'present') {
+          e.preventDefault()
+          applyWorkspaceMode(lastNonPresentMode)
+          return
+        }
+        if (shortcutsModalOpen) {
+          e.preventDefault()
+          setShortcutsModalOpen(false)
+          return
+        }
+        if (workspaceMode === 'edit') {
+          previewCanvasRef.current?.clearSelection()
+        }
+        return
+      }
+      if (isTypingTarget(e.target)) return
+
+      if (e.altKey && e.key === '1') {
+        e.preventDefault()
+        handleRequestWorkspaceMode('define')
+      } else if (e.altKey && e.key === '2') {
+        e.preventDefault()
+        handleRequestWorkspaceMode('edit')
+      } else if (e.altKey && e.key === '3') {
+        e.preventDefault()
+        handleRequestWorkspaceMode('present')
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
+        if (workspaceMode === 'edit' && pendingPatchCount > 0) {
+          e.preventDefault()
+          previewCanvasRef.current?.undoLastPatch()
+        }
+      } else if (e.key === '?' || (e.shiftKey && e.code === 'Slash')) {
+        e.preventDefault()
+        setShortcutsModalOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    workspaceMode,
+    lastNonPresentMode,
+    applyWorkspaceMode,
+    handleRequestWorkspaceMode,
+    pickForChatActive,
+    shortcutsModalOpen,
+    pendingPatchCount,
+    previewHtml,
+  ])
+
+  useEffect(() => {
+    if (workspaceMode !== 'define') {
+      setPickForChatActive(false)
+    }
+  }, [workspaceMode])
+
+  useEffect(() => {
+    setPickForChatActive(false)
+  }, [activeProjectId, activePageId])
+
   const activeProject = projects.find((p) => p.id === activeProjectId) || null
   const activePage =
     activeProject?.pages?.find((pg) => pg.id === activePageId) || pickDefaultPage(activeProject) || null
@@ -178,16 +270,14 @@ export default function App() {
 
   const loadWorkspaceBootstrap = useCallback(async () => {
     try {
-      const [cfg, byok, profs, prjs, elems] = await Promise.all([
+      const [cfg, byok, prjs, elems] = await Promise.all([
         api.getRuntimeConfig(),
         api.getUserApiKey(),
-        api.listProfiles(),
         api.listProjects(),
         api.listElements(),
       ])
       setRuntimeConfig(cfg)
       setByokStatus(byok)
-      setProfiles(profs)
       setProjects(prjs)
       setSharedElements(elems)
       if (prjs.length > 0) {
@@ -550,11 +640,10 @@ export default function App() {
         Boolean(overrides?.skipAutoMatch) || elementIds.length > 0 || effectivePrivate.length > 0
       const newRun = await api.createPageRun(activePage.id, prompt, elementIds, {
         mode,
-        viewport_width: overrides?.viewportWidth ?? viewport.width,
-        viewport_height: overrides?.viewportHeight ?? viewport.height,
+        viewport_width: viewport.width,
+        viewport_height: viewport.height,
         base_version: baseVer,
         auto_match_elements: !hasExplicitAssets,
-        profile_id: selectedProfileId,
         private_assets: effectivePrivate.map((pa) => ({
           crop_hash: pa.crop_hash,
           name: pa.name,
@@ -769,45 +858,98 @@ export default function App() {
     return <LoginPage onSuccess={(u) => setUser(u)} />
   }
 
+  const isPresentMode = workspaceMode === 'present'
+  const showRightChat = workspaceMode === 'define'
+
   return (
     <div
       data-theme={shellTheme}
       className="pf-app h-screen w-screen overflow-hidden flex flex-col"
     >
-      {/* Minimal 44px Studio Top Bar */}
-      <TopBar
-        user={user}
-        projects={projects}
-        activeProject={activeProject}
-        activePage={activePage}
-        byokStatus={byokStatus}
-        shellTheme={shellTheme}
-        sidebarOpen={sidebarOpen}
-        onToggleSidebar={() => setSidebarOpen((o) => !o)}
-        onSelectProject={handleSelectProject}
-        onSelectPage={(pageId) => {
-          if (activeProjectId) handleSelectPage(activeProjectId, pageId)
-        }}
-        onCreateQuickProject={() => {
-          setSidebarOpen(true)
-          setCreateFormOpen(true)
-        }}
-        onOpenImportHtml={() => setImportModalOpen(true)}
-        onOpenSfsGenerator={() => setSfsTargets([])}
-        onOpenHtmlStudio={() => setHtmlStudioOpen(true)}
-        onOpenByokModal={() => setByokModalOpen(true)}
-        onOpenPromptModal={() => setPromptModalOpen(true)}
-        onToggleTheme={() => setShellTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onLogout={handleLogout}
-      />
+      {/* Present Mode: 16px top-edge hover hotzone to reveal Exit Present button */}
+      {isPresentMode && (
+        <div className="fixed top-0 left-0 right-0 h-4 hover:h-14 z-50 group flex items-start justify-center">
+          <button
+            type="button"
+            onClick={() => applyWorkspaceMode(lastNonPresentMode)}
+            className="pf-popover mt-2 px-3.5 py-1.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 shadow-xl opacity-0 -translate-y-2 pointer-events-none group-hover:opacity-100 group-hover:translate-y-0 group-hover:pointer-events-auto transition-all cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>退出演示 (Esc)</span>
+          </button>
+        </div>
+      )}
 
-      {/* Main 3-Column Studio Area: Collapsible Sidebar + Canvas + Right Chat */}
+      {/* Minimal 44px Studio Top Bar (hidden in Present mode) */}
+      {!isPresentMode && (
+        <TopBar
+          user={user}
+          projects={projects}
+          activeProject={activeProject}
+          activePage={activePage}
+          byokStatus={byokStatus}
+          shellTheme={shellTheme}
+          sidebarOpen={sidebarOpen}
+          workspaceMode={workspaceMode}
+          pendingPatchCount={pendingPatchCount}
+          onChangeWorkspaceMode={handleRequestWorkspaceMode}
+          onToggleSidebar={() => setSidebarOpen((o) => !o)}
+          onSelectProject={handleSelectProject}
+          onSelectPage={(pageId) => {
+            if (activeProjectId) handleSelectPage(activeProjectId, pageId)
+          }}
+          onCreateQuickProject={() => {
+            setSidebarOpen(true)
+            setCreateFormOpen(true)
+          }}
+          onOpenImportHtml={() => setImportModalOpen(true)}
+          onOpenSfsGenerator={() => setSfsTargets([])}
+          onOpenHtmlStudio={() => setHtmlStudioOpen(true)}
+          onOpenByokModal={() => setByokModalOpen(true)}
+          onOpenPromptModal={() => setPromptModalOpen(true)}
+          onOpenShortcutsModal={() => setShortcutsModalOpen((v) => !v)}
+          onToggleTheme={() => setShellTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onLogout={handleLogout}
+        />
+      )}
+
+      {/* Main Studio Area: Define (3 cols) / Edit (left + canvas) / Present (pure 1920x1080 canvas) */}
       <div className="flex-1 min-h-0 flex overflow-hidden canvas-dot-grid">
-        {sidebarOpen && (
+        {!isPresentMode && sidebarOpen && (
           <StudioRailAndNav
             projects={projects}
             activeProject={activeProject}
             activePage={activePage}
+            workspaceMode={workspaceMode}
+            pageControls={pageControls}
+            selectedControlId={selectedCanvasTargets.length === 1 ? selectedCanvasTargets[0].pf_id : null}
+            referencedControlIds={selectedCanvasTargets.map((t) => t.pf_id)}
+            onFocusControl={(pfId) => previewCanvasRef.current?.focusControl(pfId)}
+            onPingControl={(pfId) => previewCanvasRef.current?.pingControl(pfId)}
+            onToggleReferenceControl={(ctrl) => {
+              setSelectedCanvasTargets((prev) => {
+                if (prev.some((t) => t.pf_id === ctrl.pf_id)) {
+                  return prev.filter((t) => t.pf_id !== ctrl.pf_id)
+                }
+                return [
+                  ...prev,
+                  {
+                    pf_id: ctrl.pf_id,
+                    component_name: ctrl.label,
+                    tag: ctrl.role === 'button' ? 'button' : 'input',
+                    role: ctrl.role,
+                    width: 0,
+                    height: 0,
+                    x: 0,
+                    y: 0,
+                    text_preview: ctrl.label,
+                  },
+                ]
+              })
+            }}
+            onConvertControlRole={(pfId, targetRole) =>
+              previewCanvasRef.current?.convertControlRole(pfId, targetRole)
+            }
             createFormOpen={createFormOpen}
             onSetCreateFormOpen={setCreateFormOpen}
             onSelectProject={handleSelectProject}
@@ -822,8 +964,9 @@ export default function App() {
         )}
 
         <main ref={splitContainerRef} className="flex-1 min-w-0 h-full flex relative overflow-hidden">
-          <div style={{ width: `${leftRatio}%` }} className="h-full min-w-0">
+          <div style={showRightChat ? { width: `${leftRatio}%` } : undefined} className={`h-full min-w-0 ${showRightChat ? '' : 'flex-1 w-full'}`}>
             <PreviewCanvas
+              ref={previewCanvasRef}
               key={effectivePageId}
               project={activeProject}
               activePage={activePage}
@@ -834,7 +977,8 @@ export default function App() {
               isRunning={Boolean(activePage?.is_running ?? activeProject?.is_running)}
               viewport={viewport}
               shellLayout="floating-figma"
-              onViewportChange={setViewport}
+              workspaceMode={workspaceMode}
+              onPendingPatchCountChange={setPendingPatchCount}
               onSelectVersion={handleSelectVersion}
               onSetBaseline={handleSetBaseline}
               onQuickPrompt={(p) => setPromptDraft(p)}
@@ -854,72 +998,99 @@ export default function App() {
                 toast(`已将可视化拖拽微调写回代码，落盘新版本 V${res.version.version_num}`, 'success')
               }}
               onSelectedTargetsChange={setSelectedCanvasTargets}
+              onPageControlsChange={setPageControls}
               onGenerateSfsFromSelection={setSfsTargets}
               deselectTargetSignal={deselectTargetSignal}
+              pickForChatActive={pickForChatActive}
+              onPickElementForChat={(target, shiftKey) => {
+                setSelectedCanvasTargets((prev) =>
+                  prev.some((t) => t.pf_id === target.pf_id) ? prev : [...prev, target],
+                )
+                if (!shiftKey) {
+                  setPickForChatActive(false)
+                }
+              }}
+              onCancelPickForChat={() => setPickForChatActive(false)}
+              onTogglePickForChat={() => {
+                if (workspaceMode === 'define' && previewHtml) {
+                  setPickForChatActive((v) => !v)
+                }
+              }}
+              onIframeHotkey={(action) => {
+                if (action === 'mode_1') handleRequestWorkspaceMode('define')
+                else if (action === 'mode_2') handleRequestWorkspaceMode('edit')
+                else if (action === 'mode_3') handleRequestWorkspaceMode('present')
+                else if (action === 'shortcuts') setShortcutsModalOpen((v) => !v)
+                else if (action === 'escape') {
+                  if (pickForChatActive) setPickForChatActive(false)
+                  else if (workspaceMode === 'present') applyWorkspaceMode(lastNonPresentMode)
+                  else if (shortcutsModalOpen) setShortcutsModalOpen(false)
+                  else if (workspaceMode === 'edit') previewCanvasRef.current?.clearSelection()
+                }
+              }}
             />
           </div>
 
-          {/* Draggable Split Handle */}
-          <div
-            onMouseDown={() => {
-              draggingRef.current = true
-              document.body.style.cursor = 'col-resize'
-              document.body.style.userSelect = 'none'
-            }}
-            title="拖拽调整画布与对话栏比例"
-            className="w-1.5 shrink-0 transition-colors cursor-col-resize relative group z-10 bg-transparent"
-          >
-            <div
-              className="absolute top-1/2 -translate-y-1/2 left-1/2 -translate-x-1/2 w-0.5 h-10 rounded-full transition"
-              style={{ backgroundColor: 'var(--pf-border-strong)' }}
-            />
-          </div>
+          {showRightChat && (
+            <>
+              {/* Draggable Split Handle */}
+              <div
+                onMouseDown={() => {
+                  draggingRef.current = true
+                  document.body.style.cursor = 'col-resize'
+                  document.body.style.userSelect = 'none'
+                }}
+                title="拖拽调整画布与对话栏比例"
+                className="w-1.5 shrink-0 transition-colors cursor-col-resize relative group z-10 bg-transparent"
+              >
+                <div
+                  className="absolute top-1/2 -translate-y-1/2 left-1/2 -translate-x-1/2 w-0.5 h-10 rounded-full transition"
+                  style={{ backgroundColor: 'var(--pf-border-strong)' }}
+                />
+              </div>
 
-          <div style={{ width: `${100 - leftRatio}%` }} className="h-full min-w-0">
-            <ChatTracePane
-              project={activeProject}
-              activePage={activePage}
-              projectPages={activeProject?.pages ?? []}
-              selectedSourcePageIds={selectedSourcePageIds}
-              onToggleSourcePage={handleToggleSourcePage}
-              runs={runs}
-              selectedVersion={selectedVersion}
-              runtimeConfig={runtimeConfig}
-              profiles={profiles}
-              selectedProfileId={selectedProfileId}
-              viewport={viewport}
-              shellLayout="floating-figma"
-              sseState={sseState}
-              promptDraft={promptDraft}
-              attachedElements={attachedElements}
-              attachedPrivateAssets={attachedPrivateAssets}
-              selectedCanvasTargets={selectedCanvasTargets}
-              onGenerateSfsFromSelection={setSfsTargets}
-              referenceImageUrl={referenceImage?.url ?? null}
-              projectDesigns={projectDesigns}
-              selectedDesignIds={selectedDesignIds}
-              uploadingDesigns={uploadingDesigns}
-              onUploadProjectDesigns={handleUploadProjectDesigns}
-              onToggleSelectDesign={handleToggleSelectDesign}
-              onRenameProjectDesign={handleRenameProjectDesign}
-              onDeleteProjectDesign={handleDeleteProjectDesign}
-              onPromptDraftChange={setPromptDraft}
-              onSelectProfileId={setSelectedProfileId}
-              onRemoveAttachedElement={(id) =>
-                setAttachedElements((prev) => prev.filter((e) => e.id !== id))
-              }
-              onRemovePrivateAsset={(cropHash) =>
-                setAttachedPrivateAssets((prev) => prev.filter((x) => x.crop_hash !== cropHash))
-              }
-              onRemoveSelectedTarget={(pfId) => {
-                setSelectedCanvasTargets((prev) => prev.filter((x) => x.pf_id !== pfId))
-                setDeselectTargetSignal({ pf_id: pfId, seq: Date.now() })
-              }}
-              onClearSelectedTargets={() => {
-                setSelectedCanvasTargets([])
-                setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
-              }}
-              onClearReferenceImage={() => setReferenceImage(null)}
+              <div style={{ width: `${100 - leftRatio}%` }} className="h-full min-w-0">
+                <ChatTracePane
+                  project={activeProject}
+                  activePage={activePage}
+                  projectPages={activeProject?.pages ?? []}
+                  selectedSourcePageIds={selectedSourcePageIds}
+                  onToggleSourcePage={handleToggleSourcePage}
+                  runs={runs}
+                  selectedVersion={selectedVersion}
+                  runtimeConfig={runtimeConfig}
+                  viewport={viewport}
+                  shellLayout="floating-figma"
+                  sseState={sseState}
+                  promptDraft={promptDraft}
+                  attachedElements={attachedElements}
+                  attachedPrivateAssets={attachedPrivateAssets}
+                  selectedCanvasTargets={selectedCanvasTargets}
+                  onGenerateSfsFromSelection={setSfsTargets}
+                  referenceImageUrl={referenceImage?.url ?? null}
+                  projectDesigns={projectDesigns}
+                  selectedDesignIds={selectedDesignIds}
+                  uploadingDesigns={uploadingDesigns}
+                  onUploadProjectDesigns={handleUploadProjectDesigns}
+                  onToggleSelectDesign={handleToggleSelectDesign}
+                  onRenameProjectDesign={handleRenameProjectDesign}
+                  onDeleteProjectDesign={handleDeleteProjectDesign}
+                  onPromptDraftChange={setPromptDraft}
+                  onRemoveAttachedElement={(id) =>
+                    setAttachedElements((prev) => prev.filter((e) => e.id !== id))
+                  }
+                  onRemovePrivateAsset={(cropHash) =>
+                    setAttachedPrivateAssets((prev) => prev.filter((x) => x.crop_hash !== cropHash))
+                  }
+                  onRemoveSelectedTarget={(pfId) => {
+                    setSelectedCanvasTargets((prev) => prev.filter((x) => x.pf_id !== pfId))
+                    setDeselectTargetSignal({ pf_id: pfId, seq: Date.now() })
+                  }}
+                  onClearSelectedTargets={() => {
+                    setSelectedCanvasTargets([])
+                    setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
+                  }}
+                  onClearReferenceImage={() => setReferenceImage(null)}
               onOpenElementPicker={() => setElementModalMode('pick')}
               onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
               onOpenByokModal={() => setByokModalOpen(true)}
@@ -929,10 +1100,144 @@ export default function App() {
               onExcludeElementAndRetry={handleExcludeElementAndRetry}
               onJumpToVersion={handleSelectVersion}
               onVoiceError={(msg) => toast(msg, 'error')}
+              pickForChatActive={pickForChatActive}
+              onTogglePickForChat={() => setPickForChatActive((v) => !v)}
             />
-          </div>
+              </div>
+            </>
+          )}
         </main>
       </div>
+
+      {/* Unsaved visual-edit patches confirmation when leaving Edit mode */}
+      {pendingModeSwitch && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            className="pf-panel w-full max-w-sm rounded-xl border p-4 space-y-3 shadow-2xl"
+            style={{ borderColor: 'var(--pf-border-strong)' }}
+          >
+            <h3 className="text-sm font-semibold" style={{ color: 'var(--pf-text)' }}>
+              当前有 {pendingPatchCount} 项未保存的画布微调
+            </h3>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>
+              切换模式前请选择将微调保存为新版本，或放弃当前未保存的拖拽修改。
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={savingModeSwitch}
+                onClick={() => setPendingModeSwitch(null)}
+                className="pf-btn-ghost px-2.5 py-1.5 text-xs cursor-pointer disabled:opacity-40"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={savingModeSwitch}
+                onClick={() => {
+                  const target = pendingModeSwitch
+                  previewCanvasRef.current?.discardPendingPatches()
+                  setPendingModeSwitch(null)
+                  applyWorkspaceMode(target)
+                }}
+                className="pf-btn px-2.5 py-1.5 text-xs cursor-pointer disabled:opacity-40"
+                style={{ color: 'var(--pf-danger-text)' }}
+              >
+                丢弃并切换
+              </button>
+              <button
+                type="button"
+                disabled={savingModeSwitch}
+                onClick={async () => {
+                  const target = pendingModeSwitch
+                  setSavingModeSwitch(true)
+                  try {
+                    const ok = await previewCanvasRef.current?.savePendingPatches()
+                    if (ok) {
+                      setPendingModeSwitch(null)
+                      applyWorkspaceMode(target)
+                    }
+                  } finally {
+                    setSavingModeSwitch(false)
+                  }
+                }}
+                className="pf-btn-primary px-3 py-1.5 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+              >
+                {savingModeSwitch && <Loader2 className="w-3 h-3 animate-spin" />}
+                保存并切换
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* QoL-6: Global Shortcuts Cheatsheet Modal */}
+      {shortcutsModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShortcutsModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="pf-panel w-full max-w-lg rounded-2xl border p-5 space-y-4 shadow-2xl"
+            style={{ borderColor: 'var(--pf-border-strong)' }}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold" style={{ color: 'var(--pf-text)' }}>
+                  快捷键速查
+                </h3>
+                <p className="text-[11px] mt-0.5" style={{ color: 'var(--pf-text-muted)' }}>
+                  输入框聚焦时自动跳过字母/数字快捷键，避免干扰打字
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShortcutsModalOpen(false)}
+                className="pf-btn-ghost w-7 h-7 flex items-center justify-center cursor-pointer"
+                aria-label="关闭快捷键速查"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+              {[
+                { key: 'Alt + 1', desc: '切换到「交互定义」模式' },
+                { key: 'Alt + 2', desc: '切换到「控件编辑」模式' },
+                { key: 'Alt + 3', desc: '切换到全屏「演示」模式' },
+                { key: 'Alt + S', desc: '定义模式切换画布吸管点选' },
+                { key: 'Ctrl / ⌘ + Z', desc: '编辑模式单步撤回微调' },
+                { key: 'Shift + 1', desc: '画布缩放一键适应并居中' },
+                { key: 'Space + 拖拽', desc: '抓手平移画布（中键亦可）' },
+                { key: 'Ctrl / ⌘ + 滚轮', desc: '画布无极放大 / 缩小' },
+                { key: '?', desc: '打开或关闭快捷键速查' },
+                { key: 'Esc', desc: '取消吸管 / 退出演示 / 清选' },
+              ].map((item) => (
+                <div
+                  key={item.key}
+                  className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border"
+                  style={{ borderColor: 'var(--pf-divider)', backgroundColor: 'var(--pf-bg-subtle)' }}
+                >
+                  <span className="truncate" style={{ color: 'var(--pf-text-secondary)' }}>
+                    {item.desc}
+                  </span>
+                  <kbd
+                    className="px-1.5 py-0.5 rounded border text-[10px] font-mono shrink-0"
+                    style={{
+                      borderColor: 'var(--pf-border-strong)',
+                      backgroundColor: 'var(--pf-bg-panel)',
+                      color: 'var(--pf-text)',
+                    }}
+                  >
+                    {item.key}
+                  </kbd>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modals */}
       <ElementLibraryModal
@@ -961,8 +1266,6 @@ export default function App() {
           sharedElements: linked,
           referenceImageHash,
           referenceImageUrl,
-          referenceWidth,
-          referenceHeight,
         }) => {
           setAttachedPrivateAssets(privateAssets)
           const mergedSharedMap = new Map(attachedElements.map((x) => [x.id, x]))
@@ -976,9 +1279,8 @@ export default function App() {
           const isEmptyProjectV0 =
             (activePage?.current_version ?? activeProject?.current_version ?? 0) === 0 && versions.length === 0
           if (isEmptyProjectV0 && !(activePage?.is_running ?? activeProject?.is_running)) {
-            const aspectVp = computeAspectPreservingViewport(referenceWidth, referenceHeight)
             toast(
-              `已自动返回 Demo 工作台，按原稿比例（${aspectVp.width}×${aspectVp.height}）开始 1:1 高保真生成 V1`,
+              `已自动返回 Demo 工作台，按 ${viewport.width}×${viewport.height} 开始 1:1 高保真生成 V1`,
               'success',
             )
             void handleSubmitPrompt(
@@ -988,8 +1290,6 @@ export default function App() {
               {
                 privateAssets,
                 referenceImageHash,
-                viewportWidth: aspectVp.width,
-                viewportHeight: aspectVp.height,
                 baseVersion: 0,
                 skipAutoMatch: true,
               },

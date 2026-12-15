@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../api'
-import type { SharedElement } from '../types'
+import type { ElementKind, SharedElement } from '../types'
 
 interface ElementLibraryModalProps {
   open: boolean
@@ -53,6 +53,7 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
   const [formInteraction, setFormInteraction] = useState('')
   const [formBaseWidth, setFormBaseWidth] = useState('')
   const [formBaseHeight, setFormBaseHeight] = useState('')
+  const [formElementKind, setFormElementKind] = useState<'' | ElementKind>('')
   const [formHash, setFormHash] = useState('')
   const [formPreviewUrl, setFormPreviewUrl] = useState('')
   const [uploading, setUploading] = useState(false)
@@ -101,6 +102,7 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
     setFormInteraction('')
     setFormBaseWidth('')
     setFormBaseHeight('')
+    setFormElementKind('')
     setFormHash('')
     setFormPreviewUrl('')
   }
@@ -116,6 +118,7 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
     setFormInteraction(el.interaction_desc || '')
     setFormBaseWidth(el.base_width ? String(el.base_width) : '')
     setFormBaseHeight(el.base_height ? String(el.base_height) : '')
+    setFormElementKind(el.element_kind || '')
     setFormHash(el.image_hash)
     setFormPreviewUrl(`${el.image_url}?variant=display`)
   }
@@ -153,6 +156,7 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
         interaction_desc: formInteraction.trim() || undefined,
         base_width: formBaseWidth ? Math.max(1, Math.round(Number(formBaseWidth))) : null,
         base_height: formBaseHeight ? Math.max(1, Math.round(Number(formBaseHeight))) : null,
+        element_kind: formElementKind || null,
       }
       if (editing) {
         await api.updateElement(editing.id, {
@@ -179,6 +183,19 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
       onToast(err instanceof Error ? err.message : '保存图元失败', 'error')
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleQuickKindChange = async (el: SharedElement, nextVal: '' | ElementKind) => {
+    try {
+      const updated = await api.updateElement(el.id, { element_kind: nextVal || null })
+      setElements((prev) => prev.map((x) => (x.id === el.id ? updated : x)))
+      onToast(
+        `已更新「${el.name}」定型为：${nextVal === 'texture' ? '贴图' : nextVal === 'control' ? '控件' : '未定性(按控件处理)'}`,
+        'success',
+      )
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '更新图元定型失败', 'error')
     }
   }
 
@@ -292,6 +309,19 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
                     ))}
                   </select>
                 </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-300">图元定型（影响重建 HTML 时的嵌入方式）</label>
+                <select
+                  value={formElementKind}
+                  onChange={(e) => setFormElementKind(e.target.value as '' | ElementKind)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#090c14] border border-white/10 text-xs text-white focus:outline-none focus:border-indigo-400"
+                >
+                  <option value="" className="bg-[#0e121d]">未定性 (按控件处理)</option>
+                  <option value="control" className="bg-[#0e121d]">控件 (生成可交互 HTML)</option>
+                  <option value="texture" className="bg-[#0e121d]">贴图 (原样嵌入图片资产)</option>
+                </select>
               </div>
 
               {/* Image Upload Dropzone */}
@@ -540,9 +570,42 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
                           <div className="space-y-1">
                             <div className="flex items-center justify-between gap-2">
                               <h4 className="text-sm font-medium text-white truncate">{el.name}</h4>
-                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.06] text-slate-300 shrink-0">
-                                {el.category}
-                              </span>
+                              <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                                {el.can_edit ? (
+                                  <select
+                                    value={el.element_kind || ''}
+                                    onChange={(e) =>
+                                      handleQuickKindChange(el, e.target.value as '' | ElementKind)
+                                    }
+                                    title="图元定型（仅创建者可修改）"
+                                    aria-label="图元定型"
+                                    className="text-[10px] px-1.5 py-0.5 rounded-md bg-white/[0.08] border border-white/15 text-slate-200 focus:outline-none cursor-pointer"
+                                  >
+                                    <option value="" className="bg-[#0e121d]">未定性</option>
+                                    <option value="control" className="bg-[#0e121d]">控件</option>
+                                    <option value="texture" className="bg-[#0e121d]">贴图</option>
+                                  </select>
+                                ) : (
+                                  <span
+                                    className={`text-[10px] px-1.5 py-0.5 rounded-md border ${
+                                      el.element_kind === 'texture'
+                                        ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                                        : el.element_kind === 'control'
+                                          ? 'bg-indigo-500/15 border-indigo-400/35 text-indigo-200'
+                                          : 'bg-white/[0.05] border-white/10 text-slate-400'
+                                    }`}
+                                  >
+                                    {el.element_kind === 'texture'
+                                      ? '贴图'
+                                      : el.element_kind === 'control'
+                                        ? '控件'
+                                        : '未定性'}
+                                  </span>
+                                )}
+                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.06] text-slate-300 shrink-0">
+                                  {el.category}
+                                </span>
+                              </div>
                             </div>
                             <p className="text-xs text-slate-400 line-clamp-3 leading-relaxed">
                               {el.description}

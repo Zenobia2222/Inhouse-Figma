@@ -16,10 +16,15 @@ export function buildVisualEditProbeScript(channel: string): string {
   return `<script id="pf-visual-edit-probe">(function(){
 var CH = ${JSON.stringify(channel)};
 var active = false;
+var pickMode = false;
 var toolMode = 'select'; // 'select' | 'marquee'
 var selectedEls = [];
 var hoveredEl = null;
-var patches = {}; // pf_id -> { pf_id, component_name, dx, dy, width, height, text, reorder_delta }
+var patches = {}; // pf_id -> latest cumulative patch for reading dx/dy
+var patchLog = []; // ordered per-step VisualPatchOp[] so pendingPatches.length matches exact undoable steps
+var undoStack = []; // capped at 50 entries
+var MAX_UNDO = 50;
+var pendingDragSnapshot = null;
 var dragMode = null; // 'move' | 'resize-e' | 'resize-s' | 'resize-se' | 'marquee'
 var dragMoved = false;
 var startX = 0, startY = 0, baseW = 0, baseH = 0;
@@ -32,11 +37,98 @@ function post(type, payload){
   try { parent.postMessage(Object.assign({ channel: CH, type: type }, payload || {}), '*'); } catch(_) {}
 }
 
-// Active-mode style: unlock pointer-events ONLY on explicit components & media (never blanket [data-pf-id]
+// Active-mode style: unlock pointer-events ONLY on explicit components, role elements & media (never blanket [data-pf-id]
 // which could re-enable invisible decorative glow overlays), and disable native browser image ghost-dragging.
 var activeStyleEl = document.createElement('style');
 activeStyleEl.id = '__pf_ve_active_style__';
-activeStyleEl.textContent = '[data-pf-component], img, button, a, canvas { pointer-events: auto !important; } img { -webkit-user-drag: none !important; user-select: none !important; }';
+activeStyleEl.textContent = '[data-pf-component], [data-pf-role="texture"], [data-pf-role="button"], [data-pf-role="textbox"], img, button, input, textarea, select, a, canvas { pointer-events: auto !important; } img { -webkit-user-drag: none !important; user-select: none !important; }';
+
+var pickStyleEl = document.createElement('style');
+pickStyleEl.id = '__pf_ve_pick_style__';
+pickStyleEl.textContent = 'html, body, body * { cursor: crosshair !important; } [data-pf-component], [data-pf-role], img, button, input, textarea, select, a, canvas { pointer-events: auto !important; }';
+
+var pickLayer = document.createElement('div');
+pickLayer.id = '__pf_ve_pick_layer__';
+pickLayer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483642;display:none;';
+var pickHoverBox = document.createElement('div');
+pickHoverBox.style.cssText = 'position:fixed;border:2px solid #0d99ff;box-shadow:inset 0 0 0 1px #ffffff, 0 0 0 3px rgba(13,153,255,0.25);background:rgba(13,153,255,0.10);pointer-events:none;display:none;border-radius:4px;box-sizing:border-box;';
+var pickHoverBadge = document.createElement('div');
+pickHoverBadge.style.cssText = 'position:absolute;top:-22px;left:-2px;background:#0d99ff;color:#fff;border:1px solid rgba(255,255,255,0.85);font:600 10px/16px system-ui,-apple-system,sans-serif;padding:1px 6px;border-radius:4px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.28);';
+pickHoverBox.appendChild(pickHoverBadge);
+pickLayer.appendChild(pickHoverBox);
+
+function setPickStyle(on){
+  if(on){
+    if(document.head && !document.getElementById('__pf_ve_pick_style__')){
+      document.head.appendChild(pickStyleEl);
+    }
+    if(document.body && !document.getElementById('__pf_ve_pick_layer__')){
+      document.body.appendChild(pickLayer);
+    }
+    pickLayer.style.display = 'block';
+  } else {
+    var ex = document.getElementById('__pf_ve_pick_style__');
+    if(ex && ex.parentNode) ex.parentNode.removeChild(ex);
+    pickHoverBox.style.display = 'none';
+    pickLayer.style.display = 'none';
+  }
+}
+
+function syncPickHover(el){
+  if(!el || !pickMode || active){
+    pickHoverBox.style.display = 'none';
+    return;
+  }
+  var r = el.getBoundingClientRect();
+  if(r.width < 4 || r.height < 4){
+    pickHoverBox.style.display = 'none';
+    return;
+  }
+  pickHoverBox.style.display = 'block';
+  pickHoverBox.style.left = r.left + 'px';
+  pickHoverBox.style.top = r.top + 'px';
+  pickHoverBox.style.width = Math.max(4, r.width) + 'px';
+  pickHoverBox.style.height = Math.max(4, r.height) + 'px';
+  var role = detectElementRole(el);
+  var roleTag = role === 'button' ? '按钮' : role === 'textbox' ? '文本框' : el.tagName === 'IMG' ? '贴图' : '区块';
+  pickHoverBadge.textContent = roleTag + ' · ' + getComponentLabel(el);
+}
+
+var roleStyleEl = document.createElement('style');
+roleStyleEl.id = '__pf_ve_role_style__';
+roleStyleEl.textContent = '[data-pf-role="button"] { cursor: pointer; transition: transform 0.12s ease, filter 0.12s ease; } [data-pf-role="button"]:hover { filter: brightness(1.06); } [data-pf-role="button"]:active { transform: scale(0.98); } [data-pf-role="texture"] { pointer-events: none; user-select: none; } [data-pf-role="textbox"] { box-sizing: border-box; } @keyframes __pf_ping_pulse__ { 0% { box-shadow: inset 0 0 0 1.5px #ffffff, 0 0 0 2px rgba(59,130,246,0.65); } 50% { box-shadow: inset 0 0 0 1.5px #ffffff, 0 0 0 8px rgba(59,130,246,0.22); } 100% { box-shadow: inset 0 0 0 1.5px #ffffff, 0 0 0 2px rgba(59,130,246,0.65); } }';
+
+var pingLayer = document.createElement('div');
+pingLayer.id = '__pf_ve_ping_layer__';
+pingLayer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483641;display:none;';
+var pingTimer = null;
+var pingFollowTimer = null;
+
+function clearPing(){
+  if(pingTimer){ clearTimeout(pingTimer); pingTimer = null; }
+  if(pingFollowTimer){ clearTimeout(pingFollowTimer); pingFollowTimer = null; }
+  pingLayer.innerHTML = '';
+  pingLayer.style.display = 'none';
+}
+
+function showPingBox(el){
+  if(!el || !document.body || !document.body.contains(el)) return;
+  if(!document.getElementById('__pf_ve_ping_layer__')){
+    document.body.appendChild(pingLayer);
+  }
+  var r = el.getBoundingClientRect();
+  pingLayer.innerHTML = '';
+  pingLayer.style.display = 'block';
+  var box = document.createElement('div');
+  box.style.cssText = 'position:fixed;border:2.5px solid #3b82f6;background:rgba(59,130,246,0.12);border-radius:5px;box-sizing:border-box;pointer-events:none;transition:opacity 0.25s ease;animation:__pf_ping_pulse__ 0.85s ease-in-out infinite;left:' + r.left + 'px;top:' + r.top + 'px;width:' + Math.max(6, r.width) + 'px;height:' + Math.max(6, r.height) + 'px;';
+  var role = detectElementRole(el);
+  var roleTag = role === 'button' ? '按钮' : role === 'textbox' ? '文本框' : '贴图';
+  var badge = document.createElement('div');
+  badge.style.cssText = 'position:absolute;top:-24px;left:-2px;background:#2563eb;color:#fff;border:1px solid rgba(255,255,255,0.9);font:600 10px/16px system-ui,-apple-system,sans-serif;padding:1px 7px;border-radius:4px;white-space:nowrap;box-shadow:0 2px 10px rgba(37,99,235,0.45);';
+  badge.textContent = roleTag + ' · ' + getControlLabel(el, el.getAttribute('data-pf-id') || '');
+  box.appendChild(badge);
+  pingLayer.appendChild(box);
+}
 
 var uiRoot = document.createElement('div');
 uiRoot.id = '__pf_ve_root__';
@@ -79,6 +171,9 @@ function ensureMounted(){
   if(document.body && !document.getElementById('__pf_ve_root__')){
     document.body.appendChild(uiRoot);
   }
+  if(document.head && !document.getElementById('__pf_ve_role_style__')){
+    document.head.appendChild(roleStyleEl);
+  }
 }
 
 function setActiveStyle(on){
@@ -93,7 +188,7 @@ function setActiveStyle(on){
 }
 
 function isInsideOverlay(el){
-  return !!(el && el.closest && el.closest('#__pf_ve_root__'));
+  return !!(el && el.closest && (el.closest('#__pf_ve_root__') || el.closest('#__pf_ve_ping_layer__') || el.closest('#__pf_ve_pick_layer__')));
 }
 
 /**
@@ -103,7 +198,7 @@ function isInsideOverlay(el){
  */
 function hydrateDynamicComponents(){
   if(!document.body) return;
-  var selector = '[data-pf-component], button, a, img, canvas, li, tr, article, section, [role="button"], [role="tab"], [role="listitem"], [class*="card"], [class*="item"], [class*="step"], [class*="protocol"], [class*="btn"], [class*="pill"], [class*="badge"], [class*="chip"], [class*="tile"], [class*="panel"], [class*="widget"]';
+  var selector = '[data-pf-component], [data-pf-role], button, input, textarea, select, a, img, canvas, li, tr, article, section, [role="button"], [role="textbox"], [role="tab"], [role="listitem"], [class*="card"], [class*="item"], [class*="step"], [class*="protocol"], [class*="btn"], [class*="pill"], [class*="badge"], [class*="chip"], [class*="tile"], [class*="panel"], [class*="widget"]';
   var nodes = document.querySelectorAll(selector);
   for(var i = 0; i < nodes.length; i++){
     var el = nodes[i];
@@ -140,11 +235,174 @@ function startObserver(){
   if(observer || !document.body || typeof MutationObserver === 'undefined') return;
   var timer = null;
   observer = new MutationObserver(function(){
-    if(!active) return;
     if(timer) clearTimeout(timer);
-    timer = setTimeout(function(){ hydrateDynamicComponents(); syncSelectionBoxes(); }, 120);
+    timer = setTimeout(function(){
+      hydrateDynamicComponents();
+      if(active) syncSelectionBoxes();
+      emitControlsList();
+    }, 150);
   });
   observer.observe(document.body, { childList: true, subtree: true });
+}
+
+var TEXT_INPUT_TYPES = { text: 1, search: 1, email: 1, password: 1, tel: 1, url: 1, number: 1, '': 1 };
+var BTN_INPUT_TYPES = { button: 1, submit: 1, reset: 1 };
+
+function detectControlRole(el){
+  if(!el || !el.tagName) return null;
+  var explicit = (el.getAttribute && el.getAttribute('data-pf-role') || '').toLowerCase();
+  if(explicit === 'texture') return null;
+  if(explicit === 'button') return 'button';
+  if(explicit === 'textbox') return 'textbox';
+  var tag = el.tagName.toLowerCase();
+  var roleAttr = (el.getAttribute && el.getAttribute('role') || '').toLowerCase();
+  if(tag === 'button' || roleAttr === 'button') return 'button';
+  if(tag === 'input'){
+    var tp = (el.getAttribute('type') || 'text').toLowerCase();
+    if(BTN_INPUT_TYPES[tp]) return 'button';
+    if(TEXT_INPUT_TYPES[tp]) return 'textbox';
+  }
+  if(tag === 'textarea' || roleAttr === 'textbox') return 'textbox';
+  return null;
+}
+
+function detectElementRole(el){
+  return detectControlRole(el) || 'texture';
+}
+
+function getControlLabel(el, pfId){
+  var aria = el.getAttribute && el.getAttribute('aria-label');
+  if(aria && aria.trim()) return aria.trim().slice(0, 24);
+  var rawTxt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+  if(rawTxt) return rawTxt.length > 24 ? rawTxt.slice(0, 24) : rawTxt;
+  var ph = el.getAttribute && el.getAttribute('placeholder');
+  if(ph && ph.trim()) return ph.trim().slice(0, 24);
+  var alt = el.getAttribute && el.getAttribute('alt');
+  if(alt && alt.trim()) return alt.trim().slice(0, 24);
+  var childImg = el.querySelector && el.querySelector('img[alt]');
+  if(childImg && childImg.getAttribute('alt') && childImg.getAttribute('alt').trim()){
+    return childImg.getAttribute('alt').trim().slice(0, 24);
+  }
+  return pfId;
+}
+
+function scanPageControls(){
+  if(!document.body) return [];
+  var out = [];
+  function walk(node){
+    if(!node || node.nodeType !== 1) return;
+    if(node.id === '__pf_ve_root__' || node.id === '__pf_ve_ping_layer__' || node.id === '__pf_ve_pick_layer__') return;
+    var tag = node.tagName.toLowerCase();
+    if(tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'template') return;
+    var cs = window.getComputedStyle(node);
+    if(cs.display === 'none' || cs.visibility === 'hidden') return;
+    var explicit = (node.getAttribute('data-pf-role') || '').toLowerCase();
+    if(explicit === 'texture') return;
+    var role = detectControlRole(node);
+    if(role){
+      var pfId = node.getAttribute('data-pf-id');
+      if(!pfId){
+        dynCounter += 1;
+        pfId = 'pf_dyn_' + dynCounter;
+        node.setAttribute('data-pf-id', pfId);
+      }
+      out.push({ pf_id: pfId, role: role, label: getControlLabel(node, pfId) });
+      // Atomic swallow rule: stop recursing into children once a control node is matched
+      return;
+    }
+    var children = node.children;
+    for(var i = 0; i < children.length; i++){
+      walk(children[i]);
+    }
+  }
+  walk(document.body);
+  return out;
+}
+
+function emitControlsList(){
+  post('ve_controls_list', { controls: scanPageControls() });
+}
+
+function convertElementRoleInDom(el, targetRole){
+  if(!el || !el.parentNode) return el;
+  var tag = (el.tagName || '').toLowerCase();
+  var origSrc = el.getAttribute('data-pf-origin-src') || '';
+  var origAlt = el.getAttribute('data-pf-origin-alt') || '';
+  var origText = el.getAttribute('data-pf-origin-text') || '';
+  if(!origSrc && tag === 'img' && el.getAttribute('src')){
+    origSrc = el.getAttribute('src') || '';
+    origAlt = el.getAttribute('alt') || '';
+  }
+  if(!origText){
+    origText = (tag === 'input' ? (el.value || el.placeholder || '') : (el.innerText || el.textContent || '')).replace(/\\s+/g, ' ').trim() || origAlt;
+  }
+  var r = el.getBoundingClientRect();
+  var cs = window.getComputedStyle(el);
+  var nextEl;
+  if(targetRole === 'button'){
+    nextEl = document.createElement('button');
+    nextEl.type = 'button';
+  } else if(targetRole === 'textbox'){
+    nextEl = document.createElement('input');
+    nextEl.type = 'text';
+  } else {
+    nextEl = document.createElement(origSrc ? 'img' : 'div');
+  }
+  var keepAttrs = ['id', 'class', 'style', 'data-pf-id', 'data-pf-component', 'aria-label', 'title'];
+  for(var k = 0; k < keepAttrs.length; k++){
+    var v = el.getAttribute(keepAttrs[k]);
+    if(v) nextEl.setAttribute(keepAttrs[k], v);
+  }
+  if(origSrc) nextEl.setAttribute('data-pf-origin-src', origSrc);
+  if(origAlt) nextEl.setAttribute('data-pf-origin-alt', origAlt);
+  if(origText) nextEl.setAttribute('data-pf-origin-text', origText.slice(0, 200));
+  nextEl.setAttribute('data-pf-role', targetRole);
+  if(r.width > 0 && !nextEl.style.width) nextEl.style.width = Math.round(r.width) + 'px';
+  if(r.height > 0 && !nextEl.style.height) nextEl.style.height = Math.round(r.height) + 'px';
+  if(cs.position && cs.position !== 'static' && !nextEl.style.position){
+    nextEl.style.position = cs.position;
+  }
+
+  if(targetRole === 'button'){
+    if(origSrc){
+      nextEl.style.padding = '0';
+      nextEl.style.border = 'none';
+      nextEl.style.background = 'transparent';
+      nextEl.style.cursor = 'pointer';
+      var im = document.createElement('img');
+      im.src = origSrc;
+      im.alt = origAlt;
+      im.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;';
+      nextEl.appendChild(im);
+    } else {
+      if(tag !== 'input' && tag !== 'textarea' && tag !== 'img' && el.children.length > 0){
+        while(el.firstChild) nextEl.appendChild(el.firstChild);
+      } else {
+        nextEl.textContent = origText || '按钮';
+      }
+    }
+  } else if(targetRole === 'textbox'){
+    nextEl.placeholder = (origText || origAlt || '请输入...').slice(0, 80);
+    if(tag === 'input' && el.value) nextEl.value = el.value;
+    if(!nextEl.style.padding) nextEl.style.padding = '0 8px';
+    if(!nextEl.style.border || nextEl.style.border === 'none') nextEl.style.border = '1px solid rgba(148,163,184,0.6)';
+    if(!nextEl.style.borderRadius) nextEl.style.borderRadius = '6px';
+    if(!nextEl.style.background && !nextEl.style.backgroundColor) nextEl.style.backgroundColor = 'rgba(255,255,255,0.92)';
+    if(!nextEl.style.color) nextEl.style.color = '#0f172a';
+  } else {
+    if(origSrc){
+      nextEl.src = origSrc;
+      nextEl.alt = origAlt;
+    } else {
+      if(tag !== 'input' && tag !== 'textarea' && tag !== 'img' && el.children.length > 0){
+        while(el.firstChild) nextEl.appendChild(el.firstChild);
+      } else {
+        nextEl.textContent = origText;
+      }
+    }
+  }
+  el.parentNode.replaceChild(nextEl, el);
+  return nextEl;
 }
 
 function getComponentLabel(el){
@@ -185,7 +443,7 @@ function isPageBackground(el){
 function isRepeatingCardLike(el){
   if(!el || !el.parentElement) return false;
   var tag = el.tagName.toLowerCase();
-  if(tag === 'button' || tag === 'img' || tag === 'a' || tag === 'li' || tag === 'canvas') return true;
+  if(tag === 'button' || tag === 'input' || tag === 'textarea' || tag === 'img' || tag === 'a' || tag === 'li' || tag === 'canvas') return true;
   var cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
   if(/(card|protocol|step|item|pill|badge|btn|chip|tile|tab|row)/.test(cls)) return true;
   return false;
@@ -272,14 +530,16 @@ function syncSelectionBoxes(){
     if(!document.body.contains(el)) return;
     var r = el.getBoundingClientRect();
     var box = document.createElement('div');
-    box.style.cssText = 'position:fixed;border:2px solid #0d99ff;background:rgba(13,153,255,0.06);pointer-events:none;border-radius:4px;box-sizing:border-box;left:' + r.left + 'px;top:' + r.top + 'px;width:' + Math.max(4, r.width) + 'px;height:' + Math.max(4, r.height) + 'px;';
+    box.style.cssText = 'position:fixed;border:2.5px solid #3b82f6;box-shadow:inset 0 0 0 1.5px #ffffff, 0 0 0 4px rgba(59,130,246,0.28);background:rgba(59,130,246,0.08);pointer-events:none;border-radius:4px;box-sizing:border-box;left:' + r.left + 'px;top:' + r.top + 'px;width:' + Math.max(4, r.width) + 'px;height:' + Math.max(4, r.height) + 'px;';
     var b = document.createElement('div');
     var pfId = el.getAttribute('data-pf-id') || '';
     var p = patches[pfId] || {};
     var delta = (p.dx || p.dy) ? (' · Δ(' + (p.dx||0) + ',' + (p.dy||0) + ')') : '';
+    var role = detectElementRole(el);
+    var roleTag = role === 'button' ? '按钮' : role === 'textbox' ? '文本框' : '贴图';
     var prefix = selectedEls.length > 1 ? ((i + 1) + '. ') : '';
-    b.style.cssText = 'position:absolute;top:-22px;left:-2px;background:#0d99ff;color:#fff;font:600 10px/16px system-ui,-apple-system,sans-serif;padding:1px 6px;border-radius:3px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.25);';
-    b.textContent = prefix + getComponentLabel(el) + ' · ' + Math.round(r.width) + '×' + Math.round(r.height) + delta;
+    b.style.cssText = 'position:absolute;top:-24px;left:-2px;background:#2563eb;color:#fff;border:1px solid rgba(255,255,255,0.85);font:600 10px/16px system-ui,-apple-system,sans-serif;padding:1px 7px;border-radius:4px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.35);';
+    b.textContent = prefix + roleTag + ' · ' + getComponentLabel(el) + delta;
     box.appendChild(b);
     selContainer.appendChild(box);
   });
@@ -296,6 +556,70 @@ function syncSelectionBoxes(){
   }
 }
 
+function captureUndoEntry(els){
+  var snaps = [];
+  (els || []).forEach(function(el){
+    if(!el || !el.parentNode) return;
+    var pfId = el.getAttribute('data-pf-id') || '';
+    var parent = el.parentNode;
+    var idx = Array.prototype.indexOf.call(parent.children, el);
+    snaps.push({
+      pfId: pfId,
+      parent: parent,
+      index: idx,
+      html: el.outerHTML
+    });
+  });
+  return {
+    patchesBefore: JSON.parse(JSON.stringify(patches)),
+    patchLogBefore: JSON.parse(JSON.stringify(patchLog)),
+    selectedIds: selectedEls.map(function(el){ return el.getAttribute('data-pf-id') || ''; }).filter(Boolean),
+    snapshots: snaps
+  };
+}
+
+function pushUndoEntry(entry){
+  if(!entry) return;
+  undoStack.push(entry);
+  if(undoStack.length > MAX_UNDO) undoStack.shift();
+}
+
+function performUndoLast(){
+  if(undoStack.length === 0) return;
+  var entry = undoStack.pop();
+  patches = entry.patchesBefore || {};
+  patchLog = entry.patchLogBefore || [];
+  for(var i = entry.snapshots.length - 1; i >= 0; i--){
+    var s = entry.snapshots[i];
+    if(!s.parent || !document.body.contains(s.parent)) continue;
+    var live = s.pfId ? document.querySelector('[data-pf-id="' + String(s.pfId).replace(/"/g, '') + '"]') : null;
+    var tpl = document.createElement('template');
+    tpl.innerHTML = s.html;
+    var restored = tpl.content.firstElementChild;
+    if(!restored) continue;
+    if(live && live.parentNode === s.parent){
+      s.parent.replaceChild(restored, live);
+      var curIdx = Array.prototype.indexOf.call(s.parent.children, restored);
+      if(s.index >= 0 && curIdx !== s.index){
+        var refNode = s.parent.children[s.index + (curIdx < s.index ? 1 : 0)] || null;
+        s.parent.insertBefore(restored, refNode);
+      }
+    } else {
+      if(live && live.parentNode) live.parentNode.removeChild(live);
+      var targetBefore = s.parent.children[s.index] || null;
+      s.parent.insertBefore(restored, targetBefore);
+    }
+  }
+  selectedEls = [];
+  (entry.selectedIds || []).forEach(function(id){
+    var found = document.querySelector('[data-pf-id="' + String(id).replace(/"/g, '') + '"]');
+    if(found) selectedEls.push(found);
+  });
+  syncSelectionBoxes();
+  emitSelection();
+  emitControlsList();
+}
+
 function serializeEl(el){
   var pfId = el.getAttribute('data-pf-id') || '';
   var r = el.getBoundingClientRect();
@@ -308,6 +632,13 @@ function serializeEl(el){
     pf_id: pfId,
     component_name: getComponentLabel(el),
     tag: el.tagName.toLowerCase(),
+    role: detectElementRole(el),
+    rect: {
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      w: Math.round(r.width),
+      h: Math.round(r.height)
+    },
     width: Math.round(r.width),
     height: Math.round(r.height),
     x: Math.round(r.left),
@@ -329,8 +660,10 @@ function emitSelection(){
   post('ve_select', {
     selected: primary,
     selectedList: list,
-    patches: Object.values(patches),
-    patchCount: Object.keys(patches).length
+    patches: patchLog,
+    patchCount: patchLog.length,
+    undoCount: undoStack.length,
+    dragging: !!(dragMode && dragMoved)
   });
 }
 
@@ -339,6 +672,7 @@ function startMove(e){
   dragMoved = false;
   startX = e.clientX;
   startY = e.clientY;
+  pendingDragSnapshot = captureUndoEntry(selectedEls);
   groupBase = selectedEls.map(function(el){
     var tr = readExistingTranslate(el);
     return { el: el, pfId: el.getAttribute('data-pf-id'), dx: tr.dx, dy: tr.dy };
@@ -351,6 +685,7 @@ function startResize(mode, e){
   dragMoved = false;
   startX = e.clientX;
   startY = e.clientY;
+  pendingDragSnapshot = captureUndoEntry(selectedEls);
   var r = selectedEls[0].getBoundingClientRect();
   baseW = Math.round(r.width);
   baseH = Math.round(r.height);
@@ -455,6 +790,15 @@ document.addEventListener('dragstart', function(e){
 }, true);
 
 document.addEventListener('mousemove', function(e){
+  if(pickMode && !active){
+    ensureMounted();
+    var pt = getTargetAtPoint(e.clientX, e.clientY, e.target, e.altKey);
+    if(!pt && e.target && e.target.nodeType === 1 && !isInsideOverlay(e.target) && !isPageBackground(e.target)){
+      pt = e.target;
+    }
+    syncPickHover(pt);
+    return;
+  }
   if(!active) return;
   ensureMounted();
   if(dragMode === 'marquee'){
@@ -475,7 +819,10 @@ document.addEventListener('mousemove', function(e){
     var dx = Math.round(e.clientX - startX);
     var dy = Math.round(e.clientY - startY);
     if(!dragMoved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
-    dragMoved = true;
+    if(!dragMoved){
+      dragMoved = true;
+      post('ve_drag_state', { dragging: true });
+    }
     if(dragMode === 'move'){
       groupBase.forEach(function(item){
         var ndx = item.dx + dx;
@@ -513,7 +860,50 @@ document.addEventListener('mousemove', function(e){
 }, true);
 
 document.addEventListener('mousedown', function(e){
-  if(!active || e.button !== 0) return;
+  if(e.button === 1){
+    e.preventDefault();
+    e.stopPropagation();
+    post('ve_middle_pan_start', { screenX: e.screenX, screenY: e.screenY });
+    return;
+  }
+  if(pickMode && !active){
+    if(e.button !== 0) return;
+    if(isInsideOverlay(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    hydrateDynamicComponents();
+    var pt = getTargetAtPoint(e.clientX, e.clientY, e.target, e.altKey);
+    if(!pt && e.target && e.target.nodeType === 1 && !isPageBackground(e.target)){
+      pt = e.target;
+    }
+    if(!pt) return;
+    var pfId = pt.getAttribute('data-pf-id');
+    if(!pfId){
+      dynCounter += 1;
+      pfId = 'pf_dyn_' + dynCounter;
+      pt.setAttribute('data-pf-id', pfId);
+    }
+    var r = pt.getBoundingClientRect();
+    post('ve_pick_element', {
+      pf_id: pfId,
+      tag: pt.tagName.toLowerCase(),
+      role: detectElementRole(pt),
+      label: getControlLabel(pt, pfId),
+      component_name: getComponentLabel(pt),
+      text: (pt.innerText || pt.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 60),
+      width: Math.round(r.width),
+      height: Math.round(r.height),
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      shiftKey: !!e.shiftKey
+    });
+    return;
+  }
+  if(!active){
+    clearPing();
+    return;
+  }
+  if(e.button !== 0) return;
   if(isInsideOverlay(e.target)) return;
   if(e.target && e.target.isContentEditable) return;
   ensureMounted();
@@ -557,10 +947,13 @@ document.addEventListener('mousedown', function(e){
 document.addEventListener('mouseup', function(e){
   if(!active || !dragMode) return;
   var mode = dragMode;
+  var wasMoved = dragMoved;
   dragMode = null;
+  dragMoved = false;
+  if(wasMoved) post('ve_drag_state', { dragging: false });
   if(mode === 'marquee'){
     marqueeBox.style.display = 'none';
-    if(dragMoved){
+    if(wasMoved){
       var mRect = {
         left: Math.min(startX, e.clientX),
         top: Math.min(startY, e.clientY),
@@ -580,37 +973,140 @@ document.addEventListener('mouseup', function(e){
     }
     syncSelectionBoxes();
     emitSelection();
+    emitControlsList();
     return;
   }
+  if(wasMoved && pendingDragSnapshot){
+    pushUndoEntry(pendingDragSnapshot);
+    if(mode === 'move'){
+      groupBase.forEach(function(item){
+        var p = patches[item.pfId];
+        if(p){
+          patchLog.push({
+            pf_id: item.pfId,
+            component_name: p.component_name,
+            dx: p.dx,
+            dy: p.dy
+          });
+        }
+      });
+    } else if(selectedEls.length === 1){
+      var pfIdR = selectedEls[0].getAttribute('data-pf-id');
+      var pR = patches[pfIdR];
+      if(pR){
+        patchLog.push({
+          pf_id: pfIdR,
+          component_name: pR.component_name,
+          width: pR.width,
+          height: pR.height
+        });
+      }
+    }
+  }
+  pendingDragSnapshot = null;
   syncSelectionBoxes();
   emitSelection();
 }, true);
 
+document.addEventListener('auxclick', function(e){
+  if(e.button === 1){
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
+
 document.addEventListener('click', function(e){
+  if(pickMode && !active){
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
   if(!active) return;
   if(e.target && e.target.isContentEditable) return;
   e.preventDefault();
   e.stopPropagation();
 }, true);
 
+// Ctrl/Cmd + Wheel zoom forwarding so zooming works smoothly even when pointer is inside iframe
+window.addEventListener('wheel', function(e){
+  if(e.ctrlKey || e.metaKey){
+    e.preventDefault();
+    post('ve_wheel_zoom', { deltaY: e.deltaY });
+  }
+}, { passive: false, capture: true });
+
+// Keyboard shortcuts forwarding from iframe (Esc, Alt+S, Space pan, Shift+1 fit)
+function isTypingEl(el){
+  if(!el || el.nodeType !== 1) return false;
+  var tag = (el.tagName || '').toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || !!el.isContentEditable;
+}
+window.addEventListener('keydown', function(e){
+  if(e.key === 'Escape'){
+    if(pickMode){
+      e.preventDefault();
+      post('ve_pick_escape', {});
+      return;
+    }
+    post('ve_hotkey', { action: 'escape' });
+    return;
+  }
+  if(e.altKey && (e.key === 's' || e.key === 'S')){
+    e.preventDefault();
+    post('ve_toggle_pick_shortcut', {});
+    return;
+  }
+  if(!isTypingEl(e.target)){
+    if((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z')){
+      e.preventDefault();
+      post('ve_hotkey', { action: 'undo' });
+    } else if(e.altKey && (e.key === '1' || e.key === '2' || e.key === '3')){
+      e.preventDefault();
+      post('ve_hotkey', { action: 'mode_' + e.key });
+    } else if(e.key === '?'){
+      e.preventDefault();
+      post('ve_hotkey', { action: 'shortcuts' });
+    } else if(e.code === 'Space' && !e.repeat){
+      e.preventDefault();
+      post('ve_space_pan', { active: true });
+    } else if(e.shiftKey && (e.key === '!' || e.code === 'Digit1')){
+      e.preventDefault();
+      post('ve_fit_canvas', {});
+    }
+  }
+}, true);
+window.addEventListener('keyup', function(e){
+  if(e.code === 'Space'){
+    post('ve_space_pan', { active: false });
+  }
+}, true);
+
 document.addEventListener('dblclick', function(e){
   if(!active) return;
   var t = getEditableTarget(e.target, true);
-  if(!t) return;
+  if(!t || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'IMG') return;
   e.preventDefault();
   e.stopPropagation();
   selectedEls = [t];
   syncSelectionBoxes();
+  var textSnap = captureUndoEntry([t]);
+  var origTxt = (t.innerText || t.textContent || '').trim();
   t.contentEditable = 'true';
   t.focus();
   var onBlur = function(){
     t.contentEditable = 'false';
     t.removeEventListener('blur', onBlur);
-    var pfId = t.getAttribute('data-pf-id');
-    var p = getPatch(pfId, t);
-    p.text = (t.innerText || t.textContent || '').trim();
+    var nextTxt = (t.innerText || t.textContent || '').trim();
+    if(nextTxt !== origTxt){
+      pushUndoEntry(textSnap);
+      var pfId = t.getAttribute('data-pf-id');
+      var p = getPatch(pfId, t);
+      p.text = nextTxt;
+      patchLog.push({ pf_id: pfId, component_name: p.component_name, text: nextTxt });
+    }
     syncSelectionBoxes();
     emitSelection();
+    emitControlsList();
   };
   t.addEventListener('blur', onBlur);
 }, true);
@@ -622,7 +1118,12 @@ window.addEventListener('message', function(e){
   var d = e.data;
   if(!d || d.channel !== CH) return;
   if(d.type === 've_set_mode'){
+    var wasActive = active;
     active = !!d.enabled;
+    if(active && pickMode){
+      pickMode = false;
+      setPickStyle(false);
+    }
     ensureMounted();
     setActiveStyle(active);
     uiRoot.style.display = active ? 'block' : 'none';
@@ -630,24 +1131,93 @@ window.addEventListener('message', function(e){
       hydrateDynamicComponents();
       startObserver();
       syncSelectionBoxes();
+      emitControlsList();
     } else {
       selectedEls = []; hoveredEl = null; dragMode = null;
       marqueeBox.style.display = 'none'; hoverBox.style.display = 'none';
       document.body.style.cursor = '';
       syncSelectionBoxes();
-      emitSelection();
+      if(wasActive) emitSelection();
+    }
+  } else if(d.type === 've_set_pick_mode'){
+    pickMode = !!d.enabled && !active;
+    ensureMounted();
+    if(pickMode){
+      hydrateDynamicComponents();
+      setPickStyle(true);
+    } else {
+      setPickStyle(false);
     }
   } else if(d.type === 've_set_tool'){
     toolMode = d.tool === 'marquee' ? 'marquee' : 'select';
     document.body.style.cursor = (active && toolMode === 'marquee') ? 'crosshair' : '';
+  } else if(d.type === 've_ping_id' && d.pf_id){
+    ensureMounted();
+    hydrateDynamicComponents();
+    clearPing();
+    var pingEl = document.querySelector('[data-pf-id="' + String(d.pf_id).replace(/"/g, '') + '"]');
+    if(pingEl){
+      try { pingEl.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' }); } catch(_) {}
+      showPingBox(pingEl);
+      pingFollowTimer = setTimeout(function(){ showPingBox(pingEl); }, 240);
+      pingTimer = setTimeout(function(){
+        var firstBox = pingLayer.firstElementChild;
+        if(firstBox) firstBox.style.opacity = '0';
+        setTimeout(clearPing, 260);
+      }, 1550);
+    }
+  } else if(d.type === 've_focus_id' && d.pf_id){
+    hydrateDynamicComponents();
+    var targetEl = document.querySelector('[data-pf-id="' + String(d.pf_id).replace(/"/g, '') + '"]');
+    if(targetEl){
+      selectedEls = [targetEl];
+      try { targetEl.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' }); } catch(_) {}
+      syncSelectionBoxes();
+      emitSelection();
+      setTimeout(function(){ if(active) syncSelectionBoxes(); }, 280);
+    }
+  } else if(d.type === 've_convert_role' && d.targetRole){
+    var roleTarget = d.targetRole;
+    if(roleTarget !== 'texture' && roleTarget !== 'button' && roleTarget !== 'textbox') return;
+    hydrateDynamicComponents();
+    var convEl = d.pf_id
+      ? document.querySelector('[data-pf-id="' + String(d.pf_id).replace(/"/g, '') + '"]')
+      : (selectedEls.length === 1 ? selectedEls[0] : null);
+    if(!convEl) return;
+    var convId = convEl.getAttribute('data-pf-id');
+    if(!convId){
+      dynCounter += 1;
+      convId = 'pf_dyn_' + dynCounter;
+      convEl.setAttribute('data-pf-id', convId);
+    }
+    var roleSnap = captureUndoEntry([convEl]);
+    var newEl = convertElementRoleInDom(convEl, roleTarget);
+    if(newEl){
+      pushUndoEntry(roleSnap);
+      selectedEls = [newEl];
+      var pRole = getPatch(convId, newEl);
+      pRole.role_target = roleTarget;
+      patchLog.push({ pf_id: convId, component_name: pRole.component_name, role_target: roleTarget });
+      syncSelectionBoxes();
+      emitSelection();
+      emitControlsList();
+    }
+  } else if(d.type === 've_undo_last'){
+    performUndoLast();
+  } else if(d.type === 've_clear_undo'){
+    undoStack = [];
+    patchLog = [];
+    patches = {};
   } else if(d.type === 've_deselect_id'){
     selectedEls = selectedEls.filter(function(el){ return el.getAttribute('data-pf-id') !== d.pf_id; });
     syncSelectionBoxes();
     emitSelection();
+    emitControlsList();
   } else if(d.type === 've_clear_selection'){
     selectedEls = [];
     syncSelectionBoxes();
     emitSelection();
+    emitControlsList();
   } else if(d.type === 've_reorder' && selectedEls.length === 1){
     var el = selectedEls[0];
     var delta = Number(d.delta) || 0;
@@ -657,15 +1227,19 @@ window.addEventListener('message', function(e){
     var idx = sibs.indexOf(el);
     var targetIdx = Math.max(0, Math.min(sibs.length - 1, idx + delta));
     if(targetIdx !== idx){
+      pushUndoEntry(captureUndoEntry([el]));
       if(targetIdx < idx) parent.insertBefore(el, sibs[targetIdx]);
       else parent.insertBefore(el, sibs[targetIdx].nextSibling);
       var pfId = el.getAttribute('data-pf-id');
       var p = getPatch(pfId, el);
-      p.reorder_delta = (p.reorder_delta || 0) + (targetIdx - idx);
+      var stepDelta = targetIdx - idx;
+      p.reorder_delta = (p.reorder_delta || 0) + stepDelta;
+      patchLog.push({ pf_id: pfId, component_name: p.component_name, reorder_delta: stepDelta });
       syncSelectionBoxes();
       emitSelection();
     }
   } else if(d.type === 've_reset_selected' && selectedEls.length > 0){
+    pushUndoEntry(captureUndoEntry(selectedEls));
     selectedEls.forEach(function(el){
       var pfId2 = el.getAttribute('data-pf-id');
       el.style.removeProperty('transform');
@@ -674,13 +1248,19 @@ window.addEventListener('message', function(e){
       el.style.removeProperty('height');
       el.style.removeProperty('max-width');
       delete patches[pfId2];
+      patchLog = patchLog.filter(function(item){ return item.pf_id !== pfId2; });
     });
     syncSelectionBoxes();
     emitSelection();
+    emitControlsList();
   }
 });
 
 // Handshake: notify parent as soon as probe script is ready so refresh/version switches never drop mode/tool
+ensureMounted();
+hydrateDynamicComponents();
+startObserver();
+emitControlsList();
 post('ve_ready', {});
 })();</script>`
 }

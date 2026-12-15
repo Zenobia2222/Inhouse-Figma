@@ -493,3 +493,32 @@ async def test_v2_legacy_project_migration_backfill():
         assert ver.page_id == screen_pg.id
         assert run.page_id == screen_pg.id
         assert dsn.page_id == screen_pg.id
+
+
+@pytest.mark.asyncio
+async def test_page_sfs_run_passes_page_id(monkeypatch):
+    import app.sfs_manager as sfs_mod
+    seen: list[str] = []
+
+    class FakeSfs:
+        async def run(self, ctx, _on_trace):
+            seen.append((ctx.project_dir / "input" / "index.html").read_text(encoding="utf-8"))
+            headings = sfs_mod._TOP_LEVEL_ORDER[sfs_mod._DEFAULT_SKILL] if isinstance(sfs_mod._TOP_LEVEL_ORDER, dict) else sfs_mod._TOP_LEVEL_ORDER
+            draft = "\n\n".join(f"# {i}. {s}\nok" for i, s in enumerate(headings, 1)) + "\n"
+            (ctx.project_dir / "SFS-draft.md").write_text(draft, encoding="utf-8")
+
+    monkeypatch.setattr(sfs_mod, "get_agent_runner", lambda _n: FakeSfs())
+    client = await _login_client()
+    try:
+        proj = (await client.post("/api/projects", json={"name": "SFS Page Fix"})).json()
+        p2 = (await client.post(f"/api/projects/{proj['id']}/pages", json={"name": "P2"})).json()
+        await client.post(f"/api/pages/{p2['id']}/import-html", json={"filename": "p2.html", "html": "<!doctype html><html><body><main>Page2 SFS Target</main></body></html>"})
+        run = (await client.post(f"/api/pages/{p2['id']}/sfs-runs", json={"source": "latest", "include_session": False, "instruction": ""})).json()
+        for _ in range(60):
+            cur = (await client.get(f"/api/sfs-runs/{run['id']}")).json()
+            if cur["status"] != "running":
+                break
+            await asyncio.sleep(0.05)
+        assert cur["status"] == "success" and "Page2 SFS Target" in seen[0]
+    finally:
+        await client.aclose()

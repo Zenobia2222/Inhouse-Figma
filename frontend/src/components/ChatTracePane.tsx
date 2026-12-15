@@ -17,6 +17,7 @@ import {
   Loader2,
   Lock,
   MessageSquare,
+  Pipette,
   Radio,
   RefreshCw,
   Send,
@@ -29,7 +30,6 @@ import {
 import { api } from '../api'
 import type {
   CroppedAssetOut,
-  ExperimentProfile,
   Project,
   ProjectDesign,
   ProjectPage,
@@ -52,8 +52,6 @@ interface ChatTracePaneProps {
   runs: RunItem[]
   selectedVersion: number | null
   runtimeConfig: RuntimeConfig | null
-  profiles: ExperimentProfile[]
-  selectedProfileId: string
   viewport: ViewportSpec
   shellLayout: ShellLayout
   sseState: 'idle' | 'connected' | 'reconnecting'
@@ -70,7 +68,6 @@ interface ChatTracePaneProps {
   onRenameProjectDesign?: (designId: string, name: string) => Promise<void>
   onDeleteProjectDesign?: (designId: string) => Promise<void>
   onPromptDraftChange: (val: string) => void
-  onSelectProfileId: (id: string) => void
   onRemoveAttachedElement: (id: string) => void
   onRemovePrivateAsset: (cropHash: string) => void
   onRemoveSelectedTarget?: (pfId: string) => void
@@ -86,6 +83,8 @@ interface ChatTracePaneProps {
   onExcludeElementAndRetry: (runId: string, elementId: string) => Promise<void>
   onJumpToVersion: (v: number) => void
   onVoiceError: (msg: string) => void
+  pickForChatActive?: boolean
+  onTogglePickForChat?: () => void
 }
 
 function parseUtcMs(iso: string): number {
@@ -103,8 +102,6 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   runs,
   selectedVersion,
   runtimeConfig,
-  profiles,
-  selectedProfileId,
   viewport,
   shellLayout,
   sseState,
@@ -121,7 +118,6 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   onRenameProjectDesign,
   onDeleteProjectDesign,
   onPromptDraftChange,
-  onSelectProfileId,
   onRemoveAttachedElement,
   onRemovePrivateAsset,
   onRemoveSelectedTarget,
@@ -137,6 +133,8 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   onExcludeElementAndRetry,
   onJumpToVersion,
   onVoiceError,
+  pickForChatActive = false,
+  onTogglePickForChat,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const designPoolInputRef = useRef<HTMLInputElement | null>(null)
@@ -1180,6 +1178,33 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   onError={onVoiceError}
                 />
 
+                {onTogglePickForChat && (
+                  <button
+                    type="button"
+                    onClick={onTogglePickForChat}
+                    disabled={!project || isRunning || !hasExistingVersion}
+                    title="吸管点选画布元素 (Alt+S)"
+                    aria-label="吸管点选画布元素"
+                    className={`pf-btn w-7 h-7 flex items-center justify-center shrink-0 disabled:opacity-40 cursor-pointer transition ${
+                      pickForChatActive ? 'shadow-2xs' : ''
+                    }`}
+                    style={
+                      pickForChatActive
+                        ? {
+                            backgroundColor: 'var(--pf-mode-define-bg)',
+                            borderColor: 'var(--pf-mode-define-border)',
+                            color: 'var(--pf-mode-define-text)',
+                          }
+                        : undefined
+                    }
+                  >
+                    <Pipette
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: pickForChatActive ? 'var(--pf-mode-define-text)' : 'var(--pf-accent)' }}
+                    />
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={onOpenElementPicker}
@@ -1204,7 +1229,6 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   <Sparkles className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
                   <span>拆图元</span>
                 </button>
-
                 {onGenerateSfsFromSelection && (
                   <button
                     type="button"
@@ -1213,30 +1237,13 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                     title={
                       selectedCanvasTargets.length > 0
                         ? `为画布已选的 ${selectedCanvasTargets.length} 个组件生成组件级 SFS 文档`
-                        : '先在画布开启可视化拖拽并选中组件，再生成组件级 SFS'
+                        : '先点选画布组件或在左侧引用控件，再生成组件级 SFS'
                     }
                     className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
                   >
                     <FileText className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
                     <span>SFS{selectedCanvasTargets.length > 0 ? ` (${selectedCanvasTargets.length})` : ''}</span>
                   </button>
-                )}
-
-                {profiles.length > 0 && (
-                  <select
-                    value={selectedProfileId}
-                    onChange={(e) => onSelectProfileId(e.target.value)}
-                    disabled={!project || isRunning}
-                    title="AI 生成规范配置包（Profile）"
-                    aria-label="生成规范配置包"
-                    className="pf-btn px-2 py-1 text-[11px] focus:outline-none cursor-pointer max-w-[125px] truncate"
-                  >
-                    {profiles.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name.split(' ')[0]}
-                      </option>
-                    ))}
-                  </select>
                 )}
               </div>
 

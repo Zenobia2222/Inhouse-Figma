@@ -3,12 +3,16 @@ import {
   FileText,
   FileUp,
   FolderPlus,
+  HelpCircle,
   KeyRound,
+  Layers,
   LayoutTemplate,
   LogOut,
   Moon,
+  Move,
   PanelLeftClose,
   PanelLeftOpen,
+  Play,
   Settings,
   SlidersHorizontal,
   Sparkles,
@@ -20,6 +24,7 @@ import type {
   ShellTheme,
   UserApiKeyStatus,
   UserInfo,
+  WorkspaceMode,
 } from '../types'
 
 interface TopBarProps {
@@ -30,6 +35,9 @@ interface TopBarProps {
   byokStatus: UserApiKeyStatus | null
   shellTheme: ShellTheme
   sidebarOpen: boolean
+  workspaceMode: WorkspaceMode
+  pendingPatchCount?: number
+  onChangeWorkspaceMode: (mode: WorkspaceMode) => void
   onToggleSidebar: () => void
   onSelectProject: (id: string) => void
   onSelectPage: (pageId: string) => void
@@ -39,6 +47,7 @@ interface TopBarProps {
   onOpenHtmlStudio: () => void
   onOpenByokModal: () => void
   onOpenPromptModal: () => void
+  onOpenShortcutsModal?: () => void
   onToggleTheme: () => void
   onLogout: () => void
 }
@@ -51,6 +60,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   byokStatus,
   shellTheme,
   sidebarOpen,
+  workspaceMode,
+  pendingPatchCount = 0,
+  onChangeWorkspaceMode,
   onToggleSidebar,
   onSelectProject,
   onSelectPage,
@@ -60,6 +72,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenHtmlStudio,
   onOpenByokModal,
   onOpenPromptModal,
+  onOpenShortcutsModal,
   onToggleTheme,
   onLogout,
 }) => {
@@ -85,7 +98,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header
-      className="pf-panel h-11 px-3 border-b flex items-center justify-between gap-3 shrink-0 select-none z-30"
+      className="pf-panel h-11 px-3 border-b grid grid-cols-[1fr_auto_1fr] items-center gap-3 shrink-0 select-none z-30"
       style={{ borderColor: 'var(--pf-border)' }}
     >
       {/* Left: Sidebar Toggle + Brand + Project / Page Breadcrumb */}
@@ -191,8 +204,128 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
+      {/* Center: 3-Mode Studio Switcher ([ 交互定义 | 控件编辑 ] + divider + [ ▶ 演示 ]) */}
+      <nav
+        aria-label="工作台模式切换"
+        className="inline-flex items-center gap-2 shrink-0"
+      >
+        <div className="pf-seg-track p-0.5 rounded-lg inline-flex items-center gap-0.5">
+          {/* Define Mode */}
+          <div className="relative group">
+            <button
+              type="button"
+              onClick={() => onChangeWorkspaceMode('define')}
+              className={`h-7 px-2.5 rounded-md text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer border transition ${
+                workspaceMode === 'define' ? 'font-semibold shadow-2xs' : 'border-transparent pf-seg-idle'
+              }`}
+              style={
+                workspaceMode === 'define'
+                  ? {
+                      backgroundColor: 'var(--pf-mode-define-bg)',
+                      borderColor: 'var(--pf-mode-define-border)',
+                      color: 'var(--pf-mode-define-text)',
+                    }
+                  : undefined
+              }
+            >
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span>交互定义</span>
+            </button>
+            <div
+              role="tooltip"
+              className="pf-popover pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-100 absolute top-full left-1/2 -translate-x-1/2 mt-2 z-50 w-60 px-2.5 py-2 rounded-lg text-[11px] leading-relaxed text-left shadow-xl"
+            >
+              <div className="font-semibold mb-0.5" style={{ color: 'var(--pf-mode-define-text)' }}>
+                交互定义
+              </div>
+              <div style={{ color: 'var(--pf-text-secondary)' }}>
+                AI 对话生成与修改交互；画布可正常试点击，左侧可查看并引用控件
+              </div>
+            </div>
+          </div>
+
+          {/* Edit Mode */}
+          <div className="relative group">
+            <button
+              type="button"
+              onClick={() => onChangeWorkspaceMode('edit')}
+              className={`h-7 px-2.5 rounded-md text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer border transition ${
+                workspaceMode === 'edit' ? 'font-semibold shadow-2xs' : 'border-transparent pf-seg-idle'
+              }`}
+              style={
+                workspaceMode === 'edit'
+                  ? {
+                      backgroundColor: 'var(--pf-mode-edit-bg)',
+                      borderColor: 'var(--pf-mode-edit-border)',
+                      color: 'var(--pf-mode-edit-text)',
+                    }
+                  : undefined
+              }
+            >
+              <Move className="w-3.5 h-3.5 shrink-0" />
+              <span>控件编辑</span>
+              {pendingPatchCount > 0 && (
+                <span
+                  className="px-1.5 py-0.2 rounded-full text-[10px] font-mono leading-tight border"
+                  style={{
+                    backgroundColor: 'var(--pf-mode-edit-bg)',
+                    borderColor: 'var(--pf-mode-edit-border)',
+                    color: 'var(--pf-mode-edit-text)',
+                  }}
+                >
+                  {pendingPatchCount}
+                </span>
+              )}
+            </button>
+            <div
+              role="tooltip"
+              className="pf-popover pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-100 absolute top-full left-1/2 -translate-x-1/2 mt-2 z-50 w-60 px-2.5 py-2 rounded-lg text-[11px] leading-relaxed text-left shadow-xl"
+            >
+              <div className="font-semibold mb-0.5" style={{ color: 'var(--pf-mode-edit-text)' }}>
+                控件编辑
+              </div>
+              <div style={{ color: 'var(--pf-text-secondary)' }}>
+                收起对话栏，专注拖拽位置、改文案及贴图/按钮/文本框互转
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <span className="h-4 w-px shrink-0" style={{ backgroundColor: 'var(--pf-border-strong)' }} />
+
+        {/* Standalone Present Play Button */}
+        <div className="relative group">
+          <button
+            type="button"
+            onClick={() => onChangeWorkspaceMode('present')}
+            className={`h-7 px-3 rounded-lg text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer border transition ${
+              workspaceMode === 'present' ? 'font-semibold shadow-2xs' : 'font-medium hover:opacity-90'
+            }`}
+            style={{
+              backgroundColor: 'var(--pf-mode-present-bg)',
+              borderColor: 'var(--pf-mode-present-border)',
+              color: 'var(--pf-mode-present-text)',
+            }}
+          >
+            <Play className="w-3.5 h-3.5 shrink-0 fill-current" />
+            <span>演示</span>
+          </button>
+          <div
+            role="tooltip"
+            className="pf-popover pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-100 absolute top-full left-1/2 -translate-x-1/2 mt-2 z-50 w-60 px-2.5 py-2 rounded-lg text-[11px] leading-relaxed text-left shadow-xl"
+          >
+            <div className="font-semibold mb-0.5" style={{ color: 'var(--pf-mode-present-text)' }}>
+              演示
+            </div>
+            <div style={{ color: 'var(--pf-text-secondary)' }}>
+              隐藏所有面板与工具栏，全屏沉浸展示 1920×1080 原型（Esc 退出）
+            </div>
+          </div>
+        </div>
+      </nav>
+
       {/* Right: Page Delivery Actions + Theme + Settings + User */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center justify-end gap-1.5 shrink-0">
         <button
           type="button"
           disabled={!activeProject || isActiveBusy}
@@ -216,6 +349,18 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
 
         <span className="h-4 w-px hidden md:block" style={{ backgroundColor: 'var(--pf-border)' }} />
+
+        {onOpenShortcutsModal && (
+          <button
+            type="button"
+            onClick={onOpenShortcutsModal}
+            title="快捷键速查 (?)"
+            aria-label="快捷键速查"
+            className="pf-btn-ghost w-7 h-7 flex items-center justify-center cursor-pointer"
+          >
+            <HelpCircle className="w-3.5 h-3.5" />
+          </button>
+        )}
 
         <button
           type="button"
