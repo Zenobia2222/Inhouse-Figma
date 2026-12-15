@@ -16,6 +16,48 @@ import {
 } from 'lucide-react'
 import type { PageControlItem, Project, ProjectPage, VisualRoleTarget, WorkspaceMode } from '../types'
 
+interface LogicRuleItem {
+  trigger: string | null
+  detail: string
+}
+
+function parseControlLogic(raw?: string): LogicRuleItem[] {
+  if (!raw || !raw.trim()) return []
+  return raw
+    .split('|')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((seg) => {
+      const m = seg.match(/^([^:：]{1,12})[:：]\s*(.+)$/)
+      if (m) {
+        return { trigger: m[1].trim(), detail: m[2].trim() }
+      }
+      return { trigger: null, detail: seg }
+    })
+}
+
+function getTriggerBadgeStyle(trigger: string): React.CSSProperties {
+  if (/^(点击|双击|回车|输入|联动)/.test(trigger)) {
+    return {
+      backgroundColor: 'var(--pf-mode-define-bg)',
+      borderColor: 'var(--pf-mode-define-border)',
+      color: 'var(--pf-mode-define-text)',
+    }
+  }
+  if (/^(禁用|校验|条件|限制|必填|警告)/.test(trigger)) {
+    return {
+      backgroundColor: 'var(--pf-mode-edit-bg)',
+      borderColor: 'var(--pf-mode-edit-border)',
+      color: 'var(--pf-mode-edit-text)',
+    }
+  }
+  return {
+    backgroundColor: 'var(--pf-bg-subtle)',
+    borderColor: 'var(--pf-border-strong)',
+    color: 'var(--pf-text-secondary)',
+  }
+}
+
 interface ProjectSidebarProps {
   projects: Project[]
   activeProject: Project | null
@@ -72,7 +114,40 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
   const [renamingPageId, setRenamingPageId] = useState<string | null>(null)
   const [renamePageText, setRenamePageText] = useState('')
   const [editPagesExpanded, setEditPagesExpanded] = useState(false)
+  const [expandedLogicIds, setExpandedLogicIds] = useState<Record<string, boolean>>({})
   const controlRowRefs = useRef<Record<string, HTMLDivElement | null>>({})
+
+  useEffect(() => {
+    setExpandedLogicIds({})
+  }, [activePage?.id])
+
+  const toggleLogicExpand = (pfId: string) => {
+    setExpandedLogicIds((prev) => ({ ...prev, [pfId]: !prev[pfId] }))
+  }
+
+  const renderLogicPanel = (rules: LogicRuleItem[]) => (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className="mt-1.5 pt-1.5 border-t space-y-1 select-text cursor-default"
+      style={{ borderColor: 'var(--pf-divider)' }}
+    >
+      {rules.map((item, idx) => (
+        <div key={idx} className="flex items-start gap-1.5 text-[11px] leading-snug">
+          {item.trigger && (
+            <span
+              className="px-1.5 py-0.2 rounded border text-[9px] font-medium shrink-0 mt-0.5"
+              style={getTriggerBadgeStyle(item.trigger)}
+            >
+              {item.trigger}
+            </span>
+          )}
+          <span className="min-w-0 break-words" style={{ color: 'var(--pf-text-secondary)' }}>
+            {item.detail}
+          </span>
+        </div>
+      ))}
+    </div>
+  )
 
   useEffect(() => {
     if (workspaceMode === 'edit' && selectedControlId) {
@@ -232,6 +307,9 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
               pageControls.map((ctrl) => {
                 const isSel = selectedControlId === ctrl.pf_id
                 const isBtn = ctrl.role === 'button'
+                const logicRules = parseControlLogic(ctrl.logic)
+                const hasLogic = logicRules.length > 0
+                const isLogicOpen = Boolean(expandedLogicIds[ctrl.pf_id])
                 return (
                   <div
                     key={ctrl.pf_id}
@@ -250,7 +328,26 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                     }}
                   >
                     <div className="flex items-center justify-between gap-1.5 min-w-0">
-                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      <div className="flex items-center gap-1 min-w-0 flex-1">
+                        {hasLogic && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              toggleLogicExpand(ctrl.pf_id)
+                            }}
+                            title={isLogicOpen ? '收起业务逻辑' : '展开业务逻辑'}
+                            aria-label={isLogicOpen ? '收起业务逻辑' : '展开业务逻辑'}
+                            className="p-0.5 rounded hover:bg-[var(--pf-bg-subtle)] shrink-0 cursor-pointer"
+                            style={{ color: 'var(--pf-text-muted)' }}
+                          >
+                            {isLogicOpen ? (
+                              <ChevronDown className="w-3 h-3" />
+                            ) : (
+                              <ChevronRight className="w-3 h-3" />
+                            )}
+                          </button>
+                        )}
                         {isBtn ? (
                           <MousePointerClick className="w-3.5 h-3.5 shrink-0" style={{ color: isSel ? '#3b82f6' : 'var(--pf-accent)' }} />
                         ) : (
@@ -274,6 +371,8 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                         {isBtn ? '按钮' : '文本框'}
                       </span>
                     </div>
+
+                    {hasLogic && isLogicOpen && renderLogicPanel(logicRules)}
 
                     {/* Hover / Selected Quick 3-State Switcher */}
                     <div
@@ -793,12 +892,15 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
             pageControls.map((ctrl) => {
               const isBtn = ctrl.role === 'button'
               const isReferenced = referencedControlIds.includes(ctrl.pf_id)
+              const logicRules = parseControlLogic(ctrl.logic)
+              const hasLogic = logicRules.length > 0
+              const isLogicOpen = Boolean(expandedLogicIds[ctrl.pf_id])
               return (
                 <div
                   key={ctrl.pf_id}
                   onClick={() => onPingControl(ctrl.pf_id)}
                   title="点击在画布中闪亮定位（不影响原型点击交互）"
-                  className={`group rounded-lg border px-2 py-1.5 cursor-pointer transition flex items-center justify-between gap-1.5 ${
+                  className={`group rounded-lg border px-2 py-1.5 cursor-pointer transition ${
                     isReferenced ? 'ring-1 ring-blue-500/35' : 'hover:bg-[var(--pf-bg-card-hover)]'
                   }`}
                   style={{
@@ -806,67 +908,90 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                     backgroundColor: isReferenced ? 'var(--pf-mode-define-bg)' : 'var(--pf-bg-panel)',
                   }}
                 >
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                    {isBtn ? (
-                      <MousePointerClick
-                        className="w-3.5 h-3.5 shrink-0"
-                        style={{ color: isReferenced ? 'var(--pf-mode-define-text)' : 'var(--pf-accent)' }}
-                      />
-                    ) : (
-                      <Type
-                        className="w-3.5 h-3.5 shrink-0"
-                        style={{ color: isReferenced ? 'var(--pf-mode-define-text)' : '#10b981' }}
-                      />
-                    )}
-                    <span
-                      className="text-xs truncate"
-                      style={{ color: 'var(--pf-text)' }}
-                      title={ctrl.label}
-                    >
-                      {ctrl.label}
-                    </span>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1 min-w-0 flex-1">
+                      {hasLogic && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            toggleLogicExpand(ctrl.pf_id)
+                          }}
+                          title={isLogicOpen ? '收起业务逻辑' : '展开业务逻辑'}
+                          aria-label={isLogicOpen ? '收起业务逻辑' : '展开业务逻辑'}
+                          className="p-0.5 rounded hover:bg-[var(--pf-bg-subtle)] shrink-0 cursor-pointer"
+                          style={{ color: 'var(--pf-text-muted)' }}
+                        >
+                          {isLogicOpen ? (
+                            <ChevronDown className="w-3 h-3" />
+                          ) : (
+                            <ChevronRight className="w-3 h-3" />
+                          )}
+                        </button>
+                      )}
+                      {isBtn ? (
+                        <MousePointerClick
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: isReferenced ? 'var(--pf-mode-define-text)' : 'var(--pf-accent)' }}
+                        />
+                      ) : (
+                        <Type
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: isReferenced ? 'var(--pf-mode-define-text)' : '#10b981' }}
+                        />
+                      )}
+                      <span
+                        className="text-xs truncate"
+                        style={{ color: 'var(--pf-text)' }}
+                        title={ctrl.label}
+                      >
+                        {ctrl.label}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span
+                        className="text-[9px] px-1.5 py-0.5 rounded font-medium"
+                        style={{
+                          backgroundColor: isBtn ? 'rgba(59,130,246,0.12)' : 'rgba(16,185,129,0.12)',
+                          color: isBtn ? '#3b82f6' : '#10b981',
+                        }}
+                      >
+                        {isBtn ? '按钮' : '文本'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onToggleReferenceControl(ctrl)
+                        }}
+                        title={isReferenced ? '已引用，点击取消' : '引用到 AI 对话'}
+                        aria-label={isReferenced ? '已引用，点击取消' : '引用到 AI 对话'}
+                        className={`w-5 h-5 rounded-full flex items-center justify-center border transition cursor-pointer ${
+                          isReferenced
+                            ? 'opacity-100'
+                            : 'opacity-0 group-hover:opacity-100 hover:scale-105'
+                        }`}
+                        style={
+                          isReferenced
+                            ? {
+                                backgroundColor: 'var(--pf-mode-define-text)',
+                                borderColor: 'var(--pf-mode-define-text)',
+                                color: '#ffffff',
+                              }
+                            : {
+                                backgroundColor: 'var(--pf-bg-subtle)',
+                                borderColor: 'var(--pf-border-strong)',
+                                color: 'var(--pf-mode-define-text)',
+                              }
+                        }
+                      >
+                        <AtSign className="w-3 h-3 shrink-0" />
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    <span
-                      className="text-[9px] px-1.5 py-0.5 rounded font-medium"
-                      style={{
-                        backgroundColor: isBtn ? 'rgba(59,130,246,0.12)' : 'rgba(16,185,129,0.12)',
-                        color: isBtn ? '#3b82f6' : '#10b981',
-                      }}
-                    >
-                      {isBtn ? '按钮' : '文本'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onToggleReferenceControl(ctrl)
-                      }}
-                      title={isReferenced ? '已引用，点击取消' : '引用到 AI 对话'}
-                      aria-label={isReferenced ? '已引用，点击取消' : '引用到 AI 对话'}
-                      className={`w-5 h-5 rounded-full flex items-center justify-center border transition cursor-pointer ${
-                        isReferenced
-                          ? 'opacity-100'
-                          : 'opacity-0 group-hover:opacity-100 hover:scale-105'
-                      }`}
-                      style={
-                        isReferenced
-                          ? {
-                              backgroundColor: 'var(--pf-mode-define-text)',
-                              borderColor: 'var(--pf-mode-define-text)',
-                              color: '#ffffff',
-                            }
-                          : {
-                              backgroundColor: 'var(--pf-bg-subtle)',
-                              borderColor: 'var(--pf-border-strong)',
-                              color: 'var(--pf-mode-define-text)',
-                            }
-                      }
-                    >
-                      <AtSign className="w-3 h-3 shrink-0" />
-                    </button>
-                  </div>
+                  {hasLogic && isLogicOpen && renderLogicPanel(logicRules)}
                 </div>
               )
             })

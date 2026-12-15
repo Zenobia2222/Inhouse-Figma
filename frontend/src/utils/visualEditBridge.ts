@@ -306,12 +306,30 @@ function scanPageControls(){
         pfId = 'pf_dyn_' + dynCounter;
         node.setAttribute('data-pf-id', pfId);
       }
+      var rawLogic = (node.getAttribute && node.getAttribute('data-pf-logic')) || '';
+      if(!rawLogic.trim() && node.children && node.children.length > 0){
+        for(var ci = 0; ci < node.children.length; ci++){
+          var childLogic = (node.children[ci].getAttribute && node.children[ci].getAttribute('data-pf-logic')) || '';
+          if(childLogic.trim()){
+            rawLogic = childLogic;
+            break;
+          }
+        }
+      }
+      var logicText = rawLogic.trim().slice(0, 600);
+      if(!logicText){
+        var titleFallback = (node.getAttribute && node.getAttribute('title')) || '';
+        if(titleFallback.trim()){
+          logicText = '悬停: ' + titleFallback.trim().slice(0, 200);
+        }
+      }
       out.push({
         pf_id: pfId,
         role: role,
         label: getControlLabel(node, pfId),
         outer_html: (node.outerHTML || '').slice(0, 12000),
-        data_action: (node.getAttribute && node.getAttribute('data-action')) || ''
+        data_action: (node.getAttribute && node.getAttribute('data-action')) || '',
+        logic: logicText || undefined
       });
       // Atomic swallow rule: stop recursing into children once a control node is matched
       return;

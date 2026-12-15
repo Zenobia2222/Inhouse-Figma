@@ -161,6 +161,7 @@ export interface PageControlItem {
   label: string
   outer_html?: string
   data_action?: string
+  logic?: string
 }
 
 export interface VisualPatchOp {
