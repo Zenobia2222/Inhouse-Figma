@@ -485,6 +485,15 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
     }
   }, [deselectTargetSignal, frameChannel])
 
+  const pad = isPresentMode ? 16 : shellLayout === 'floating-figma' ? 28 : 24
+  const availW = Math.max(240, stageSize.width - pad)
+  const availH = Math.max(200, stageSize.height - pad)
+  const fitScale = Math.min(availW / viewport.width, availH / viewport.height, 1)
+  const scale = isPresentMode ? fitScale : fitScale * userZoom
+  const scaledW = Math.max(120, Math.round(viewport.width * scale))
+  const scaledH = Math.max(90, Math.round(viewport.height * scale))
+  const scalePct = Math.round(scale * 100)
+
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       const data = e.data
@@ -644,15 +653,6 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
       obs.disconnect()
     }
   }, [workspaceMode, shellLayout, previewHtml])
-
-  const pad = isPresentMode ? 16 : shellLayout === 'floating-figma' ? 28 : 24
-  const availW = Math.max(240, stageSize.width - pad)
-  const availH = Math.max(200, stageSize.height - pad)
-  const fitScale = Math.min(availW / viewport.width, availH / viewport.height, 1)
-  const scale = isPresentMode ? fitScale : fitScale * userZoom
-  const scaledW = Math.max(120, Math.round(viewport.width * scale))
-  const scaledH = Math.max(90, Math.round(viewport.height * scale))
-  const scalePct = Math.round(scale * 100)
 
   const currentVerObj = versions.find((v) => v.version_num === selectedVersion) || null
   const isViewingOlder =
