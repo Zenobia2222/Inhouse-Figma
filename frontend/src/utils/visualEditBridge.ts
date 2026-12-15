@@ -974,6 +974,9 @@ document.addEventListener('mousemove', function(e){
 }, true);
 
 document.addEventListener('mousedown', function(e){
+  if(e.button === 0){
+    post('ve_canvas_pointerdown', {});
+  }
   if(e.button === 1){
     e.preventDefault();
     e.stopPropagation();

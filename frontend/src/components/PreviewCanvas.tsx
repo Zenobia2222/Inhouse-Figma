@@ -512,7 +512,18 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
             '*',
           )
         }
+      } else if (data.type === 've_canvas_pointerdown') {
+        setContextMenu(null)
+        iframeRef.current?.contentWindow?.postMessage(
+          { channel: frameChannel, type: 've_preview_hover_id', pf_id: null },
+          '*',
+        )
       } else if (data.type === 've_define_focus') {
+        setContextMenu(null)
+        iframeRef.current?.contentWindow?.postMessage(
+          { channel: frameChannel, type: 've_preview_hover_id', pf_id: null },
+          '*',
+        )
         onDefineFocusControl?.(data.pf_id ? String(data.pf_id) : null)
       } else if (data.type === 've_context_layers') {
         if (!isPresentMode && Array.isArray(data.layers) && data.layers.length > 0) {
@@ -526,6 +537,11 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
           setContextMenu({ x: Math.round(clampedX), y: Math.round(clampedY), layers: rawLayers })
         }
       } else if (data.type === 've_pick_element') {
+        setContextMenu(null)
+        iframeRef.current?.contentWindow?.postMessage(
+          { channel: frameChannel, type: 've_preview_hover_id', pf_id: null },
+          '*',
+        )
         const picked: SelectedCanvasTarget = {
           pf_id: String(data.pf_id || ''),
           component_name: String(data.component_name || data.label || `${data.tag || 'el'} #${data.pf_id}`),
@@ -587,6 +603,11 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
         onPageControlsChange?.(Array.isArray(data.controls) ? data.controls : [])
       } else if (data.type === 've_select') {
         if (!visualEditMode) return
+        setContextMenu(null)
+        iframeRef.current?.contentWindow?.postMessage(
+          { channel: frameChannel, type: 've_preview_hover_id', pf_id: null },
+          '*',
+        )
         if (typeof data.dragging === 'boolean') {
           setIsIframeDragging(data.dragging)
         }
