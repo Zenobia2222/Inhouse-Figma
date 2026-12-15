@@ -87,6 +87,7 @@ export default function App() {
   const [attachedPrivateAssets, setAttachedPrivateAssets] = useState<CroppedAssetOut[]>([])
   const [selectedCanvasTargets, setSelectedCanvasTargets] = useState<SelectedCanvasTarget[]>([])
   const [pageControls, setPageControls] = useState<PageControlItem[]>([])
+  const [defineFocusedControlId, setDefineFocusedControlId] = useState<string | null>(null)
   const [pickForChatActive, setPickForChatActive] = useState(false)
   const [deselectTargetSignal, setDeselectTargetSignal] = useState<{ pf_id: string; seq: number } | null>(null)
   const [referenceImage, setReferenceImage] = useState<{ hash: string; url: string } | null>(null)
@@ -238,11 +239,13 @@ export default function App() {
   useEffect(() => {
     if (workspaceMode !== 'define') {
       setPickForChatActive(false)
+      setDefineFocusedControlId(null)
     }
   }, [workspaceMode])
 
   useEffect(() => {
     setPickForChatActive(false)
+    setDefineFocusedControlId(null)
   }, [activeProjectId, activePageId])
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || null
@@ -922,10 +925,17 @@ export default function App() {
             activePage={activePage}
             workspaceMode={workspaceMode}
             pageControls={pageControls}
-            selectedControlId={selectedCanvasTargets.length === 1 ? selectedCanvasTargets[0].pf_id : null}
+            selectedControlId={
+              workspaceMode === 'edit'
+                ? (selectedCanvasTargets.length === 1 ? selectedCanvasTargets[0].pf_id : null)
+                : defineFocusedControlId
+            }
             referencedControlIds={selectedCanvasTargets.map((t) => t.pf_id)}
             onFocusControl={(pfId) => previewCanvasRef.current?.focusControl(pfId)}
-            onPingControl={(pfId) => previewCanvasRef.current?.pingControl(pfId)}
+            onPingControl={(pfId) => {
+              setDefineFocusedControlId(pfId)
+              previewCanvasRef.current?.pingControl(pfId)
+            }}
             onToggleReferenceControl={(ctrl) => {
               setSelectedCanvasTargets((prev) => {
                 if (prev.some((t) => t.pf_id === ctrl.pf_id)) {
@@ -949,9 +959,6 @@ export default function App() {
                 ]
               })
             }}
-            onConvertControlRole={(pfId, targetRole) =>
-              previewCanvasRef.current?.convertControlRole(pfId, targetRole)
-            }
             createFormOpen={createFormOpen}
             onSetCreateFormOpen={setCreateFormOpen}
             onSelectProject={handleSelectProject}
@@ -1001,6 +1008,7 @@ export default function App() {
               }}
               onSelectedTargetsChange={setSelectedCanvasTargets}
               onPageControlsChange={setPageControls}
+              onDefineFocusControl={setDefineFocusedControlId}
               onGenerateSfsFromSelection={setSfsTargets}
               deselectTargetSignal={deselectTargetSignal}
               pickForChatActive={pickForChatActive}

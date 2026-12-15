@@ -46,9 +46,17 @@ export interface PreviewCanvasHandle {
   discardPendingPatches: () => void
   focusControl: (pfId: string) => void
   pingControl: (pfId: string) => void
-  convertControlRole: (pfId: string, targetRole: VisualRoleTarget) => void
   undoLastPatch: () => void
   clearSelection: () => void
+}
+
+interface ContextLayerItem {
+  pf_id: string
+  role: 'button' | 'textbox' | 'texture' | 'component'
+  label: string
+  tag: string
+  width: number
+  height: number
 }
 
 interface PreviewCanvasProps {
@@ -71,6 +79,7 @@ interface PreviewCanvasProps {
   onVisualPatched?: (res: ImportHtmlOut) => Promise<void> | void
   onSelectedTargetsChange?: (targets: SelectedCanvasTarget[]) => void
   onPageControlsChange?: (controls: PageControlItem[]) => void
+  onDefineFocusControl?: (pfId: string | null) => void
   onGenerateSfsFromSelection?: (targets: SelectedCanvasTarget[]) => void
   deselectTargetSignal?: { pf_id: string; seq: number } | null
   pickForChatActive?: boolean
@@ -168,6 +177,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
   onVisualPatched,
   onSelectedTargetsChange,
   onPageControlsChange,
+  onDefineFocusControl,
   onGenerateSfsFromSelection,
   deselectTargetSignal,
   pickForChatActive = false,
@@ -260,6 +270,11 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
   const [savingPatches, setSavingPatches] = useState(false)
   const [visualEditError, setVisualEditError] = useState<string | null>(null)
   const [isIframeDragging, setIsIframeDragging] = useState(false)
+  const [contextMenu, setContextMenu] = useState<{
+    x: number
+    y: number
+    layers: ContextLayerItem[]
+  } | null>(null)
 
   // QoL-2: Miro-style canvas zoom & pan (active in define & edit modes only)
   const [userZoom, setUserZoom] = useState(1)
@@ -313,16 +328,18 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
     setRuntimeError(null)
     setSelectedEl(null)
     setSelectedList([])
+    setContextMenu(null)
     onSelectedTargetsChange?.([])
     onPageControlsChange?.([])
     setPendingPatches([])
     setVisualEditError(null)
   }, [project?.id, selectedVersion, resetKey, previewHtml])
 
-  // Sync visual edit mode & tool into iframe probe
+  // Sync visual edit mode & present mode into iframe probe
   useEffect(() => {
     const win = iframeRef.current?.contentWindow
     if (win) {
+      win.postMessage({ channel: frameChannel, type: 've_set_present_mode', enabled: isPresentMode }, '*')
       win.postMessage({ channel: frameChannel, type: 've_set_mode', enabled: visualEditMode }, '*')
       win.postMessage({ channel: frameChannel, type: 've_set_tool', tool: veTool }, '*')
     }
@@ -330,7 +347,33 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
       setSelectedEl(null)
       setSelectedList([])
     }
-  }, [visualEditMode, veTool, frameChannel])
+    setContextMenu(null)
+  }, [visualEditMode, isPresentMode, veTool, frameChannel])
+
+  // Close context layer menu on outside click, Esc, or zoom change
+  useEffect(() => {
+    if (!contextMenu) return
+    const closeMenu = () => {
+      setContextMenu(null)
+      iframeRef.current?.contentWindow?.postMessage(
+        { channel: frameChannel, type: 've_preview_hover_id', pf_id: null },
+        '*',
+      )
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeMenu()
+    }
+    window.addEventListener('mousedown', closeMenu)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', closeMenu)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [contextMenu, frameChannel])
+
+  useEffect(() => {
+    setContextMenu(null)
+  }, [userZoom])
 
   // Sync define-mode element picker independently so toggling pick mode never triggers ve_set_mode(false)
   useEffect(() => {
@@ -452,12 +495,26 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
       } else if (data.type === 've_ready') {
         const win = iframeRef.current?.contentWindow
         if (win) {
+          win.postMessage({ channel: frameChannel, type: 've_set_present_mode', enabled: isPresentMode }, '*')
           win.postMessage({ channel: frameChannel, type: 've_set_mode', enabled: visualEditMode }, '*')
           win.postMessage({ channel: frameChannel, type: 've_set_tool', tool: veTool }, '*')
           win.postMessage(
             { channel: frameChannel, type: 've_set_pick_mode', enabled: Boolean(pickForChatActive && !visualEditMode && !isPresentMode) },
             '*',
           )
+        }
+      } else if (data.type === 've_define_focus') {
+        onDefineFocusControl?.(data.pf_id ? String(data.pf_id) : null)
+      } else if (data.type === 've_context_layers') {
+        if (!isPresentMode && Array.isArray(data.layers) && data.layers.length > 0) {
+          const rawLayers = data.layers as ContextLayerItem[]
+          const menuW = 224
+          const menuH = Math.min(280, rawLayers.length * 30 + 34)
+          const rawX = (Number(data.clientX) || 0) * scale
+          const rawY = (Number(data.clientY) || 0) * scale
+          const clampedX = Math.max(8, Math.min(Math.max(8, scaledW - menuW - 8), rawX))
+          const clampedY = Math.max(8, Math.min(Math.max(8, scaledH - menuH - 8), rawY))
+          setContextMenu({ x: Math.round(clampedX), y: Math.round(clampedY), layers: rawLayers })
         }
       } else if (data.type === 've_pick_element') {
         const picked: SelectedCanvasTarget = {
@@ -561,11 +618,15 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
     onCancelPickForChat,
     onTogglePickForChat,
     onIframeHotkey,
+    onDefineFocusControl,
     visualEditMode,
     veTool,
     pickForChatActive,
     isPresentMode,
     pendingPatches.length,
+    scale,
+    scaledW,
+    scaledH,
   ])
 
   useEffect(() => {
@@ -707,12 +768,6 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
     pingControl: (pfId: string) => {
       iframeRef.current?.contentWindow?.postMessage(
         { channel: frameChannel, type: 've_ping_id', pf_id: pfId },
-        '*',
-      )
-    },
-    convertControlRole: (pfId: string, targetRole: VisualRoleTarget) => {
-      iframeRef.current?.contentWindow?.postMessage(
-        { channel: frameChannel, type: 've_convert_role', pf_id: pfId, targetRole },
         '*',
       )
     },
@@ -1116,7 +1171,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
                 {([
                   { id: 'texture', label: '贴图' },
                   { id: 'button', label: '按钮' },
-                  { id: 'textbox', label: '文本框' },
+                  { id: 'textbox', label: '文本' },
                 ] as const).map((item) => {
                   const curRole: VisualRoleTarget = selectedEl.role || 'texture'
                   const activeRole = curRole === item.id
@@ -1338,7 +1393,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
             />
           </div>
 
-          {/* QoL-3.1: Unscaled Floating Micro-Toolbar near single selected element in Edit mode */}
+          {/* QoL-3.1: Unscaled Floating Micro-Toolbar near single selected element in Edit mode (Reset only) */}
           {visualEditMode &&
             !isPresentMode &&
             selectedList.length === 1 &&
@@ -1348,13 +1403,12 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
             !panDragging && (() => {
               const r = selectedEl.rect
               const rawCenterX = (r.x + r.w / 2) * scale
-              const clampedLeft = Math.max(115, Math.min(Math.max(115, scaledW - 115), rawCenterX))
-              const topAbove = r.y * scale - 40
+              const clampedLeft = Math.max(40, Math.min(Math.max(40, scaledW - 40), rawCenterX))
+              const topAbove = r.y * scale - 36
               const topPos =
                 topAbove < 8
-                  ? Math.min(Math.max(8, scaledH - 36), (r.y + r.h) * scale + 8)
+                  ? Math.min(Math.max(8, scaledH - 34), (r.y + r.h) * scale + 8)
                   : topAbove
-              const curRole: VisualRoleTarget = selectedEl.role || 'texture'
               return (
                 <div
                   style={{
@@ -1362,37 +1416,8 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
                     top: `${Math.round(topPos)}px`,
                   }}
                   onMouseDown={(e) => e.stopPropagation()}
-                  className="pf-popover absolute -translate-x-1/2 z-30 px-1.5 py-1 rounded-full border inline-flex items-center gap-1 text-[11px] shadow-xl backdrop-blur-md whitespace-nowrap"
+                  className="pf-popover absolute -translate-x-1/2 z-30 px-1.5 py-0.5 rounded-full border inline-flex items-center text-[11px] shadow-xl backdrop-blur-md whitespace-nowrap"
                 >
-                  <div className="pf-seg-track flex items-center p-0.5 rounded-full">
-                    {([
-                      { id: 'texture', label: '贴图' },
-                      { id: 'button', label: '按钮' },
-                      { id: 'textbox', label: '文本框' },
-                    ] as const).map((item) => {
-                      const activeRole = curRole === item.id
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => {
-                            if (!activeRole) {
-                              sendVeCommand('ve_convert_role', {
-                                pf_id: selectedEl.pf_id,
-                                targetRole: item.id,
-                              })
-                            }
-                          }}
-                          className={`px-2 py-0.5 text-[10px] rounded-full cursor-pointer transition ${
-                            activeRole ? 'pf-seg-active font-semibold' : 'pf-seg-idle'
-                          }`}
-                        >
-                          {item.label}
-                        </button>
-                      )
-                    })}
-                  </div>
-                  <span className="h-3.5 w-px" style={{ backgroundColor: 'var(--pf-border)' }} />
                   <button
                     type="button"
                     onClick={() => sendVeCommand('ve_reset_selected')}
@@ -1404,6 +1429,77 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
                 </div>
               )
             })()}
+
+          {/* Right-Click "Select Layer" Context Menu (Define & Edit modes) */}
+          {!isPresentMode && contextMenu && (
+            <div
+              style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+              onMouseDown={(e) => e.stopPropagation()}
+              className="pf-popover absolute z-40 w-56 rounded-xl border py-1.5 shadow-2xl text-xs"
+            >
+              <div
+                className="px-2.5 pb-1 mb-1 border-b text-[10px] font-semibold uppercase tracking-wider flex items-center justify-between"
+                style={{ borderColor: 'var(--pf-divider)', color: 'var(--pf-text-muted)' }}
+              >
+                <span>选择图层</span>
+                <span className="font-mono font-normal">{contextMenu.layers.length}</span>
+              </div>
+              <div className="max-h-60 overflow-y-auto px-1 space-y-0.5">
+                {contextMenu.layers.map((layer) => {
+                  const roleLabel =
+                    layer.role === 'button'
+                      ? '按钮'
+                      : layer.role === 'textbox'
+                        ? '文本'
+                        : layer.role === 'texture'
+                          ? '贴图'
+                          : '组件'
+                  const roleColor =
+                    layer.role === 'button'
+                      ? '#3b82f6'
+                      : layer.role === 'textbox'
+                        ? '#10b981'
+                        : layer.role === 'texture'
+                          ? '#f59e0b'
+                          : 'var(--pf-text-secondary)'
+                  return (
+                    <button
+                      key={layer.pf_id}
+                      type="button"
+                      onMouseEnter={() => sendVeCommand('ve_preview_hover_id', { pf_id: layer.pf_id })}
+                      onMouseLeave={() => sendVeCommand('ve_preview_hover_id', { pf_id: null })}
+                      onClick={() => {
+                        setContextMenu(null)
+                        sendVeCommand('ve_preview_hover_id', { pf_id: null })
+                        if (visualEditMode) {
+                          sendVeCommand('ve_focus_id', { pf_id: layer.pf_id })
+                        } else {
+                          onDefineFocusControl?.(layer.pf_id)
+                          sendVeCommand('ve_ping_id', { pf_id: layer.pf_id })
+                        }
+                      }}
+                      className="w-full px-2 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 hover:bg-[var(--pf-bg-card-hover)] transition cursor-pointer"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <span
+                          className="text-[9px] w-7 text-center py-0.5 rounded shrink-0 font-medium"
+                          style={{ backgroundColor: 'var(--pf-bg-subtle)', color: roleColor }}
+                        >
+                          {roleLabel}
+                        </span>
+                        <span className="text-[11px] truncate" style={{ color: 'var(--pf-text)' }}>
+                          {layer.label}
+                        </span>
+                      </div>
+                      <span className="text-[9px] font-mono shrink-0" style={{ color: 'var(--pf-text-muted)' }}>
+                        {layer.width}×{layer.height}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <div className="w-full max-w-2xl mx-auto space-y-5 py-4 overflow-y-auto max-h-full px-2">
