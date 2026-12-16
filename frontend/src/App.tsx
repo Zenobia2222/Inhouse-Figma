@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { Loader2, X } from 'lucide-react'
+import { motion } from 'framer-motion'
+import { GripVertical, Loader2, X } from 'lucide-react'
 import { api, ApiError, subscribeRunStream } from './api'
 import { ApiKeyModal } from './components/ApiKeyModal'
 import { ChatTracePane } from './components/ChatTracePane'
@@ -52,6 +53,50 @@ function pickDefaultPage(proj: Project | null, preferredPageId?: string | null):
     if (matched) return matched
   }
   return proj.pages.find((pg) => pg.page_type === 'screen') || proj.pages[0]
+}
+
+function ExitPresentationBubble({ onExit }: { onExit: () => void }) {
+  const [position, setPosition] = useState({ left: '100vw', top: '16px' })
+  const drag = useRef({ startX: 0, startY: 0, left: 0, top: 0, moved: false })
+
+  return (
+    <button
+      type="button"
+      aria-keyshortcuts="Escape"
+      title="点击退出演示（Esc），拖动可移动"
+      className="fixed z-50 flex h-11 w-28 touch-none select-none items-center justify-center gap-1.5 rounded-full border border-white/25 bg-slate-900/90 text-sm font-medium text-white shadow-lg cursor-grab active:cursor-grabbing hover:bg-slate-900 focus-visible:ring-2 focus-visible:ring-blue-500"
+      style={{
+        left: `clamp(0.5rem, ${position.left}, 100vw - 7.5rem)`,
+        top: `clamp(0.5rem, ${position.top}, 100dvh - 3.25rem)`,
+      }}
+      onPointerDown={event => {
+        if (!event.isPrimary || event.button !== 0) return
+        const { left, top } = event.currentTarget.getBoundingClientRect()
+        drag.current = { startX: event.clientX, startY: event.clientY, left, top, moved: false }
+        event.currentTarget.setPointerCapture(event.pointerId)
+      }}
+      onPointerMove={event => {
+        if (!event.isPrimary || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+        const state = drag.current
+        const deltaX = event.clientX - state.startX
+        const deltaY = event.clientY - state.startY
+        if (!state.moved && Math.hypot(deltaX, deltaY) < 5) return
+        state.moved = true
+        setPosition({ left: `${state.left + deltaX}px`, top: `${state.top + deltaY}px` })
+      }}
+      onPointerUp={event => {
+        if (!event.isPrimary || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+        const { startX, startY, moved } = drag.current
+        if (!moved && Math.hypot(event.clientX - startX, event.clientY - startY) < 5) onExit()
+      }}
+      onClick={event => {
+        if (event.detail === 0) onExit()
+      }}
+    >
+      <GripVertical className="size-4 text-slate-300" />
+      退出演示
+    </button>
+  )
 }
 
 export default function App() {
@@ -870,18 +915,19 @@ export default function App() {
       data-theme={shellTheme}
       className="pf-app h-screen w-screen overflow-hidden flex flex-col"
     >
-      {/* Present Mode: 16px top-edge hover hotzone to reveal Exit Present button */}
       {isPresentMode && (
-        <div className="fixed top-0 left-0 right-0 h-4 hover:h-14 z-50 group flex items-start justify-center">
-          <button
-            type="button"
-            onClick={() => applyWorkspaceMode(lastNonPresentMode)}
-            className="pf-popover mt-2 px-3.5 py-1.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 shadow-xl opacity-0 -translate-y-2 pointer-events-none group-hover:opacity-100 group-hover:translate-y-0 group-hover:pointer-events-auto transition-all cursor-pointer"
+        <>
+          <ExitPresentationBubble onExit={() => applyWorkspaceMode(lastNonPresentMode)} />
+          <motion.div
+            role="status"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: [0, 1, 1, 0] }}
+            transition={{ duration: 2, times: [0, 0.1, 0.8, 1] }}
+            className="pointer-events-none fixed bottom-8 left-1/2 z-40 -translate-x-1/2 whitespace-nowrap rounded-full bg-slate-900/90 px-4 py-2 text-sm text-white shadow-lg"
           >
-            <X className="w-3.5 h-3.5" />
-            <span>退出演示 (Esc)</span>
-          </button>
-        </div>
+            按 <kbd className="rounded border border-white/40 px-1.5">Esc</kbd> 退出演示模式
+          </motion.div>
+        </>
       )}
 
       {/* Minimal 44px Studio Top Bar (hidden in Present mode) */}
