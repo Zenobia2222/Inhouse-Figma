@@ -296,7 +296,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
         {probeBusy === `${target}-test` ? <Loader2 className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
         测试连通
       </button>
-      <p className="w-full text-[10px]" style={muted}>协议选择仅用于连通测试。{target === 'generation' ? '原型和 SFS 生成' : '拆图元识别'}仍需网关支持 Anthropic /v1/messages。</p>
+      <p className="w-full text-[10px]" style={muted}>协议选择仅用于连通测试。{target === 'generation' ? '原型生成和交互需求导出' : '拆图元识别'}仍需网关支持 Anthropic /v1/messages。</p>
     </div>
   )
 

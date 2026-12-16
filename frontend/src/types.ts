@@ -157,6 +157,7 @@ export type VisualRoleTarget = 'texture' | 'button' | 'textbox'
 
 export interface PageControlItem {
   pf_id: string
+  constraints?: string
   role: 'button' | 'textbox'
   label: string
   outer_html?: string
@@ -178,6 +179,8 @@ export interface VisualPatchOp {
 
 export interface SelectedCanvasTarget {
   pf_id: string
+  constraints?: string
+  logic?: string
   component_name: string
   tag: string
   role?: VisualRoleTarget
@@ -394,6 +397,7 @@ export interface SfsRunItem {
 
 export interface SfsDonePayload {
   run_id: string
+  source?: SfsSource
   status: SfsRunStatus
   markdown?: string | null
   warnings?: string[]

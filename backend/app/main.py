@@ -38,6 +38,7 @@ from app.auth import (
     set_session_cookie,
 )
 from app.config import settings
+from app.interaction_doc import OrganizeRequirements, RequirementSection, organize_requirements
 from app.crypto import decrypt_api_key, encrypt_api_key, mask_api_key
 from app.logging_setup import request_id_var, setup_logging, shutdown_logging
 from app.database import async_session_factory, get_db, init_db
@@ -2510,6 +2511,31 @@ async def create_page_run(
         select(Run).options(selectinload(Run.events)).where(Run.id == run.id)
     )
     return _serialize_run(res.scalar_one())
+
+
+@app.post("/api/pages/{page_id}/interaction-sections", response_model=list[RequirementSection])
+async def organize_page_requirements(
+    page_id: str,
+    body: OrganizeRequirements,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_page(db, page_id, user)
+    setting = await db.get(UserSetting, user.ldap_username)
+    key = _decrypt_main_key(setting)
+    if not key:
+        raise HTTPException(status_code=400, detail="请先配置模型密钥")
+    model = (setting.preferred_model if setting else None) or _effective_locked_model()
+    gateway = _resolve_gateway(setting)
+    await db.rollback()
+    try:
+        return await organize_requirements(body, gateway, model, key)
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        raise HTTPException(status_code=504, detail="AI 整理超时") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="模型服务暂时不可用") from exc
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise HTTPException(status_code=502, detail="AI 整理结果未通过完整性检查") from exc
 
 
 @app.post("/api/pages/{page_id}/sfs-runs", response_model=SfsRunOut, status_code=status.HTTP_202_ACCEPTED)

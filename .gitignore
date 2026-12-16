@@ -34,6 +34,9 @@ Thumbs.db
 # Design assets
 assets/local_assets/*
 
+#Design documents
+docs/*
+
 # Runtime logs (including daily rotated & error logs)
 *.log
 *.log.*

@@ -1236,13 +1236,13 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                     onClick={() => onGenerateSfsFromSelection(selectedCanvasTargets)}
                     title={
                       selectedCanvasTargets.length > 0
-                        ? `为画布已选的 ${selectedCanvasTargets.length} 个组件生成组件级 SFS 文档`
-                        : '先点选画布组件或在左侧引用控件，再生成组件级 SFS'
+                        ? `为画布已选的 ${selectedCanvasTargets.length} 个组件导出交互需求文档`
+                        : '先点选画布组件或在左侧引用控件，再导出交互需求'
                     }
                     className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
                   >
                     <FileText className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
-                    <span>SFS{selectedCanvasTargets.length > 0 ? ` (${selectedCanvasTargets.length})` : ''}</span>
+                    <span>导出交互需求{selectedCanvasTargets.length > 0 ? ` (${selectedCanvasTargets.length})` : ''}</span>
                   </button>
                 )}
               </div>

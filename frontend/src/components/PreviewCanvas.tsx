@@ -139,6 +139,8 @@ function injectRuntimeErrorMonitor(html: string, channel: string): string {
 
 interface SelectedVisualElement {
   pf_id: string
+  constraints?: string
+  logic?: string
   component_name?: string
   tag: string
   role?: VisualRoleTarget
@@ -625,6 +627,8 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
             text_preview: item.textPreview || '',
             outer_html: item.outer_html || '',
             data_action: item.data_action || '',
+            logic: item.logic,
+            constraints: item.constraints,
           })),
         )
         if (Array.isArray(data.patches)) {
@@ -1268,7 +1272,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
                 放弃 ({pendingPatches.length})
               </button>
             )}
-            <button
+            {onGenerateSfsFromSelection && <button
               type="button"
               disabled={selectedList.length === 0 || !onGenerateSfsFromSelection}
               onClick={() => {
@@ -1288,12 +1292,12 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
                   })),
                 )
               }}
-              title="为选中的组件生成组件级 SFS 文档（沿用正式 SFS 章节结构）"
+              title="导出交互需求文档"
               className="pf-btn px-2.5 py-1 text-[11px] font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer whitespace-nowrap"
             >
               <FileText className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-              生成 SFS ({selectedList.length})
-            </button>
+              导出交互需求 ({selectedList.length})
+            </button>}
             <button
               type="button"
               disabled={pendingPatches.length === 0 || savingPatches}

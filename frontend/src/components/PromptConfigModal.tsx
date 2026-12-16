@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { CheckCircle2, ClipboardList, FileText, Layers, Loader2, RotateCcw, Save, ShieldAlert, Sparkles, X } from 'lucide-react'
 import { api } from '../api'
+import { showLegacySfs } from '../documentFeatures'
 import type { HarnessSettings, SfsSkillMeta, UserApiKeyStatus } from '../types'
 
 const V0_DIRECT_PROMPT_STORAGE_KEY = 'protoforge_v0_direct_prompt_v1'
@@ -239,7 +240,7 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
                 提示词配置中心
               </h3>
               <p className="text-[11px]" style={{ color: 'var(--pf-text-muted)' }}>
-                独立管理 Demo 生成规则、V0 一键还原、拆图元与 SFS 生成规则；固定安全/契约段由后端锁定不可覆盖
+                独立管理 Demo 生成规则、V0 一键还原与拆图元规则。固定安全规则由后端锁定。
               </p>
             </div>
           </div>
@@ -261,7 +262,7 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
                 {tabBtn('gen', 'Demo 生成规则', <FileText className="w-3.5 h-3.5" />)}
                 {tabBtn('v0', 'V0 一键还原', <Sparkles className="w-3.5 h-3.5" />)}
                 {tabBtn('dc', '拆图元规则', <Layers className="w-3.5 h-3.5" />)}
-                {tabBtn('sfs', 'SFS 生成规则', <ClipboardList className="w-3.5 h-3.5" />)}
+                {showLegacySfs && tabBtn('sfs', 'SFS 生成规则', <ClipboardList className="w-3.5 h-3.5" />)}
               </div>
               <button
                 type="button"

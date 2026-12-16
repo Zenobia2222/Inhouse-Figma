@@ -421,6 +421,18 @@
   background: var(--pf-scroll-thumb-hover);
 }
 
+.requirements-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container (min-width: 760px) {
+  .requirements-layout {
+    grid-template-columns: minmax(260px, 30%) minmax(0, 1fr);
+    height: 100%;
+    min-height: 500px;
+  }
+}
+
 .sfs-markdown-preview {
   color: var(--pf-text);
   font-size: 13px;

@@ -17,6 +17,7 @@ from app.config import settings
 from app.crypto import decrypt_api_key
 from app.database import async_session_factory
 from app.harness import parse_harness
+from app.interaction_doc import interaction_prompt, render_interactions
 from app.models import ProjectPage, ProjectVersion, Run, SfsRun, SfsRunEvent, UserSetting, utcnow
 from app.runners import AgentRunContext, get_agent_runner
 from app.runners.base import CardStatus, CardType
@@ -163,7 +164,7 @@ class SfsManager:
     async def recover_orphaned_runs(self) -> None:
         async with async_session_factory() as db:
             await db.execute(update(SfsRun).where(SfsRun.status == "running").values(
-                status="failed", finished_at=utcnow(), error_message_safe="服务重启，SFS 任务已中断，请重新生成。",
+                status="failed", finished_at=utcnow(), error_message_safe="服务重启，文档任务已中断，请重新生成。",
             ))
             await db.commit()
 
@@ -243,14 +244,12 @@ class SfsManager:
                     html = recovered
                     rescued_from_page.append(pf_id)
             if not html:
-                continue
+                raise ValueError(f"第 {idx} 个控件未能读取，请刷新画布后重新选择。")
             if len(html.encode("utf-8")) > _MAX_FILE_SIZE:
                 raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=f"选中对象 {idx} 的 DOM 片段过大")
             name = f"target-{idx}.html"
             (selection_dir / name).write_text(html, encoding="utf-8")
             entries.append({"path": f"selection/{name}", "bytes": len(html.encode("utf-8")), "component": (tc.get("component_name") or pf_id or f"对象{idx}").strip()[:60], "pf_id": pf_id})
-        if not entries:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="选中对象缺少 DOM 片段，请重新选中后再试")
         # Mount the full page as input/index.html (if available) so interaction handlers
         # are traceable; extract_html_facts.py also scans it for the actions object.
         page_bytes = 0
@@ -347,7 +346,7 @@ class SfsManager:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="API_KEY_REQUIRED: 请先配置个人 API Key")
         else:
             api_key = settings.llm_api_key
-        run = SfsRun(project_id=project_id, page_id=page.id, user_ldap=user_ldap, source=source, version_num=selected_version, include_session=include_session, instruction=instruction.strip())
+        run = SfsRun(project_id=project_id, page_id=page.id, user_ldap=user_ldap, source=source, version_num=selected_version, include_session=include_session and source != "selection", instruction=instruction.strip())
         db.add(run)
         await db.commit()
         run = await self.get_run(db, user_ldap, run.id)
@@ -371,14 +370,14 @@ class SfsManager:
         markdown = None
         warnings: list[str] = []
         is_selection = source == "selection"
+        document = "交互需求文档" if is_selection else "SFS"
         logger.info(
             "SFS run started: run_id=%s project_id=%s page_id=%s source=%s targets=%d",
             run_id, project_id, run.page_id, source, len(targets),
         )
         try:
             harness = parse_harness(setting.harness_json if setting else None)
-            source_skill = skill_override or harness.sfs_skill
-            sfs_extra_prompt = harness.sfs_extra_prompt
+            source_skill = "interaction" if is_selection else (skill_override or harness.sfs_skill)
             root = get_project_sfs_dir(user_ldap, project_id, run_id)
             input_root = root / "input"
             scope = f"版本 V{run.version_num}" if run.version_num else f"上传文件 {len(files)} 个"
@@ -405,13 +404,13 @@ class SfsManager:
             session_summary = await self._session_summary(project_id, run.page_id, user_ldap) if include_session else "本次未纳入聊天 session。"
             manifest = {"source": source, "page_id": run.page_id, "version_num": run.version_num, "skill": source_skill, **input_manifest, "session_summary": session_summary}
             (root / "session-summary.json").write_text(json.dumps({"included": include_session, "summary": session_summary}, ensure_ascii=False, indent=2), encoding="utf-8")
-            skill_path = _skill_path(source_skill, user_ldap)
-            skill = skill_path.read_text(encoding="utf-8")
-            # zh skill keeps its fixed template; v12 skill carries its own skeleton in prose.
-            template_block = _TEMPLATE_PATH.read_text(encoding='utf-8') if source_skill == "zh" else ""
-            if template_block:
-                skill = skill + "\n\n【输出模板（章节顺序、表头、列数不得改变；无内容的章节写“待确认”，不得删除）】\n" + template_block
-            prompt = self._prompt(root, skill, facts, manifest, include_session, instruction, targets or [] if is_selection else None, extra_prompt=sfs_extra_prompt, frozen_contract=SFS_FROZEN_CONTRACT, scope_mode="selection" if is_selection else None)
+            if is_selection:
+                prompt = interaction_prompt(root, instruction)
+            else:
+                skill = _skill_path(source_skill, user_ldap).read_text(encoding="utf-8")
+                if source_skill == "zh":
+                    skill += "\n\n【输出模板（章节顺序、表头、列数不得改变；无内容的章节写“待确认”，不得删除）】\n" + _TEMPLATE_PATH.read_text(encoding="utf-8")
+                prompt = self._prompt(root, skill, facts, manifest, include_session, instruction, harness.sfs_extra_prompt, SFS_FROZEN_CONTRACT)
             user_home = Path(settings.cc_home_root) / user_ldap
             user_home.mkdir(parents=True, exist_ok=True)
             model = (setting.preferred_model if setting and setting.preferred_model else settings.locked_model_id).strip()
@@ -424,44 +423,21 @@ class SfsManager:
                 timeout_seconds=min(harness.gen_timeout_seconds, settings.run_timeout_seconds),
                 user_home_dir=user_home, task_kind="sfs",
             )
-            await self._emit(run_id, "read", "success", f"已加载 SFS 模板 {source_skill}",
-                             f"{'已纳入当前页面会话摘要' if include_session else '未使用会话'} · 模型 {model} · 调用超时 {ctx.timeout_seconds} 秒")
+            await self._emit(run_id, "read", "success", "已加载交互需求文档规则" if is_selection else f"已加载 SFS 模板 {source_skill}",
+                             f"模型 {model} · 调用超时 {ctx.timeout_seconds} 秒")
             runner = get_agent_runner("cc_cli")
             await asyncio.wait_for(runner.run(ctx, lambda card, state, title, detail, duration: self._emit(run_id, card, state, title, detail, duration)), timeout=ctx.timeout_seconds)
-            await self._emit(run_id, "validate", "running", "正在校验草稿章节及动作覆盖情况")
-            output = root / "SFS-draft.md"
-            if not output.exists():
-                raise ValueError("模型未生成 SFS-draft.md")
-            markdown = output.read_text(encoding="utf-8", errors="replace")
-            warnings.append(f"草稿已生成，共 {len(markdown)} 字符")
-            top = [line[2:].strip() for line in markdown.splitlines() if line.startswith("# ")]
-            top = [re.sub(r"^\d+[.\s]*", "", h) for h in top]
-            required = _TOP_LEVEL_ORDER[source_skill]
-            missing = [name for name in required if not any(name in h for h in top)]
-            positions = [next((i for i, h in enumerate(top) if name in h), None) for name in required]
-            present = [pos for pos in positions if pos is not None]
-            if present != sorted(present):
-                missing.append("章节顺序错误")
-            if missing and is_selection:
-                # Component-level SFS: incomplete template sections are expected (e.g. a single
-                # button has no control strategy). Downgrade to warning instead of hard failure.
-                warnings.append("组件级 SFS 缺少章节：" + "、".join(missing))
-                missing = []
-            if missing:
-                warnings.append("缺少必要章节：" + "、".join(missing))
-                raise ValueError("SFS 草稿缺少必要章节：" + "、".join(missing))
-            actions = facts.get("action_names") or []
+            await self._emit(run_id, "validate", "running", "正在整理模块和交互行为" if is_selection else "正在校验草稿章节及动作覆盖情况")
             if is_selection:
-                # Only enforce coverage for actions that appear inside the selected fragments.
-                selection_blob = "\n".join((tc.get("outer_html") or "") for tc in (targets or []))
-                actions = [name for name in actions if name in selection_blob] if selection_blob else []
-            uncovered = [name for name in actions if name not in markdown]
-            if actions:
-                warnings.append(f"动作覆盖 {len(actions) - len(uncovered)}/{len(actions)}")
-            if uncovered:
-                warnings.append("未覆盖动作：" + "、".join(uncovered))
-                markdown += "\n\n## 待确认：未覆盖的交互动作\n\n" + "\n".join(f"- `{name}`：源码中存在该动作，草稿未描述，需人工补充或确认。" for name in uncovered) + "\n"
-            await self._emit(run_id, "validate", "success", "SFS 草稿校验通过", f"已生成 {len(markdown)} 字符 Markdown，{'存在未覆盖动作' if uncovered else '动作全部覆盖'}")
+                output = root / "interactions.json"
+                if not output.is_file():
+                    raise ValueError("模型未生成交互逻辑数据")
+                markdown = render_interactions(output.read_text(encoding="utf-8"), run.version_num)
+                atomic_write_text(root / "交互需求文档.md", markdown)
+                detail = f"已生成 {len(markdown)} 字符 Markdown"
+            else:
+                markdown, detail = self._read_sfs(root, source_skill, facts, warnings)
+            await self._emit(run_id, "validate", "success", f"{document}生成完成", detail)
             async with async_session_factory() as db:
                 await db.execute(update(SfsRun).where(SfsRun.id == run_id).values(facts_json=json.dumps(facts, ensure_ascii=False), manifest_json=json.dumps(manifest, ensure_ascii=False)))
                 await db.commit()
@@ -469,26 +445,51 @@ class SfsManager:
             logger.info("SFS run finished: run_id=%s page_id=%s status=%s", run_id, run.page_id, final_status)
         except asyncio.CancelledError:
             final_status = "cancelled"
-            error = "SFS 任务已被中止"
+            error = f"{document}任务已被中止"
             logger.info("SFS run cancelled: run_id=%s page_id=%s", run_id, run.page_id)
         except Exception as exc:
             if isinstance(exc, asyncio.TimeoutError):
-                error = "SFS 模型调用超时，任务已终止，请稍后重试。"
+                error = f"{document}模型调用超时，任务已终止，请稍后重试。"
             elif "gateway_concurrency_limit" in str(exc):
                 error = "模型网关已达到账号并发上限（HTTP 429），请等待其他任务结束后重试。"
             else:
                 error = humanize_error(exc)
             logger.exception("SFS run failed: run_id=%s page_id=%s error=%s", run_id, run.page_id, error)
-            await self._emit(run_id, "validate", "error", "SFS 生成失败", error)
+            await self._emit(run_id, "validate", "error", f"{document}生成失败", error)
         finally:
             async with async_session_factory() as db:
                 await db.execute(update(SfsRun).where(SfsRun.id == run_id).values(status=final_status, error_message_safe=error, finished_at=utcnow(), markdown=markdown, warnings_json=json.dumps(warnings, ensure_ascii=False)))
                 await db.commit()
-            self.bus.publish(run_id, {"event": "done", "data": {"run_id": run_id, "status": final_status, "markdown": markdown, "warnings": warnings, "error_message_safe": error}})
+            self.bus.publish(run_id, {"event": "done", "data": {"run_id": run_id, "source": source, "status": final_status, "markdown": markdown, "warnings": warnings, "error_message_safe": error}})
             self.bus.publish(run_id, None)
             self.tasks.pop(run_id, None)
             self._seq.pop(run_id, None)
             self._locks.pop(run_id, None)
+
+    @staticmethod
+    def _read_sfs(root: Path, source_skill: str, facts: dict, warnings: list[str]) -> tuple[str, str]:
+        output = root / "SFS-draft.md"
+        if not output.exists():
+            raise ValueError("模型未生成 SFS-draft.md")
+        markdown = output.read_text(encoding="utf-8", errors="replace")
+        warnings.append(f"草稿已生成，共 {len(markdown)} 字符")
+        headings = [re.sub(r"^\d+[.\s]*", "", line[2:].strip()) for line in markdown.splitlines() if line.startswith("# ")]
+        required = _TOP_LEVEL_ORDER[source_skill]
+        missing = [name for name in required if not any(name in heading for heading in headings)]
+        positions = [next(idx for idx, heading in enumerate(headings) if name in heading) for name in required if name not in missing]
+        if positions != sorted(positions):
+            missing.append("章节顺序错误")
+        if missing:
+            warnings.append("缺少必要章节：" + "、".join(missing))
+            raise ValueError("SFS 草稿缺少必要章节：" + "、".join(missing))
+        actions = facts.get("action_names") or []
+        uncovered = [name for name in actions if name not in markdown]
+        if actions:
+            warnings.append(f"动作覆盖 {len(actions) - len(uncovered)}/{len(actions)}")
+        if uncovered:
+            warnings.append("未覆盖动作：" + "、".join(uncovered))
+            markdown += "\n\n## 待确认：未覆盖的交互动作\n\n" + "\n".join(f"- `{name}`：源码中存在该动作，草稿未描述，需人工补充或确认。" for name in uncovered) + "\n"
+        return markdown, f"已生成 {len(markdown)} 字符 Markdown，{'存在未覆盖动作' if uncovered else '动作全部覆盖'}"
 
     @staticmethod
     async def _session_summary(project_id: str, page_id: Optional[str], user_ldap: str) -> str:
@@ -509,38 +510,8 @@ class SfsManager:
         return "以下为当前页面最近已完成的聊天任务（仅提示词摘要，未包含模型原始输出或内部会话文件）：\n" + "\n".join(lines)
 
     @staticmethod
-    def _prompt(root: Path, skill: str, facts: dict, manifest: dict, include_session: bool, instruction: str, targets: Optional[list[dict]] = None, extra_prompt: str = "", frozen_contract: str = "", scope_mode: Optional[str] = None) -> str:
+    def _prompt(root: Path, skill: str, facts: dict, manifest: dict, include_session: bool, instruction: str, extra_prompt: str, frozen_contract: str) -> str:
         scope_block = ""
-        if scope_mode == "selection" and targets:
-            target_lines = []
-            for idx, tc in enumerate(targets, start=1):
-                cname = (tc.get("component_name") or tc.get("pf_id") or f"对象{idx}").strip()
-                meta_parts = []
-                if tc.get("tag"):
-                    meta_parts.append(f"<{tc.get('tag')}>")
-                if tc.get("pf_id"):
-                    meta_parts.append(f"锚点 data-pf-id=\"{tc.get('pf_id')}\"")
-                if tc.get("data_action"):
-                    meta_parts.append(f"data-action={tc.get('data_action')}")
-                if tc.get("width") and tc.get("height"):
-                    meta_parts.append(f"{tc.get('width')}×{tc.get('height')}px")
-                txt = (tc.get("text_preview") or "").strip()
-                if txt:
-                    meta_parts.append(f"当前文案「{txt[:80]}」")
-                target_lines.append(f"- 对象 {idx}：「{cname}」（{' | '.join(meta_parts) or '无额外元数据'}），完整 DOM 片段见 input/selection/target-{idx}.html")
-            scope_block = (
-                "\n\n【本次作用域（组件级 SFS）】\n"
-                "用户只选择了画布上的以下组件，本文档是**组件级 SFS**：\n"
-                + "\n".join(target_lines)
-                + "\n\n作用域硬性规则：\n"
-                "1. 功能清单、界面交互、字段资源等所有章节只描述上述选中对象本身及其直接子元素的**业务行为**；未选中的页面区域一律不写。\n"
-                "2. 【交互闭环追踪（最重要）】input/index.html 是选中对象所在的完整页面源码。对选中对象的每个 data-action，**必须先在整页源码中 Grep/Read 找到其处理函数**（通常在 `const actions = {` 对象或 addEventListener 绑定中），据此写出点击后的真实业务后果：打开哪个弹窗/界面（如 openEditor → 打开「规则配置」编辑器）、触发什么状态变化、是否有 toast/确认框、置灰条件是什么。**严禁在未查证处理函数的情况下写「无源码证据」「无法确认」**——查了但函数确实不存在时才允许写待确认。\n"
-                "3. 与选中对象直接相关的下游反馈（弹窗、状态变化）若有源码证据，正常描述并标注证据来自整页源码；仅当弹窗内部结构复杂时才简要概括其用途，不展开未选中区域的细节。\n"
-                "4. 空章节的处理：选中对象不涉及的章节（如控制策略、数据埋点），写「本次选择范围不涉及」而不是「待确认」。\n"
-                "5. 事实来源优先级：处理函数源码（input/index.html）> input/selection/ 下的 DOM 片段 > static-facts.json。\n"
-                "6. data-action 必须翻译为业务语义（推断需标注），不得出现「触发名为 xxx 的动作」这类字面转述。\n"
-                "7. 【正文纯净度】正文中严禁出现任何代码标识符与实现细节：data-action、data-pf-id、class 名、HTML 标签结构、aria-* 属性名、id、maxlength、JSON 字段名（如 actions_object_lines）等一律不得出现。用户可见文案（按钮文字、提示语、title 悬停文案）必须写，但以「按钮文案为『将当前检查保存为自动加载规则』」的形式呈现，不标注其属性来源。控件描述只写：是什么控件、显示什么、点击/输入后发生什么、什么条件下置灰。\n"
-            )
         extra_block = f"\n\n【用户自定义 SFS 生成规则（业务补充，与冻结契约冲突时以冻结契约为准）】\n{extra_prompt}\n" if (extra_prompt or "").strip() else ""
         frozen_block = f"\n\n{frozen_contract}\n" if (frozen_contract or "").strip() else ""
         return f"""你负责生成一份真实可审查的中文案例格式 SFS 文档，不是固定模板演示。\n\n必须先读取：\n- {root / 'input-manifest.json'}\n- {root / 'static-facts.json'}\n- {root / 'input'} 下完整 HTML/资源\n- {root / 'session-summary.json'}\n{scope_block}\n必须把最终文档写入：{root / 'SFS-draft.md'}。不得修改 input 目录，不得读取 .context/sessions，不得虚构源码没有证据的业务规则、接口、权限或临床结论。\n\n中文 Skill 规范（本文件的纪律与骨架优先级最高）：\n{skill}\n{extra_block}{frozen_block}\n静态事实摘要（不含源码）：\n{json.dumps({k: v for k, v in facts.items() if k != 'actions_source'}, ensure_ascii=False, indent=2)}\n\n动作处理源码（actions 对象，每个动作都必须在草稿中有对应业务描述或列入待确认）：\n{facts.get('actions_source', '')}\n\n输入清单：\n{json.dumps(manifest, ensure_ascii=False, indent=2)}\n\n会话是否纳入：{include_session}\n会话摘要（来自 session-summary.json，仅作上下文线索，需标注为上下文而非已实现事实）：\n{manifest.get('session_summary', '本次未纳入')}\n补充说明：{instruction or '无'}\n\n输出必须使用简体中文并贴近真实案例 SFS 的章节/表格格式，区分 Demo 已实现、Demo 模拟、上下文线索、推断和待确认；完成写入后停止。"""
@@ -566,7 +537,7 @@ class SfsManager:
                     last = max(last, row.seq)
                     yield {"event": "trace", "data": row.payload_json}
                 if run.status != "running":
-                    yield {"event": "done", "data": json.dumps({"run_id": run.id, "status": run.status, "markdown": run.markdown, "warnings": json.loads(run.warnings_json or "[]"), "error_message_safe": run.error_message_safe}, ensure_ascii=False)}
+                    yield {"event": "done", "data": json.dumps({"run_id": run.id, "source": run.source, "status": run.status, "markdown": run.markdown, "warnings": json.loads(run.warnings_json or "[]"), "error_message_safe": run.error_message_safe}, ensure_ascii=False)}
                     return
             while True:
                 try:
@@ -577,9 +548,9 @@ class SfsManager:
                         async with async_session_factory() as db:
                             saved = await db.get(SfsRun, run_id)
                             if saved and saved.status != "running":
-                                yield {"event": "done", "data": json.dumps({"run_id": run_id, "status": saved.status, "markdown": saved.markdown, "warnings": json.loads(saved.warnings_json or "[]"), "error_message_safe": saved.error_message_safe}, ensure_ascii=False)}
+                                yield {"event": "done", "data": json.dumps({"run_id": run_id, "source": saved.source, "status": saved.status, "markdown": saved.markdown, "warnings": json.loads(saved.warnings_json or "[]"), "error_message_safe": saved.error_message_safe}, ensure_ascii=False)}
                             else:
-                                yield {"event": "done", "data": json.dumps({"run_id": run_id, "status": "failed", "error_message_safe": "未找到运行中的 SFS 任务，请重新生成。"}, ensure_ascii=False)}
+                                yield {"event": "done", "data": json.dumps({"run_id": run_id, "status": "failed", "error_message_safe": "未找到运行中的文档任务，请重新生成。"}, ensure_ascii=False)}
                         return
                     yield {"event": "ping", "data": json.dumps({"ts": datetime.now(timezone.utc).isoformat()})}
                     continue

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { showLegacySfs } from '../documentFeatures'
 import {
   FileText,
   FileUp,
@@ -337,7 +338,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           导入 HTML
         </button>
 
-        <button
+        {showLegacySfs && <button
           type="button"
           disabled={!activeProject || isActiveBusy}
           onClick={onOpenSfsGenerator}
@@ -346,7 +347,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <FileText className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
           生成 SFS
-        </button>
+        </button>}
 
         <span className="h-4 w-px hidden md:block" style={{ backgroundColor: 'var(--pf-border)' }} />
 
@@ -442,7 +443,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <FileUp className="w-3.5 h-3.5" />
                 导入 HTML
               </button>
-              <button
+              {showLegacySfs && <button
                 type="button"
                 disabled={!activeProject || isActiveBusy}
                 onClick={() => {
@@ -453,7 +454,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               >
                 <FileText className="w-3.5 h-3.5" />
                 生成 SFS
-              </button>
+              </button>}
             </div>
           )}
         </div>

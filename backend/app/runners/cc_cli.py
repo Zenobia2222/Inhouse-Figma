@@ -543,7 +543,7 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
                     if is_err:
                         result_error_msg = res_text or "Claude Code 返回执行错误"
                     if ctx.task_kind == "sfs" and not is_err:
-                        await emit("thinking", "success", "模型调用结束", "准备读取并校验 SFS 草稿", elapsed)
+                        await emit("thinking", "success", "模型调用结束", "准备读取并校验生成结果", elapsed)
                         continue
                     await emit(
                         "thinking",

@@ -1,3 +1,4 @@
+import type { RequirementRule, RequirementSection } from './utils/interactionRequirements'
 import type {
   CroppedAssetOut,
   DeconstructCropOut,
@@ -107,6 +108,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  organizeRequirements: (pageId: string, rules: RequirementRule[], instruction: string, signal: AbortSignal) =>
+    request<RequirementSection[]>(`/api/pages/${pageId}/interaction-sections`, {
+      method: 'POST', body: JSON.stringify({ rules, instruction }), signal,
+    }),
   // Auth
   login: (username: string, password: string) =>
     request<UserInfo>('/api/auth/login', {

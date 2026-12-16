@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Literal, Optional
+from pydantic import PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -89,6 +90,7 @@ class Settings(BaseSettings):
 
     # Concurrency & Safety Controls
     run_timeout_seconds: int = 600
+    interaction_summary_timeout_seconds: PositiveInt = 90
     deconstruct_timeout_seconds: int = 600
     log_level: str = "INFO"
     log_file: Optional[str] = None

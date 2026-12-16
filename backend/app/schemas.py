@@ -407,7 +407,7 @@ class SfsRunCreate(BaseModel):
     version_num: Optional[int] = Field(default=None, ge=1)
     include_session: bool = False
     instruction: str = Field(default="", max_length=4000)
-    targets: list[TargetComponentIn] = Field(default_factory=list, max_length=50)
+    targets: list[TargetComponentIn] = Field(default_factory=list, max_length=500)
     # Per-run skill override: "v12" (business-clarity style) or "zh" (fixed template).
     # None = use the user's harness default (sfs_skill).
     skill_override: Optional[Literal["v12", "zh"]] = None

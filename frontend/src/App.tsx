@@ -7,6 +7,7 @@ import { DesignDeconstructModal } from './components/DesignDeconstructModal'
 import { ElementLibraryModal } from './components/ElementLibraryModal'
 import { ImportHtmlModal } from './components/ImportHtmlModal'
 import { SfsGeneratorModal } from './components/SfsGeneratorModal'
+import { showLegacySfs } from './documentFeatures'
 import { HtmlStudioHost } from './components/HtmlStudioHost'
 import { LoginPage } from './components/LoginPage'
 import { PreviewCanvas, type PreviewCanvasHandle } from './components/PreviewCanvas'
@@ -925,6 +926,8 @@ export default function App() {
             activePage={activePage}
             workspaceMode={workspaceMode}
             pageControls={pageControls}
+            onExportRequirements={activePage && selectedVersion && (pageControls.length || selectedCanvasTargets.length)
+              ? () => setSfsTargets(selectedCanvasTargets) : undefined}
             selectedControlId={
               workspaceMode === 'edit'
                 ? (selectedCanvasTargets.length === 1 ? selectedCanvasTargets[0].pf_id : null)
@@ -1009,7 +1012,7 @@ export default function App() {
               onSelectedTargetsChange={setSelectedCanvasTargets}
               onPageControlsChange={setPageControls}
               onDefineFocusControl={setDefineFocusedControlId}
-              onGenerateSfsFromSelection={setSfsTargets}
+              onGenerateSfsFromSelection={showLegacySfs ? setSfsTargets : undefined}
               deselectTargetSignal={deselectTargetSignal}
               pickForChatActive={pickForChatActive}
               onPickElementForChat={(target, shiftKey) => {
@@ -1076,7 +1079,7 @@ export default function App() {
                   attachedElements={attachedElements}
                   attachedPrivateAssets={attachedPrivateAssets}
                   selectedCanvasTargets={selectedCanvasTargets}
-                  onGenerateSfsFromSelection={setSfsTargets}
+                  onGenerateSfsFromSelection={showLegacySfs ? setSfsTargets : undefined}
                   referenceImageUrl={referenceImage?.url ?? null}
                   projectDesigns={projectDesigns}
                   selectedDesignIds={selectedDesignIds}
@@ -1336,9 +1339,9 @@ export default function App() {
           versions={versions}
           selectedVersion={selectedVersion}
           initialTargets={sfsTargets}
+          pageControls={pageControls}
           defaultSkill={byokStatus?.harness?.sfs_skill}
           previewHtml={previewHtml}
-          runs={runs}
           onClose={() => setSfsTargets(null)}
         />
       )}

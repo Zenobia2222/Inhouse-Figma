@@ -3,6 +3,7 @@ import { api } from '../api'
 import type { HtmlStateGraph, HtmlStateSnapshot, HtmlElementObject } from '../types'
 import { elementKey, elementLabel } from '../utils/elementKey'
 import { SfsDraftPanel } from './SfsDraftPanel'
+import { showLegacySfs } from '../documentFeatures'
 import { AnalysisPanel } from './AnalysisPanel'
 import { v6Signature, type V6ScreenInput } from '../utils/v6Signature'
 
@@ -273,12 +274,12 @@ export function HtmlStudio({ pageId, versionNum, entry }: Props) {
           getDocument={() => frameRef.current?.contentDocument ?? null}
           onLockCandidate={(c) => setPicked({ key: c.key, label: c.label, action: c.action })}
         />
-        <SfsDraftPanel
+        {showLegacySfs && <SfsDraftPanel
           pageId={pageId}
           versionNum={versionNum}
           selectedIds={[...selectedIds]}
           screens={boundScreens}
-        />
+        />}
       </aside>
     </div>
   )

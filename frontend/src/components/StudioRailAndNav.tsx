@@ -14,25 +14,7 @@ import {
 } from 'lucide-react'
 import type { PageControlItem, Project, ProjectPage, WorkspaceMode } from '../types'
 
-interface LogicRuleItem {
-  trigger: string | null
-  detail: string
-}
-
-function parseControlLogic(raw?: string): LogicRuleItem[] {
-  if (!raw || !raw.trim()) return []
-  return raw
-    .split('|')
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((seg) => {
-      const m = seg.match(/^([^:：]{1,12})[:：]\s*(.+)$/)
-      if (m) {
-        return { trigger: m[1].trim(), detail: m[2].trim() }
-      }
-      return { trigger: null, detail: seg }
-    })
-}
+import { parseControlLogic, type LogicRuleItem } from '../utils/interactionRequirements'
 
 function getTriggerBadgeStyle(trigger: string): React.CSSProperties {
   if (/^(点击|双击|回车|输入|联动)/.test(trigger)) {
@@ -62,6 +44,7 @@ interface ProjectSidebarProps {
   activePage: ProjectPage | null
   workspaceMode: WorkspaceMode
   pageControls: PageControlItem[]
+  onExportRequirements?: () => void
   selectedControlId: string | null
   referencedControlIds: string[]
   onFocusControl: (pfId: string) => void
@@ -85,6 +68,7 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
   activePage,
   workspaceMode,
   pageControls,
+  onExportRequirements,
   selectedControlId,
   referencedControlIds,
   onFocusControl,
@@ -218,6 +202,15 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
     setRenamingPageId(null)
   }
 
+  const exportButton = (
+    <button type="button" onClick={onExportRequirements} disabled={!onExportRequirements}
+      title={onExportRequirements ? '导出交互需求文档' : '当前页面没有可导出的控件'}
+      className="shrink-0 whitespace-nowrap rounded-md px-1.5 py-1 text-[11px] font-medium cursor-pointer hover:brightness-95 disabled:opacity-45 disabled:cursor-not-allowed"
+      style={{ color: 'var(--pf-accent-text)', backgroundColor: 'var(--pf-accent-soft)' }}>
+      导出交互需求
+    </button>
+  )
+
   if (workspaceMode === 'edit') {
     const activePages = activeProject?.pages || []
     const buttonCount = pageControls.filter((c) => c.role === 'button').length
@@ -300,12 +293,13 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
         {/* Bottom Section (>= 70% height): Flat Control List (Buttons & Textboxes ONLY) */}
         <div className="flex-1 min-h-0 flex flex-col">
           <div
-            className="h-9 px-3 border-b flex items-center justify-between gap-2 shrink-0"
+            className="min-h-9 px-2 border-b flex flex-wrap items-center justify-between gap-1 shrink-0"
             style={{ borderColor: 'var(--pf-divider)' }}
           >
             <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--pf-text-muted)' }}>
               页面控件 ({pageControls.length})
             </span>
+            {exportButton}
             <span className="text-[10px] font-mono" style={{ color: 'var(--pf-text-muted)' }}>
               按钮 {buttonCount} · 文本 {textboxCount}
             </span>
@@ -850,12 +844,13 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
       {/* Bottom Section (Define Mode): Flat Current-Page Controls with Ping + Reference to Chat */}
       <div className="flex-1 min-h-0 flex flex-col">
         <div
-          className="h-9 px-3 border-b flex items-center justify-between gap-2 shrink-0"
+          className="min-h-9 px-2 border-b flex flex-wrap items-center justify-between gap-1 shrink-0"
           style={{ borderColor: 'var(--pf-divider)' }}
         >
           <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--pf-text-muted)' }}>
             本页控件 ({pageControls.length})
           </span>
+          {exportButton}
           <span className="text-[10px] font-mono" style={{ color: 'var(--pf-text-muted)' }}>
             按钮 {defineButtonCount} · 文本 {defineTextboxCount}
           </span>

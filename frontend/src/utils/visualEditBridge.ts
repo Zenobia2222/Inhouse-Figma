@@ -287,6 +287,27 @@ function getControlLabel(el, pfId){
   return pfId;
 }
 
+function readControlConstraints(node){
+  var constraints = [];
+  if(node.matches(':disabled')) constraints.push('禁用态: 当前不可操作。');
+  if(node.readOnly) constraints.push('只读: 当前内容不可修改。');
+  if(node.required && node.willValidate) constraints.push('必填: 该项为必填项。');
+  if(node.maxLength >= 0 && node.matches('textarea,input[type="text"],input:not([type]),input[type="search"],input[type="tel"],input[type="url"],input[type="email"],input[type="password"]')){
+    constraints.push('输入限制: 最多输入' + node.maxLength + '个字符。');
+  }
+  return constraints.join(' | ');
+}
+
+function readControlLogic(node){
+  var rawLogic = (node.getAttribute('data-pf-logic') || '').trim();
+  for(var ci = 0; !rawLogic && ci < node.children.length; ci++){
+    rawLogic = (node.children[ci].getAttribute('data-pf-logic') || '').trim();
+  }
+  if(rawLogic) return rawLogic.slice(0, 600);
+  var title = (node.getAttribute('title') || '').trim();
+  return title ? '悬停: ' + title.slice(0, 200) : undefined;
+}
+
 function scanPageControls(){
   if(!document.body) return [];
   var out = [];
@@ -307,30 +328,14 @@ function scanPageControls(){
         pfId = 'pf_dyn_' + dynCounter;
         node.setAttribute('data-pf-id', pfId);
       }
-      var rawLogic = (node.getAttribute && node.getAttribute('data-pf-logic')) || '';
-      if(!rawLogic.trim() && node.children && node.children.length > 0){
-        for(var ci = 0; ci < node.children.length; ci++){
-          var childLogic = (node.children[ci].getAttribute && node.children[ci].getAttribute('data-pf-logic')) || '';
-          if(childLogic.trim()){
-            rawLogic = childLogic;
-            break;
-          }
-        }
-      }
-      var logicText = rawLogic.trim().slice(0, 600);
-      if(!logicText){
-        var titleFallback = (node.getAttribute && node.getAttribute('title')) || '';
-        if(titleFallback.trim()){
-          logicText = '悬停: ' + titleFallback.trim().slice(0, 200);
-        }
-      }
       out.push({
         pf_id: pfId,
         role: role,
         label: getControlLabel(node, pfId),
         outer_html: (node.outerHTML || '').slice(0, 12000),
         data_action: (node.getAttribute && node.getAttribute('data-action')) || '',
-        logic: logicText || undefined
+        logic: readControlLogic(node),
+        constraints: readControlConstraints(node)
       });
       // Atomic swallow rule: stop recursing into children once a control node is matched
       return;
@@ -727,6 +732,8 @@ function serializeEl(el){
     canMoveNext: idx >= 0 && idx < siblings.length - 1,
     textPreview: (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 60),
     outer_html: outer,
+    logic: readControlLogic(el),
+    constraints: readControlConstraints(el),
     data_action: el.getAttribute('data-action') || ''
   };
 }
