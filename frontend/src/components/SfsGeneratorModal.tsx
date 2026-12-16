@@ -183,32 +183,17 @@ export const SfsGeneratorModal: React.FC<SfsGeneratorModalProps> = ({
   const [version, setVersion] = useState(selectedVersion ?? currentVersion)
   const [instruction, setInstruction] = useState('')
   const [snapshot, setSnapshot] = useState<ImportedSnapshot | null>(null)
-  const [controls] = useState(() => {
-    const byId = new Map<string, PageControlItem>()
-    for (const control of pageControls) {
-      byId.set(control.pf_id, control)
-    }
-    for (const target of initialTargets ?? []) {
-      if (!byId.has(target.pf_id)) {
-        byId.set(target.pf_id, {
-          pf_id: target.pf_id, label: target.component_name || target.text_preview || target.tag,
-          role: target.role === 'textbox' ? 'textbox' : 'button', logic: target.logic,
-          constraints: target.constraints,
-        })
-      }
-    }
-    return [...byId.values()].map(control => {
-      const primary = parseControlLogic(control.logic)
-      const constraints = parseControlLogic(control.constraints).filter(extra => !primary.some(rule => rule.trigger === extra.trigger))
-      return {
-        pf_id: control.pf_id, label: control.label,
-        rules: [...primary, ...constraints].map(rule => ({
-          pf_id: control.pf_id, control: control.label, trigger: rule.trigger || '交互说明', detail: rule.detail,
-        })),
-      }
-    })
+  const [controls] = useState(() => pageControls.map(control => ({
+    pf_id: control.pf_id,
+    label: control.label,
+    rules: parseControlLogic(control.logic).map(rule => ({
+      pf_id: control.pf_id, control: control.label, trigger: rule.trigger || '交互说明', detail: rule.detail,
+    })),
+  })))
+  const [checkedIds, setCheckedIds] = useState(() => {
+    const selected = new Set(initialTargets?.map(target => target.pf_id))
+    return new Set(controls.filter(control => !selected.size || selected.has(control.pf_id)).map(control => control.pf_id))
   })
-  const [checkedIds, setCheckedIds] = useState(() => new Set((initialTargets?.length ? initialTargets : controls).map(target => target.pf_id)))
   const targets = useMemo(() => controls.filter(control => checkedIds.has(control.pf_id)), [controls, checkedIds])
   const rules = useMemo(() => targets.flatMap(control => control.rules), [targets])
   const missing = targets.filter(control => !control.rules.length).length

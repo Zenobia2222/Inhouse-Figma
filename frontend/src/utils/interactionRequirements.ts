@@ -48,9 +48,8 @@ export function renderRequirements(page: string, version: number, rules: Require
     if (summary) lines.push(escapeText(summary), '')
     lines.push('| 操作与条件 | 交互响应 |', '|---|---|')
     for (const id of section.ids) {
-      const { control, trigger, detail } = rules[id - 1]
-      const result = trigger === '悬停' && control === detail ? `显示“${detail}”提示。` : detail
-      lines.push(`| ${escapeText(trigger)} | ${escapeText(result)} |`)
+      const { trigger, detail } = rules[id - 1]
+      lines.push(`| ${escapeText(trigger)} | ${escapeText(detail)} |`)
     }
   })
   return lines.join('\n') + '\n'

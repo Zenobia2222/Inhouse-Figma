@@ -926,7 +926,7 @@ export default function App() {
             activePage={activePage}
             workspaceMode={workspaceMode}
             pageControls={pageControls}
-            onExportRequirements={activePage && selectedVersion && (pageControls.length || selectedCanvasTargets.length)
+            onExportRequirements={activePage && selectedVersion && pageControls.length
               ? () => setSfsTargets(selectedCanvasTargets) : undefined}
             selectedControlId={
               workspaceMode === 'edit'

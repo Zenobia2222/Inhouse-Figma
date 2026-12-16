@@ -44,33 +44,30 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
   }
 
   return (
-    <div className="obsidian-mesh min-h-screen w-screen flex items-center justify-center p-6 lg:p-10 relative overflow-hidden">
-      {/* Subtle architectural grid lines */}
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-[#07090e]/90" />
-
-      <div className="relative z-10 w-full max-w-6xl grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+    <div className="min-h-screen flex items-center justify-center bg-[#101a32] bg-[radial-gradient(ellipse_at_top_left,#203766,transparent_70%)] p-4 lg:p-10">
+      <div className="w-full max-w-md lg:max-w-6xl grid grid-cols-1 lg:grid-cols-12 lg:gap-12 items-center">
         {/* Left Editorial Showcase */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.55 }}
-          className="lg:col-span-7 space-y-8"
+          className="hidden lg:block lg:col-span-7 space-y-8"
         >
           <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full border border-indigo-400/25 bg-indigo-500/10 text-indigo-300 text-xs font-medium tracking-wide">
             <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-            内网 AI 交互原型工程工作台 · Phase 1 MVP v1.0
+            ProtoForge Studio · AI 原型工作台
           </div>
 
           <div className="space-y-4">
-            <h1 className="text-4xl lg:text-5xl font-semibold tracking-tight text-white leading-[1.15]">
-              把文字需求与团队图元，
+            <h1 className="text-4xl xl:text-5xl font-semibold tracking-tight text-white leading-[1.3]">
+              把文字需求和团队图元
               <br />
-              <span className="bg-gradient-to-r from-indigo-300 via-cyan-200 to-indigo-400 bg-clip-text text-transparent">
-                瞬间锻造为可点击交互原型
+              <span className="text-sky-300">
+                变成可交互的原型
               </span>
             </h1>
-            <p className="text-slate-400 text-base lg:text-lg max-w-xl leading-relaxed">
-              打开浏览器用公司 LDAP 账号直登，免配本机环境与密钥。服务端 Harness 白名单沙箱生成、实时 Trace 透明可见、改崩自动还原上一版，一键导出纯离线交互 Demo。
+            <p className="text-slate-200 text-base max-w-xl leading-relaxed">
+              在浏览器里描述需求，实时预览原型。你可以回到历史版本，也可以导出离线演示。
             </p>
           </div>
 
@@ -108,7 +105,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                       key={item.label}
                       className="rounded-lg bg-white/[0.03] border border-white/[0.06] p-2"
                     >
-                      <div className="text-[10px] text-slate-500">{item.label}</div>
+                      <div className="text-xs text-slate-300">{item.label}</div>
                       <div className={`text-sm font-semibold tabular-nums mt-0.5 ${item.col}`}>
                         {item.val}
                       </div>
@@ -166,7 +163,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                     <Icon className="w-4 h-4 text-indigo-400" />
                     {f.title}
                   </div>
-                  <p className="text-xs text-slate-400 leading-relaxed">{f.desc}</p>
+                  <p className="text-sm text-slate-300 leading-relaxed">{f.desc}</p>
                 </div>
               )
             })}
@@ -180,50 +177,52 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
           transition={{ duration: 0.55, delay: 0.08 }}
           className="lg:col-span-5"
         >
-          <div className="glass-surface rounded-2xl border border-white/10 p-7 lg:p-8 shadow-2xl shadow-black/60">
+          <div className="rounded-2xl bg-white text-slate-900 [color-scheme:light] p-6 sm:p-9 shadow-xl shadow-slate-950/25">
             <div className="flex items-center gap-3 mb-7">
-              <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-indigo-500/25">
+              <div className="w-11 h-11 rounded-xl bg-blue-700 flex items-center justify-center">
                 <Sparkles className="w-5 h-5 text-white" />
               </div>
               <div>
-                <h2 className="text-lg font-semibold text-white tracking-tight">ProtoForge 工作台</h2>
-                <p className="text-xs text-slate-400">使用公司 LDAP 域账号直接登录</p>
+                <h2 className="text-xl font-semibold tracking-tight">ProtoForge 工作台</h2>
+                <p className="text-sm text-slate-600 mt-1">使用公司 LDAP 域账号登录</p>
               </div>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} className="space-y-5">
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-slate-300">公司 LDAP 域账号</label>
+                <label htmlFor="login-username" className="block text-sm font-medium text-slate-800">公司 LDAP 域账号</label>
                 <div className="relative">
                   <User className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
+                    id="login-username"
                     type="text"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="例如：zhangsan"
                     autoComplete="username"
-                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#0a0d16] border border-white/10 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-400/70 focus:ring-2 focus:ring-indigo-500/20 transition"
+                    className="w-full pl-10 pr-4 py-2.5 rounded-lg bg-white border border-slate-400 text-base text-slate-900 placeholder:text-slate-600 focus:outline-none focus:border-blue-700 focus:ring-2 focus:ring-blue-200 transition"
                   />
                 </div>
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-slate-300">域账号密码</label>
+                <label htmlFor="login-password" className="block text-sm font-medium text-slate-800">域账号密码</label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
+                    id="login-password"
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="请输入域账号密码"
                     autoComplete="current-password"
-                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#0a0d16] border border-white/10 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-400/70 focus:ring-2 focus:ring-indigo-500/20 transition"
+                    className="w-full pl-10 pr-4 py-2.5 rounded-lg bg-white border border-slate-400 text-base text-slate-900 placeholder:text-slate-600 focus:outline-none focus:border-blue-700 focus:ring-2 focus:ring-blue-200 transition"
                   />
                 </div>
               </div>
 
               {error && (
-                <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-200">
+                <div role="alert" className="rounded-lg bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-sm text-rose-800">
                   {error}
                 </div>
               )}
@@ -231,7 +230,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-indigo-500 via-violet-500 to-indigo-600 hover:from-indigo-400 hover:to-violet-500 text-white text-sm font-medium shadow-lg shadow-indigo-500/25 transition flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                className="w-full py-3 px-4 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-base font-medium transition flex items-center justify-center gap-2 disabled:bg-slate-600 cursor-pointer"
               >
                 {loading ? '正在通过 LDAP 鉴权...' : '登录进入个人空间'}
                 <ArrowRight className="w-4 h-4" />
