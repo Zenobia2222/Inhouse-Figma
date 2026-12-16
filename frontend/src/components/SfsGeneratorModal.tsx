@@ -203,7 +203,7 @@ export const SfsGeneratorModal: React.FC<SfsGeneratorModalProps> = ({
       return {
         pf_id: control.pf_id, label: control.label,
         rules: [...primary, ...constraints].map(rule => ({
-          control: control.label, trigger: rule.trigger || '交互说明', detail: rule.detail,
+          pf_id: control.pf_id, control: control.label, trigger: rule.trigger || '交互说明', detail: rule.detail,
         })),
       }
     })
@@ -325,7 +325,7 @@ export const SfsGeneratorModal: React.FC<SfsGeneratorModalProps> = ({
       const sections = await api.organizeRequirements(activePage.id, rules, instruction.trim(), controller.signal)
       setGeneratedDraft(renderRequirements(pageName, version, rules, sections))
       setEditedDraft(null)
-      finish(`总结完成，${rules.length} 条规则通过完整性校验，已整理为 ${sections.length} 个模块。`, false)
+      finish(`总结完成，${rules.length} 条规则通过完整性校验，已按 ${targets.length - missing} 个控件整理。`, false)
       setTab('preview')
     } catch (cause) {
       if (controller.signal.aborted) {
@@ -491,7 +491,7 @@ export const SfsGeneratorModal: React.FC<SfsGeneratorModalProps> = ({
                 </p>
               </div>}
 
-              <label className="block space-y-1.5"><span className="text-[11px] font-medium" style={{ color: 'var(--pf-text-secondary)' }}>AI 整理偏好（可选）</span><textarea value={instruction} onChange={(e) => setInstruction(e.target.value)} rows={3} maxLength={1000} placeholder="例如：按业务模块分组，用简短的中文概括每组交互。" className="pf-input w-full px-2.5 py-2 text-xs resize-none" /></label>
+              <label className="block space-y-1.5"><span className="text-[11px] font-medium" style={{ color: 'var(--pf-text-secondary)' }}>AI 整理偏好（可选）</span><textarea value={instruction} onChange={(e) => setInstruction(e.target.value)} rows={3} maxLength={1000} placeholder="例如：用一句话概括每个控件的交互响应。" className="pf-input w-full px-2.5 py-2 text-xs resize-none" /></label>
 
               {error && <div className="text-[11px] leading-relaxed p-2.5 rounded-lg" style={{ color: 'var(--pf-danger-text)', backgroundColor: 'var(--pf-danger-bg)', border: '1px solid var(--pf-danger-border)' }}>{error}</div>}
               <button type="button" disabled={organizing || generating || unavailable || (isSelection && !activePage)} onClick={generate} className="pf-btn w-full py-2 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40">
