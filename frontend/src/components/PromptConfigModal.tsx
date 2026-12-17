@@ -52,6 +52,7 @@ interface PromptConfigModalProps {
   onClose: () => void
   onUpdated: (status: UserApiKeyStatus) => void
   onOpenByokModal: () => void
+  onToast: (message: string, tone?: 'info' | 'success' | 'error') => void
 }
 
 export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
@@ -60,6 +61,7 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
   onClose,
   onUpdated,
   onOpenByokModal,
+  onToast,
 }) => {
   const [tab, setTab] = useState<PromptTabId>('gen')
   const [genPrompt, setGenPrompt] = useState('')
@@ -108,7 +110,7 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
       setError('')
       setSuccessMsg('')
     }
-  }, [open, status])
+  }, [open])
 
   // Load the selected skill's body each time the SFS tab opens or the skill selection changes.
   useEffect(() => {
@@ -118,10 +120,17 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, tab, sfsSkill])
 
+  useEffect(() => {
+    if (!successMsg) return
+    const timer = window.setTimeout(() => setSuccessMsg(''), 3000)
+    return () => window.clearTimeout(timer)
+  }, [successMsg])
+
   if (!open) return null
 
   const defaultGen = (status?.gen_default_rules_prompt || '').trim()
   const defaultDc = (status?.dc_default_guidance_prompt || '').trim()
+  const savedPromptMessage = '全部提示词配置已保存并立即生效'
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -146,7 +155,8 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
         setError('V0 一键还原提示词已保存到本地；保存「Demo 生成 / 拆图元」规则需先配置个人 API Key')
         return
       }
-      setSuccessMsg('已保存 V0 一键还原提示词')
+      setSuccessMsg('V0 一键还原提示词已保存到本地')
+      onToast('V0 一键还原提示词已保存到本地', 'success')
       return
     }
 
@@ -162,7 +172,8 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
       }
       const updated = await api.saveUserApiKey({ harness: mergedHarness })
       onUpdated(updated)
-      setSuccessMsg('提示词配置已保存并立即生效')
+      setSuccessMsg(savedPromptMessage)
+      onToast(savedPromptMessage, 'success')
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存提示词失败，请重试')
     } finally {
@@ -213,7 +224,11 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
   const tabBtn = (id: PromptTabId, label: string, icon: React.ReactNode) => (
     <button
       type="button"
-      onClick={() => setTab(id)}
+      onClick={() => {
+        setTab(id)
+        setError('')
+        setSuccessMsg('')
+      }}
       className={`px-3 py-1.5 rounded-lg text-xs flex items-center gap-1.5 cursor-pointer transition ${
         tab === id ? 'pf-seg-active font-medium' : 'pf-seg-idle'
       }`}

@@ -1412,6 +1412,7 @@ export default function App() {
         onClose={() => setPromptModalOpen(false)}
         onUpdated={(next) => setByokStatus(next)}
         onOpenByokModal={() => setByokModalOpen(true)}
+        onToast={toast}
       />
 
       <ImportHtmlModal
