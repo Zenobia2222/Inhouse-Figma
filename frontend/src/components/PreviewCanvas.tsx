@@ -16,6 +16,7 @@ import {
   MousePointer2,
   Plus,
   RotateCw,
+  Scissors,
   ShieldCheck,
   Sparkles,
   Undo2,
@@ -73,7 +74,7 @@ interface PreviewCanvasProps {
   onPendingPatchCountChange?: (count: number) => void
   onSelectVersion: (v: number) => void
   onSetBaseline: (v: number) => Promise<void>
-  onQuickPrompt: (prompt: string) => void
+  onOpenDeconstructModal: () => void
   onOpenImportHtml: () => void
   onRepairRuntimeError: (errorMsg: string) => void
   onVisualPatched?: (res: ImportHtmlOut) => Promise<void> | void
@@ -88,33 +89,6 @@ interface PreviewCanvasProps {
   onTogglePickForChat?: () => void
   onIframeHotkey?: (action: string) => void
 }
-
-const STARTER_IDEAS = [
-  {
-    title: '智能研发发布审批工作台',
-    tag: '流程审批',
-    prompt:
-      '设计一个高保真企业级研发发布审批工作台（1440×900 桌面端布局）：左侧深色紧凑导航栏，右侧主内容区顶部为标题、环境状态徽章与「新建发布单」主按钮；上方横向 4 列 KPI 指标卡片（待审批、今日通过率、平均响应耗时、高风险预警，带内联 SVG 趋势微图）；中部为搜索框 + 状态筛选胶囊工具栏；下方为支持多选批量审批的发布表格，点击任意一行从右侧滑出详情抽屉，内含 5 步审批进度条、审批意见输入以及「通过 / 驳回」实时流转与 Toast 反馈。',
-  },
-  {
-    title: 'SaaS 经营驾驶舱数据看板',
-    tag: '数据看板',
-    prompt:
-      '生成一个高保真 SaaS 经营数据驾驶舱（1440×900 桌面端布局）：左侧专业导航，顶部时间范围切换器（今日/本周/本月）联动刷新全部指标与内联 SVG 双折线面积图和柱状图，右侧呈现区域业绩排行进度条与实时告警处置抽屉。',
-  },
-  {
-    title: '电商售后工单调度中心',
-    tag: '运营后台',
-    prompt:
-      '创建一个高保真电商售后工单调度中心原型：包含状态 Tab 切换、优先级与关键词实时过滤、支持多选批量派单的工单列表、点击行滑出的客户沟通与处理时间轴抽屉，以及新建工单弹窗与空状态引导。',
-  },
-  {
-    title: '医疗影像检查工作站原型',
-    tag: '专业工具',
-    prompt:
-      '设计一个极简专业暗色影像检查工作站原型（1440×900）：顶部患者上下文与检查状态栏，左侧序列列表与扫描协议步骤，中间高对比度影像查看区（内联 SVG 模拟扫描视图与窗宽窗位/缩放滑块控制），右侧参数核对与检查操作面板。',
-  },
-]
 
 function injectRuntimeErrorMonitor(html: string, channel: string): string {
   if (!html) return ''
@@ -173,7 +147,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
   onPendingPatchCountChange,
   onSelectVersion,
   onSetBaseline,
-  onQuickPrompt,
+  onOpenDeconstructModal,
   onOpenImportHtml,
   onRepairRuntimeError,
   onVisualPatched,
@@ -1482,52 +1456,34 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
           )}
         </div>
       ) : (
-        <div className="w-full max-w-2xl mx-auto space-y-5 py-4 overflow-y-auto max-h-full px-2">
+        <div className="w-full max-w-2xl mx-auto space-y-8 py-4 overflow-y-auto max-h-full px-2 text-center">
           <div className="text-center space-y-2.5">
             <div className="pf-btn-accent-soft inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs">
               <Sparkles className="w-3.5 h-3.5" />
               项目「{project.name}」已就绪 · 逻辑画布 {viewport.width}×{viewport.height}
             </div>
-            <h2 className="text-2xl font-semibold tracking-tight" style={{ color: 'var(--pf-text)' }}>
-              让想法瞬间成为高保真可操作界面
+            <h2 className="text-3xl font-semibold tracking-tight" style={{ color: 'var(--pf-text)' }}>
+              创建交互原型
             </h2>
-            <p className="text-xs max-w-lg mx-auto leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>
-              描述业务需求并可挂载「共享图元」，或直接导入已有单文件 HTML 立即开始 AI 迭代。
+            <p className="text-base max-w-lg mx-auto leading-relaxed" style={{ color: 'var(--pf-text-secondary)' }}>
+              {workspaceMode === 'define' ? '在右侧「AI 原型设计助手」中' : '切换到「交互定义」，在右侧'}描述页面布局和交互行为，点击「生成」即可预览原型。也可以上传设计稿或导入 HTML 原型作为参考。
             </p>
-            <div className="pt-1 flex items-center justify-center gap-2.5">
+          </div>
+          <div className="flex flex-wrap items-start justify-center gap-3">
+          {[
+            { label: '导入已有 HTML 继续修改', icon: FileUp, action: onOpenImportHtml },
+            { label: '拆图元', icon: Scissors, action: onOpenDeconstructModal },
+          ].map(({ label, icon: Icon, action }) => (
               <button
                 type="button"
+                onClick={action}
                 disabled={isRunning}
-                onClick={onOpenImportHtml}
-                className="pf-btn px-3.5 py-2 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                className="pf-btn inline-flex w-72 max-w-full items-center justify-center gap-2 px-4 py-3 text-base font-semibold shadow-sm cursor-pointer disabled:opacity-40"
               >
-                <FileUp className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-                导入已有 HTML 继续改
+                <Icon className="size-5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+                {label}
               </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {STARTER_IDEAS.map((idea) => (
-              <button
-                key={idea.title}
-                onClick={() => onQuickPrompt(idea.prompt)}
-                disabled={isRunning}
-                className="pf-card-interactive text-left p-4 group cursor-pointer disabled:opacity-40"
-              >
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <span className="text-sm font-medium truncate" style={{ color: 'var(--pf-text)' }}>
-                    {idea.title}
-                  </span>
-                  <span className="pf-btn-accent-soft text-[10px] px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
-                    {idea.tag}
-                  </span>
-                </div>
-                <p className="text-xs line-clamp-2 leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>
-                  {idea.prompt}
-                </p>
-              </button>
-            ))}
+          ))}
           </div>
         </div>
       )}

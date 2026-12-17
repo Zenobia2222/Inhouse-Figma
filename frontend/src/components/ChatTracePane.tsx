@@ -4,6 +4,7 @@ import {
   Blocks,
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Crosshair,
   FileText,
@@ -16,6 +17,7 @@ import {
   Pencil,
   Loader2,
   Lock,
+  Maximize2,
   MessageSquare,
   Pipette,
   Radio,
@@ -42,6 +44,55 @@ import type {
 } from '../types'
 import { TraceStream } from './TraceCard'
 import { VoiceRecorder } from './VoiceRecorder'
+
+const composerRatioKey = 'protoforge_prompt_height_ratio'
+
+function usePromptHeight() {
+  const input = useRef<HTMLTextAreaElement>(null)
+  const drag = useRef<{ start: number; height: number } | null>(null)
+  const [ratio, setRatio] = useState(() => Number(localStorage.getItem(composerRatioKey)) || 0)
+
+  useEffect(() => {
+    if (ratio) localStorage.setItem(composerRatioKey, String(ratio))
+    else localStorage.removeItem(composerRatioKey)
+  }, [ratio])
+
+  function resize(height: number) {
+    setRatio(Math.min(0.6, Math.max(84, height) / window.innerHeight))
+  }
+
+  const handle = (
+    <div
+      role="separator"
+      tabIndex={0}
+      aria-label="调整需求输入框高度"
+      aria-orientation="horizontal"
+      aria-valuetext={ratio ? `窗口高度的 ${Math.round(ratio * 100)}%` : '自动高度'}
+      title="上下拖动调整输入框高度，双击恢复自动高度"
+      className="group flex h-4 shrink-0 cursor-row-resize touch-none select-none items-center justify-center focus-visible:outline-blue-500"
+      onPointerDown={event => {
+        if (!event.isPrimary || event.button !== 0 || !input.current) return
+        drag.current = { start: event.clientY, height: input.current.offsetHeight }
+        event.currentTarget.setPointerCapture(event.pointerId)
+      }}
+      onPointerMove={event => {
+        if (!drag.current || !event.isPrimary || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+        resize(drag.current.height + drag.current.start - event.clientY)
+      }}
+      onLostPointerCapture={() => { drag.current = null }}
+      onDoubleClick={() => setRatio(0)}
+      onKeyDown={event => {
+        if (event.key === 'Enter') setRatio(0)
+        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+        event.preventDefault()
+        resize((input.current?.offsetHeight ?? 84) + (event.key === 'ArrowUp' ? 24 : -24))
+      }}
+    >
+      <span className="h-1 w-12 rounded-full bg-slate-400/60 group-hover:bg-blue-500 group-focus-visible:bg-blue-500" />
+    </div>
+  )
+  return { input, handle, height: ratio ? `${ratio * 100}dvh` : undefined }
+}
 
 interface ChatTracePaneProps {
   project: Project | null
@@ -137,6 +188,10 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   onTogglePickForChat,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const promptSize = usePromptHeight()
+  const editor = useRef<HTMLDialogElement>(null)
+  const [designsCollapsed, setDesignsCollapsed] = useState(false)
+  const attachmentCount = selectedCanvasTargets.length + attachedElements.length + attachedPrivateAssets.length + Number(Boolean(referenceImageUrl))
   const designPoolInputRef = useRef<HTMLInputElement | null>(null)
   const [previewDesign, setPreviewDesign] = useState<ProjectDesign | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -714,11 +769,12 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
 
         {/* Bottom Composer Dock */}
         <div
-          className={`p-3 border-t shrink-0 space-y-2 ${isEditorial ? 'p-3.5' : ''}`}
+          className="flex max-h-[80%] shrink-0 flex-col overflow-y-auto border-t px-3 pb-3"
           style={{ backgroundColor: 'var(--pf-bg-panel)', borderColor: 'var(--pf-border)' }}
         >
+          {promptSize.handle}
           {hasExistingVersion && (
-            <div className="flex items-center justify-between gap-2">
+            <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
               <div
                 className="pf-seg-track flex items-center p-0.5"
                 style={{ borderRadius: isFloating ? '9999px' : isConsole ? '2px' : 'var(--pf-radius-md)' }}
@@ -752,8 +808,11 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
             </div>
           )}
 
-          {(selectedCanvasTargets.length > 0 || attachedElements.length > 0 || attachedPrivateAssets.length > 0 || referenceImageUrl) && (
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="min-h-0 overflow-y-auto">
+          {attachmentCount > 0 && (
+            <details open className="mb-2 max-h-[15dvh] shrink-0 overflow-y-auto">
+              <summary className="cursor-pointer text-xs text-[var(--pf-text-secondary)]">已引用素材（{attachmentCount}）</summary>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
               {selectedCanvasTargets.map((tc) => (
                 <div
                   key={tc.pf_id}
@@ -839,12 +898,13 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   </button>
                 </div>
               ))}
-            </div>
+              </div>
+            </details>
           )}
 
           {project && isFlowPage ? (
             <div
-              className="mb-2 px-2.5 py-2 rounded-lg border text-[11px] space-y-1.5"
+              className="mb-2 max-h-[22dvh] shrink-0 overflow-y-auto px-2.5 py-2 rounded-lg border text-[11px] space-y-1.5"
               style={{
                 backgroundColor: 'var(--pf-bg-subtle)',
                 borderColor: 'var(--pf-border)',
@@ -955,14 +1015,15 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
             </div>
           ) : project && onUploadProjectDesigns ? (
             <div
-              className="mb-2 px-2.5 py-1.5 rounded-lg border text-[11px] space-y-1.5"
+              className="mb-2 max-h-[22dvh] shrink-0 overflow-y-auto px-2.5 py-1.5 rounded-lg border text-[11px] space-y-1.5"
               style={{
                 backgroundColor: 'var(--pf-bg-subtle)',
                 borderColor: 'var(--pf-border)',
               }}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1 font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
+                <button type="button" disabled={!projectDesigns.length} aria-expanded={!designsCollapsed} onClick={() => setDesignsCollapsed(!designsCollapsed)} className="inline-flex items-center gap-1 font-medium enabled:cursor-pointer" style={{ color: 'var(--pf-text-secondary)' }}>
+                  {projectDesigns.length > 0 && <ChevronDown className={`size-3 ${designsCollapsed ? '-rotate-90' : ''}`} />}
                   <Images className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
                   <span>本页设计稿池</span>
                   <span className="opacity-70">({projectDesigns.length})</span>
@@ -971,7 +1032,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                       已选 {selectedDesignIds.length}
                     </span>
                   )}
-                </span>
+                </button>
                 <button
                   type="button"
                   onClick={() => designPoolInputRef.current?.click()}
@@ -988,7 +1049,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 </button>
               </div>
 
-              {projectDesigns.length > 0 && (
+              {!designsCollapsed && projectDesigns.length > 0 && (
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                   {projectDesigns.map((d) => {
                     const checked = selectedDesignIds.includes(d.id)
@@ -1064,7 +1125,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 </div>
               )}
 
-              {!hasExistingVersion && projectDesigns.length > 0 && selectedDesignIds.length === 0 && (
+              {!designsCollapsed && !hasExistingVersion && projectDesigns.length > 0 && selectedDesignIds.length === 0 && (
                 <div className="text-[10px] leading-snug" style={{ color: 'var(--pf-text-muted)' }}>
                   💡 建议先勾选 1 张主界面设计稿搭建顶栏与主框架，后续再逐步点选按钮叠加子页与弹窗
                 </div>
@@ -1077,6 +1138,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
             </div>
           ) : null}
 
+          </div>
           <input
             ref={designPoolInputRef}
             type="file"
@@ -1087,6 +1149,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
               const list = Array.from(e.target.files || [])
               e.target.value = ''
               if (list.length > 0 && onUploadProjectDesigns) {
+                setDesignsCollapsed(false)
                 await onUploadProjectDesigns(list)
               }
             }}
@@ -1129,13 +1192,23 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
           )}
 
           <div
-            className="pf-input overflow-hidden transition"
+            className="pf-input relative flex min-h-[140px] flex-col overflow-hidden transition"
             style={{
               borderRadius: isFloating ? '14px' : isConsole ? '2px' : isEditorial ? '12px' : 'var(--pf-radius-md)',
               boxShadow: isEditorial ? 'var(--pf-shadow-card)' : undefined,
             }}
           >
+            <button
+              type="button"
+              className="pf-btn absolute top-1.5 right-1.5 z-10 cursor-pointer p-1.5"
+              title="放大编辑"
+              aria-label="放大编辑"
+              onClick={() => editor.current?.showModal()}
+            >
+              <Maximize2 className="size-3.5" />
+            </button>
             <textarea
+              ref={promptSize.input}
               value={promptDraft}
               maxLength={5000}
               onChange={(e) => onPromptDraftChange(e.target.value)}
@@ -1160,12 +1233,12 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                         ? `描述要在 V${selectedVersion ?? effectiveBaseline} 上调整的布局、交互或数据...`
                         : '描述你的页面交互需求...'
               }
-              className="w-full px-3 pt-2.5 pb-1.5 bg-transparent text-xs focus:outline-none resize-none leading-relaxed disabled:opacity-50"
-              style={{ color: 'var(--pf-text)' }}
+              className="w-full min-h-[84px] max-h-[50dvh] pl-3 pr-10 py-2.5 bg-transparent text-sm focus:outline-none resize-none leading-relaxed disabled:opacity-50 [field-sizing:content]"
+              style={{ color: 'var(--pf-text)', height: promptSize.height, maxHeight: promptSize.height ? '60dvh' : undefined }}
             />
 
             <div
-              className="px-2.5 py-2 border-t flex flex-wrap items-center justify-between gap-2"
+              className="shrink-0 px-2.5 py-2 border-t flex flex-wrap items-center justify-between gap-2"
               style={{ backgroundColor: 'var(--pf-bg-subtle)', borderColor: 'var(--pf-divider)' }}
             >
               <div className="flex items-center gap-1.5">
@@ -1276,6 +1349,31 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
           </div>
         </div>
       </section>
+      <dialog
+        ref={editor}
+        aria-label="编辑需求描述"
+        className="pf-panel m-auto w-[min(900px,92vw)] rounded-2xl p-5 shadow-xl backdrop:bg-black/40"
+        onKeyDown={event => event.stopPropagation()}
+        onClose={() => promptSize.input.current?.focus()}
+      >
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="font-semibold">编辑需求描述</h2>
+          <button type="button" aria-label="关闭编辑" className="pf-btn cursor-pointer p-1" onClick={() => editor.current?.close()}><X className="size-4" /></button>
+        </div>
+        <textarea
+          autoFocus
+          aria-label="需求描述"
+          className="pf-input h-[60dvh] w-full resize-none p-4 text-base leading-relaxed outline-none"
+          maxLength={5000}
+          value={promptDraft}
+          readOnly={!project || isRunning}
+          onChange={event => onPromptDraftChange(event.target.value)}
+        />
+        <div className="mt-3 flex items-center justify-between gap-2 text-xs">
+          <span>{promptDraft.length} / 5000 字 · 已引用 {attachmentCount} 项素材，{selectedDesignIds.length} 张设计稿</span>
+          <button type="button" className="pf-btn-primary shrink-0 cursor-pointer px-4 py-2" onClick={() => editor.current?.close()}>完成编辑</button>
+        </div>
+      </dialog>
     </div>
   )
 }

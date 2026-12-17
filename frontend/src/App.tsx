@@ -1039,7 +1039,7 @@ export default function App() {
               onPendingPatchCountChange={setPendingPatchCount}
               onSelectVersion={handleSelectVersion}
               onSetBaseline={handleSetBaseline}
-              onQuickPrompt={(p) => setPromptDraft(p)}
+              onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
               onOpenImportHtml={() => setImportModalOpen(true)}
               onRepairRuntimeError={handleRepairRuntimeError}
               onVisualPatched={async (res) => {
