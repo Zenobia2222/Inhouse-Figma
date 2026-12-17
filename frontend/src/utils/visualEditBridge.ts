@@ -1382,7 +1382,6 @@ window.addEventListener('message', function(e){
     hydrateDynamicComponents();
     var pingEl = document.querySelector('[data-pf-id="' + String(d.pf_id).replace(/"/g, '') + '"]');
     if(pingEl){
-      try { pingEl.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' }); } catch(_) {}
       showDefineHighlight(pingEl, 10000);
     }
   } else if(d.type === 've_focus_id' && d.pf_id){
@@ -1390,7 +1389,6 @@ window.addEventListener('message', function(e){
     var targetEl = document.querySelector('[data-pf-id="' + String(d.pf_id).replace(/"/g, '') + '"]');
     if(targetEl){
       selectedEls = [targetEl];
-      try { targetEl.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' }); } catch(_) {}
       syncSelectionBoxes();
       emitSelection();
       setTimeout(function(){ if(active) syncSelectionBoxes(); }, 280);
