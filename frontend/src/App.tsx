@@ -713,6 +713,25 @@ export default function App() {
         source_page_ids: isFlow ? selectedSourcePageIds : [],
         target_components: selectedCanvasTargets,
       })
+      const runForDisplay =
+        !isFlow && effectiveRefHash && !newRun.attached_elements.some((item) => item.source === 'reference_design')
+          ? {
+              ...newRun,
+              attached_elements: [
+                {
+                  element_id: `reference_${effectiveRefHash.slice(0, 12)}`,
+                  source: 'reference_design' as const,
+                  name: '设计稿原图',
+                  category: '设计稿参考',
+                  description: '本次重建的唯一视觉标准',
+                  image_hash: effectiveRefHash,
+                  image_url: `/api/projects/${activeProjectId}/deconstruct/assets/sources/${effectiveRefHash}.png`,
+                  auto_matched: false,
+                },
+                ...newRun.attached_elements,
+              ],
+            }
+          : newRun
       setPromptDraft('')
       setAttachedElements([])
       setAttachedPrivateAssets([])
@@ -720,7 +739,7 @@ export default function App() {
       setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
       setReferenceImage(null)
       setSelectedDesignIds([])
-      setRuns((prev) => [...prev, newRun])
+      setRuns((prev) => [...prev, runForDisplay])
       setProjects((prev) =>
         prev.map((p) =>
           p.id === activeProjectId

@@ -464,6 +464,21 @@ class ConcurrentRunManager:
             for idx, tc in enumerate(target_components or [], start=1)
         ]
         persisted_snapshots = all_snapshots + target_snapshots
+        if reference_image_hash and target_page.page_type != "flow":
+            reference_hash = reference_image_hash.strip().lower()
+            persisted_snapshots.insert(
+                0,
+                {
+                    "element_id": f"reference_{reference_hash[:12]}",
+                    "source": "reference_design",
+                    "name": "设计稿原图",
+                    "category": "设计稿参考",
+                    "description": "本次重建的唯一视觉标准；已挂载到 CC 构建上下文并供 Read 查看。",
+                    "image_hash": reference_hash,
+                    "image_url": f"/api/projects/{project_id}/deconstruct/assets/sources/{reference_hash}.png",
+                    "auto_matched": False,
+                }
+            )
 
         # 5. ATOMIC compare-and-swap page mutex lock FIRST so duplicate clicks never burn global slots
         run = Run(

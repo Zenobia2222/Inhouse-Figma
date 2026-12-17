@@ -571,7 +571,16 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                         {run.attached_elements.length > 0 && (
                           <div className="flex flex-wrap gap-1.5 pt-1">
                             {run.attached_elements.map((el) =>
-                              el.source === 'canvas_target' ? (
+                              el.source === 'reference_design' ? (
+                                <div
+                                  key={`${run.id}-${el.element_id}`}
+                                  className="pf-btn-accent-soft inline-flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 text-[11px]"
+                                  title="固定视觉标准：本次构建使用的设计稿原图"
+                                >
+                                  {el.image_url && <img src={el.image_url} alt="设计稿原图" className="w-4 h-4 rounded object-cover" />}
+                                  <span className="max-w-[180px] truncate">设计稿原图</span>
+                                </div>
+                              ) : el.source === 'canvas_target' ? (
                                 <div
                                   key={`${run.id}-${el.element_id}`}
                                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] border"
@@ -620,7 +629,16 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                           {run.attached_elements.length > 0 && (
                             <div className="flex flex-wrap gap-1.5">
                               {run.attached_elements.map((el) =>
-                                el.source === 'canvas_target' ? (
+                                el.source === 'reference_design' ? (
+                                  <div
+                                    key={`${run.id}-${el.element_id}`}
+                                    className="flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 rounded bg-black/20 border border-white/25 text-[11px]"
+                                    title="固定视觉标准：本次构建使用的设计稿原图"
+                                  >
+                                    {el.image_url && <img src={el.image_url} alt="设计稿原图" className="w-5 h-5 rounded object-cover" />}
+                                    <span className="max-w-[180px] truncate">设计稿原图</span>
+                                  </div>
+                                ) : el.source === 'canvas_target' ? (
                                   <div
                                     key={`${run.id}-${el.element_id}`}
                                     className="flex items-center gap-1 px-2 py-0.5 rounded bg-black/20 border border-white/25 text-[11px]"

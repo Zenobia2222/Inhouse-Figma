@@ -329,7 +329,7 @@ export interface PrivateAssetIn {
 
 export interface AttachedElementSnapshot {
   element_id: string
-  source?: 'shared' | 'private_crop' | 'canvas_target'
+  source?: 'shared' | 'private_crop' | 'canvas_target' | 'reference_design'
   name: string
   category: string
   description: string

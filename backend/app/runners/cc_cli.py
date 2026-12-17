@@ -256,7 +256,8 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             )
         if has_any_ref:
             header_lines.append(
-                "- **【参考设计稿严禁直接嵌入 HTML 红线】**: `.context/elements/reference_design.png`（及 `ref_XX.png`）与参考设计稿的 `image_hash` "
+                "- **【FIXED_REFERENCE_IMAGE: DESIGN_DRAFT_ORIGINAL】**: `.context/elements/reference_design.png`（及 `ref_XX.png`）是本轮唯一设计稿原图输入；"
+                "请先用 `Read` 查看，并将其作为唯一视觉标准。严禁直接嵌入 HTML；参考设计稿的 `image_hash` "
                 "**仅供 `Read` 工具视觉参考，严禁作为 `<img src>` 或 CSS `url()` 嵌入 HTML**；"
                 "HTML 中只允许引用下方「可用图元列表」明确给出的 `./assets/<hash>.png`（或 `.svg`）路径。"
             )

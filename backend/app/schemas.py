@@ -474,7 +474,7 @@ class RunRetryRequest(BaseModel):
 
 class AttachedElementSnapshot(BaseModel):
     element_id: str
-    source: Literal["shared", "private_crop", "canvas_target"] = "shared"
+    source: Literal["shared", "private_crop", "canvas_target", "reference_design"] = "shared"
     name: str
     category: str = ""
     description: str = ""
