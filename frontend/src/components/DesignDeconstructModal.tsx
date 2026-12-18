@@ -395,7 +395,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       setExtractEmptyOk(mapped.length === 0)
       onToast(
         mapped.length === 0
-          ? `当前设计稿无需裁切独立视觉素材，可直接点击「重建HTML 并进入demo制作」整图 1:1 还原 (${(res.latency_ms / 1000).toFixed(1)}s)`
+          ? `当前设计稿无需裁切独立视觉素材，可直接点击「带入对话并进入demo制作」整图 1:1 还原 (${(res.latency_ms / 1000).toFixed(1)}s)`
           : `识别出 ${mapped.length} 个视觉资产${autoHitCount ? `（自动命中 ${autoHitCount} 个库内图元）` : ''} (${(res.latency_ms / 1000).toFixed(1)}s${res.repaired ? ' · 含结构修复' : ''})`,
         'success',
       )
@@ -719,7 +719,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
 
         {extractEmptyOk && nodes.length === 0 ? (
           <div className="px-5 py-1.5 text-[11px] pf-pill-success border-b" style={{ borderColor: 'var(--pf-divider)' }}>
-            当前设计稿未检测到需裁切的纯视觉素材（按钮/表单/卡片将由下游直接用 HTML/CSS 还原），可直接点击右下角「重建HTML 并进入demo制作」整图 1:1 还原，或点「+ 手画框」手动补充。
+            当前设计稿未检测到需裁切的纯视觉素材（按钮/表单/卡片将由下游直接用 HTML/CSS 还原），可直接点击右下角「带入对话并进入demo制作」预填整图 1:1 还原指令，检查后再发送，或点「+ 手画框」手动补充。
           </div>
         ) : (
           extractWarnings.length > 0 && (
@@ -1615,7 +1615,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
             ) : (
               <Sparkles className="w-3.5 h-3.5" />
             )}
-            <span>{checkedCount > 0 ? `重建HTML 并进入demo制作 (${checkedCount})` : '重建HTML 并进入demo制作'}</span>
+            <span>{checkedCount > 0 ? `带入对话并进入demo制作 (${checkedCount})` : '带入对话并进入demo制作'}</span>
           </button>
         </div>
       </div>

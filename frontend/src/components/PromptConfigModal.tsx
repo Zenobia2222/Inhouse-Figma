@@ -326,7 +326,7 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
               <section className="space-y-3">
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
-                    V0 一键还原指令（空项目点击「重建HTML 并进入demo制作」时自动发送）
+                    V0 一键还原指令（从拆图元带入对话后自动预填，可修改后手动发送）
                   </label>
                   <textarea
                     value={v0Prompt}
@@ -336,7 +336,7 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
                     className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y font-mono"
                   />
                   <p className="text-[11px] leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>
-                    仅当项目尚无已发布版本（V0）且当前空闲时，从拆图元弹窗点击「重建HTML 并进入demo制作」会自动回到工作台并直接提交本指令按 1920×1080 生成 V1；已有版本（Vn &gt; 0）时仅带入对话上下文，不会自动覆盖旧版本。
+                    从拆图元弹窗点击「带入对话并进入demo制作」后，本指令会预填到对话框，用户可修改提示词和挂载对象，再手动发送生成；不会自动覆盖已有版本。
                   </p>
                 </div>
               </section>

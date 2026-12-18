@@ -242,7 +242,7 @@ export const api = {
         ...(opts?.profile_id ? { profile_id: opts.profile_id } : {}),
         mode: opts?.mode ?? 'auto',
         viewport_width: opts?.viewport_width ?? 1920,
-        viewport_height: opts?.viewport_height ?? 1080,
+        viewport_height: opts?.viewport_height ?? 1200,
       }),
     }),
   listPageVersions: (pageId: string) =>
@@ -497,7 +497,7 @@ export const api = {
         ...(opts?.profile_id ? { profile_id: opts.profile_id } : {}),
         mode: opts?.mode ?? 'auto',
         viewport_width: opts?.viewport_width ?? 1920,
-        viewport_height: opts?.viewport_height ?? 1080,
+        viewport_height: opts?.viewport_height ?? 1200,
       }),
     }),
   retryRun: (runId: string, exclude_element_ids: string[] = []) =>

@@ -217,8 +217,8 @@ class ConcurrentRunManager:
         prompt: str,
         element_ids: list[str],
         mode: str = "auto",
-        viewport_width: int = 1440,
-        viewport_height: int = 900,
+        viewport_width: int = 1920,
+        viewport_height: int = 1200,
         base_version: Optional[int] = None,
         auto_match_elements: bool = True,
         profile_id: Optional[str] = None,
@@ -460,6 +460,8 @@ class ConcurrentRunManager:
                 "auto_matched": False,
                 "base_width": tc.get("width"),
                 "base_height": tc.get("height"),
+                "x": tc.get("x"),
+                "y": tc.get("y"),
             }
             for idx, tc in enumerate(target_components or [], start=1)
         ]

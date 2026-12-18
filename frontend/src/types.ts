@@ -96,7 +96,7 @@ export interface ViewportSpec {
 }
 
 export const VIEWPORT_PRESETS: ViewportSpec[] = [
-  { id: 'widescreen', label: '1920×1080', width: 1920, height: 1080 },
+  { id: 'widescreen', label: '1920×1200', width: 1920, height: 1200 },
 ]
 
 export type PageType = 'screen' | 'flow'

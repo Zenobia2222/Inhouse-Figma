@@ -33,8 +33,8 @@ class AgentRunContext:
     timeout_seconds: int = 600
     max_steps: int = 10
     mode: str = "auto"
-    viewport_width: int = 1440
-    viewport_height: int = 900
+    viewport_width: int = 1920
+    viewport_height: int = 1200
     profile_id: str = "clinical-dark"
     plugin_dir: Optional[Path] = None
     profile_skill_prompt: str = ""

@@ -461,7 +461,24 @@ export default function App() {
         if (requestId !== pageRequest.current) return
         setProjects((prev) => prev.map((p) => (p.id === proj.id ? proj : p)))
         setVersions(vers)
-        setRuns(runList)
+        setRuns((prev) =>
+          runList.map((serverRun) => {
+            const localRun = prev.find((item) => item.id === serverRun.id)
+            const localReference = localRun?.attached_elements.find(
+              (item) => item.source === 'reference_design',
+            )
+            if (
+              !localReference ||
+              serverRun.attached_elements.some((item) => item.source === 'reference_design')
+            ) {
+              return serverRun
+            }
+            return {
+              ...serverRun,
+              attached_elements: [localReference, ...serverRun.attached_elements],
+            }
+          }),
+        )
         setProjectDesigns(designList)
 
         const targetPage = proj.pages?.find((pg) => pg.id === pageId) || pickDefaultPage(proj)
@@ -982,7 +999,7 @@ export default function App() {
         />
       )}
 
-      {/* Main Studio Area: Define (3 cols) / Edit (left + canvas) / Present (pure 1920x1080 canvas) */}
+      {/* Main Studio Area: Define (3 cols) / Edit (left + canvas) / Present (pure 1920x1200 canvas) */}
       <div className="flex-1 min-h-0 flex overflow-hidden canvas-dot-grid">
         {!isPresentMode && sidebarOpen && (
           <StudioRailAndNav
@@ -1352,38 +1369,18 @@ export default function App() {
           if (linked.length > 0) {
             setAttachedElements(mergedShared)
           }
+          setPromptDraft(loadV0DirectPrompt())
           setReferenceImage({ hash: referenceImageHash, url: referenceImageUrl })
-
-          const isEmptyProjectV0 =
-            (activePage?.current_version ?? activeProject?.current_version ?? 0) === 0 && versions.length === 0
-          if (isEmptyProjectV0 && !(activePage?.is_running ?? activeProject?.is_running)) {
-            toast(
-              `已自动返回 Demo 工作台，按 ${viewport.width}×${viewport.height} 开始 1:1 高保真生成 V1`,
-              'success',
-            )
-            void handleSubmitPrompt(
-              loadV0DirectPrompt(),
-              mergedShared.map((e) => e.id),
-              'create',
-              {
-                privateAssets,
-                referenceImageHash,
-                baseVersion: 0,
-                skipAutoMatch: true,
-              },
-            )
-          } else {
-            const countText =
-              privateAssets.length > 0 || linked.length > 0
-                ? `已带入 ${privateAssets.length} 个私有图元${linked.length ? ` + ${linked.length} 个共享图元` : ''}及设计稿至对话`
-                : '已带入设计稿原图至对话'
-            toast(
-              (activePage?.is_running ?? activeProject?.is_running)
-                ? `${countText}（当前有任务运行中，结束后即可发送）`
-                : `${countText}，可补充交互指令后发起新版本迭代`,
-              'success',
-            )
-          }
+          const countText =
+            privateAssets.length > 0 || linked.length > 0
+              ? `已带入 ${privateAssets.length} 个私有图元${linked.length ? ` + ${linked.length} 个共享图元` : ''}及设计稿至对话`
+              : '已带入设计稿原图至对话'
+          toast(
+            (activePage?.is_running ?? activeProject?.is_running)
+              ? `${countText}（当前有任务运行中，结束后即可发送）`
+              : `${countText}，请检查或修改提示词后再点击发送`,
+            'success',
+          )
         }}
         onSharedElementsUpdated={refreshSharedElements}
         onOpenByokModal={() => setByokModalOpen(true)}

@@ -36,8 +36,8 @@ def _default_gen_rules_prompt(
     *,
     file_layout: str = "four_files",
     early_stop: bool = True,
-    viewport_width: int = 1440,
-    viewport_height: int = 900,
+    viewport_width: int = 1920,
+    viewport_height: int = 1200,
     is_design_reconstruction: bool = False,
 ) -> str:
     """Editable visual/coding quality rules (purely domain/quality guidance).

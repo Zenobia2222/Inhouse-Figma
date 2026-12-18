@@ -701,7 +701,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
     <div
       className="flex items-center gap-1.5 px-2 h-7 text-[11px] font-mono select-none shrink-0"
       style={{ color: 'var(--pf-text-muted)' }}
-      title="逻辑画布锁定 1920×1080"
+      title="逻辑画布锁定 1920×1200"
     >
       <Monitor className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
       <span>{viewport.width}×{viewport.height}</span>

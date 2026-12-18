@@ -371,9 +371,15 @@ def _serialize_run(r: Run) -> RunOut:
         elem_ids = []
     try:
         snapshots_raw = json.loads(r.element_snapshots_json or "[]")
-        attached = [AttachedElementSnapshot(**item) for item in snapshots_raw]
     except Exception:
-        attached = []
+        snapshots_raw = []
+    attached: list[AttachedElementSnapshot] = []
+    if isinstance(snapshots_raw, list):
+        for item in snapshots_raw:
+            try:
+                attached.append(AttachedElementSnapshot(**item))
+            except Exception:
+                continue
 
     events: list[StandardTraceEvent] = []
     for ev_row in sorted(r.events, key=lambda x: x.seq):
@@ -1869,10 +1875,61 @@ async def retry_run(
     except Exception:
         orig_ids = []
 
+    original_snapshots: list[dict] = []
+    try:
+        raw_snapshots = json.loads(orig.element_snapshots_json or "[]")
+        if isinstance(raw_snapshots, list):
+            original_snapshots = [item for item in raw_snapshots if isinstance(item, dict)]
+    except Exception:
+        original_snapshots = []
+
+    try:
+        original_source_page_ids = json.loads(getattr(orig, "source_page_ids_json", "[]") or "[]")
+        if not isinstance(original_source_page_ids, list):
+            original_source_page_ids = []
+    except Exception:
+        original_source_page_ids = []
+
     excluded = set(body.exclude_element_ids) if body and body.exclude_element_ids else set()
     kept_ids = [eid for eid in orig_ids if eid not in excluded]
-    # If user explicitly excluded elements, disable auto-matching so they don't get re-added
-    auto_match = False if excluded else (len(kept_ids) == 0)
+    private_assets = []
+    target_components = []
+    reference_hashes = []
+    for item in original_snapshots:
+        source = item.get("source")
+        element_id = str(item.get("element_id") or "")
+        if element_id in excluded:
+            continue
+        if source == "private_crop" and item.get("image_hash"):
+            private_assets.append(
+                {
+                    "crop_hash": item["image_hash"],
+                    "name": item.get("name") or "拆解图元",
+                    "category": item.get("category") or "设计稿拆解",
+                    "appearance_desc": item.get("appearance_desc") or "",
+                    "effect_desc": item.get("effect_desc") or "",
+                    "interaction_desc": item.get("interaction_desc") or "",
+                    "base_width": item.get("base_width"),
+                    "base_height": item.get("base_height"),
+                    "bbox_rel": item.get("bbox_rel"),
+                    "element_kind": item.get("element_kind"),
+                }
+            )
+        elif source == "reference_design" and item.get("image_hash"):
+            reference_hashes.append(str(item["image_hash"]).strip().lower())
+        elif source == "canvas_target":
+            target_components.append(
+                {
+                    "pf_id": element_id.removeprefix("target_"),
+                    "component_name": item.get("name") or element_id,
+                    "tag": item.get("category") or "画布对象",
+                    "text_preview": item.get("description") or "",
+                    "width": item.get("base_width"),
+                    "height": item.get("base_height"),
+                    "x": item.get("x"),
+                    "y": item.get("y"),
+                }
+            )
 
     new_run = await run_manager.start_run(
         db=db,
@@ -1881,8 +1938,14 @@ async def retry_run(
         prompt=orig.prompt,
         element_ids=kept_ids,
         mode="revise",
+        page_id=orig.page_id,
         base_version=orig.baseline_version,
-        auto_match_elements=auto_match,
+        auto_match_elements=False,
+        private_assets=private_assets,
+        reference_image_hash=reference_hashes[0] if reference_hashes else None,
+        reference_image_hashes=reference_hashes[1:] or None,
+        target_components=target_components,
+        source_page_ids=original_source_page_ids,
     )
     res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == new_run.id))
     return _serialize_run(res.scalar_one())

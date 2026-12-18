@@ -464,8 +464,8 @@ class RunCreate(BaseModel):
     auto_match_elements: bool = True
     profile_id: Optional[str] = Field(default="clinical-dark", max_length=64)
     mode: Literal["auto", "revise", "create", "redesign"] = "auto"
-    viewport_width: int = Field(default=1440, ge=320, le=3840)
-    viewport_height: int = Field(default=900, ge=320, le=2160)
+    viewport_width: int = Field(default=1920, ge=320, le=3840)
+    viewport_height: int = Field(default=1200, ge=320, le=2160)
 
 
 class RunRetryRequest(BaseModel):

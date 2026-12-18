@@ -319,7 +319,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               演示
             </div>
             <div style={{ color: 'var(--pf-text-secondary)' }}>
-              隐藏所有面板与工具栏，全屏沉浸展示 1920×1080 原型（Esc 退出）
+              隐藏所有面板与工具栏，全屏沉浸展示 1920×1200 原型（Esc 退出）
             </div>
           </div>
         </div>
