@@ -128,7 +128,7 @@ interface ChatTracePaneProps {
   onOpenDeconstructModal: () => void
   onOpenByokModal: () => void
   onGenerateSfsFromSelection?: (targets: SelectedCanvasTarget[]) => void
-  onSubmitPrompt: (prompt: string, elementIds: string[], mode: 'auto' | 'revise' | 'create') => Promise<void>
+  onSubmitPrompt: (prompt: string, elementIds: string[], mode: 'auto' | 'revise' | 'create' | 'redesign') => Promise<void>
   onCancelRun: (runId: string) => Promise<void>
   onRetryRun: (run: RunItem) => Promise<void>
   onExcludeElementAndRetry: (runId: string, elementId: string) => Promise<void>
@@ -196,7 +196,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   const [previewDesign, setPreviewDesign] = useState<ProjectDesign | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [inspectorTab, setInspectorTab] = useState<'chat' | 'context'>('chat')
-  const [genMode, setGenMode] = useState<'revise' | 'create'>('revise')
+  const [genMode, setGenMode] = useState<'revise' | 'redesign'>('revise')
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   const isFlowPage = activePage?.page_type === 'flow'
@@ -206,6 +206,12 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   const hasExistingVersion = Boolean(
     activePage ? activePage.current_version > 0 : project && project.current_version > 0,
   )
+  const canRedesign = Boolean(
+    activePage &&
+      activePage.page_type === 'screen' &&
+      activePage.current_version === 1 &&
+      !isRunning,
+  )
   const effectiveBaseline = activePage?.baseline_version ?? project?.baseline_version ?? 0
   const effectiveRevertNote = activePage?.pending_revert_note ?? project?.pending_revert_note
   const screenPages = projectPages.filter((pg) => pg.page_type === 'screen')
@@ -213,7 +219,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   const pageNameById = new Map(projectPages.map((pg) => [pg.id, pg.name]))
 
   useEffect(() => {
-    setGenMode(hasExistingVersion ? 'revise' : 'create')
+    setGenMode(hasExistingVersion ? 'revise' : 'revise')
   }, [project?.id, activePage?.id, hasExistingVersion])
 
   useEffect(() => {
@@ -230,6 +236,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
 
   const handleSend = async () => {
     if (!project || isRunning || submitting || !promptDraft.trim()) return
+    if (genMode === 'redesign' && !canRedesign) return
     setSubmitting(true)
     setInspectorTab('chat')
     try {
@@ -806,18 +813,23 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   }`}
                   style={{ borderRadius: isFloating ? '9999px' : undefined }}
                 >
-                  迭代 V{effectiveBaseline}
+                  迭代并生成 V{effectiveBaseline + 1}
                 </button>
                 <button
                   type="button"
-                  disabled={isRunning}
-                  onClick={() => setGenMode('create')}
+                  disabled={!canRedesign}
+                  onClick={() => canRedesign && setGenMode('redesign')}
                   className={`px-2.5 py-0.5 text-[11px] transition cursor-pointer ${
-                    genMode === 'create' ? 'pf-seg-active font-medium' : 'pf-seg-idle'
+                    genMode === 'redesign' ? 'pf-seg-active font-medium' : 'pf-seg-idle'
                   }`}
                   style={{ borderRadius: isFloating ? '9999px' : undefined }}
+                  title={
+                    canRedesign
+                      ? '重新生成并替换当前 V1；设计稿原图和图元可按需挂载'
+                      : '仅在页面只有有效 V1 且没有其他任务运行时可用'
+                  }
                 >
-                  从零重构
+                  从零重构并替换 V1
                 </button>
               </div>
               <span className="text-[10px] font-mono" style={{ color: 'var(--pf-text-muted)' }}>
@@ -1352,14 +1364,20 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   <button
                     type="button"
                     onClick={handleSend}
-                    disabled={!project || isRunning || submitting || !promptDraft.trim()}
+                    disabled={!project || isRunning || submitting || !promptDraft.trim() || (genMode === 'redesign' && !canRedesign)}
                     className="pf-btn-primary px-3 py-1.5 disabled:opacity-40 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
                     style={{
                       borderRadius: isFloating ? '9999px' : isConsole ? '2px' : 'var(--pf-radius-sm)',
                     }}
                   >
                     <Send className="w-3.5 h-3.5 shrink-0" />
-                    <span>{hasExistingVersion && genMode === 'revise' ? '应用修改' : '生成'}</span>
+                    <span>
+                      {genMode === 'redesign'
+                        ? '重构并替换 V1'
+                        : hasExistingVersion
+                          ? `迭代并生成 V${effectiveBaseline + 1}`
+                          : '生成 V1'}
+                    </span>
                   </button>
                 )}
               </div>

@@ -353,6 +353,7 @@ export interface RunItem {
   page_id?: string | null
   user_ldap: string
   prompt: string
+  mode?: 'auto' | 'revise' | 'create' | 'redesign'
   element_ids: string[]
   attached_elements: AttachedElementSnapshot[]
   source_page_ids?: string[]

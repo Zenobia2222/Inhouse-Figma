@@ -165,6 +165,7 @@ class Run(Base):
     )
     user_ldap: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    mode: Mapped[str] = mapped_column(String(24), default="auto", nullable=False)
     element_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # JSON array of IDs
     element_snapshots_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # Frozen display info
     source_page_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # Flow assembly source pages

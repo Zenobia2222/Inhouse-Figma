@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import shutil
 import time
 from datetime import datetime, timezone
 from typing import AsyncIterator, Literal, Optional
@@ -23,7 +24,9 @@ from app.storage import (
     atomic_write_text,
     commit_html_to_nas_version,
     commit_workspace_src_to_nas_version,
+    archive_nas_version_snapshot,
     get_nas_deconstruct_asset_path,
+    get_nas_version_src_dir,
     has_modular_workspace_sources,
     prepare_flow_source_snapshot,
     prepare_run_element_snapshot,
@@ -274,6 +277,22 @@ class ConcurrentRunManager:
             target_page = screen_pages[0] if screen_pages else all_pages[0]
         is_primary_screen = target_page.id == primary_screen_id
 
+        if mode == "redesign":
+            if target_page.page_type != "screen" or target_page.current_version != 1:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="从零重构仅在页面只有有效 V1 时可用；生成 V2 或更高版本后将无法再次启动。",
+                )
+            if reference_image_hash:
+                try:
+                    reference_source = get_nas_deconstruct_asset_path(
+                        user_ldap, project_id, "sources", reference_image_hash.strip().lower()
+                    )
+                except ValueError as exc:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="设计稿原图 Hash 无效") from exc
+                if not reference_source.exists():
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="设计稿原图文件不存在，请重新挂载")
+
         # Validate flow source_page_ids if provided
         clean_source_page_ids: list[str] = []
         source_page_specs: list[dict] = []
@@ -320,6 +339,7 @@ class ConcurrentRunManager:
 
         # 3. Resolve effective base_version (Focus-as-baseline, US-06 / AC-10)
         effective_baseline = target_page.baseline_version if base_version is None else base_version
+        build_baseline = 0 if mode == "redesign" else effective_baseline
         if effective_baseline > 0:
             ver_check = await db.execute(
                 select(ProjectVersion).where(
@@ -488,6 +508,7 @@ class ConcurrentRunManager:
             page_id=target_page.id,
             user_ldap=user_ldap,
             prompt=prompt.strip(),
+            mode=mode,
             element_ids=json.dumps([e.id for e in selected_elements], ensure_ascii=False),
             element_snapshots_json=json.dumps(persisted_snapshots, ensure_ascii=False),
             source_page_ids_json=json.dumps(clean_source_page_ids, ensure_ascii=False),
@@ -634,6 +655,7 @@ class ConcurrentRunManager:
                 is_primary_screen=is_primary_screen,
                 source_page_specs=source_page_specs,
                 baseline_version=effective_baseline,
+                build_baseline_version=build_baseline,
                 session_id=target_page.session_id,
                 pending_revert_note=revert_note,
                 elem_dicts=elem_dicts,
@@ -682,6 +704,7 @@ class ConcurrentRunManager:
         user_ldap: str,
         prompt: str,
         baseline_version: int,
+        build_baseline_version: Optional[int] = None,
         session_id: Optional[str],
         pending_revert_note: Optional[str],
         elem_dicts: list[dict],
@@ -736,7 +759,8 @@ class ConcurrentRunManager:
 
         try:
             # Step 1: Sync baseline from NAS to fixed local SSD workdir + snapshot elements & flow source pages
-            workdir = sync_baseline_to_workdir(user_ldap, project_id, baseline_version, page_id=page_id)
+            build_baseline = baseline_version if build_baseline_version is None else build_baseline_version
+            workdir = sync_baseline_to_workdir(user_ldap, project_id, build_baseline, page_id=page_id)
             mounted_source_pages: list[dict] = []
             inherited_asset_hashes: list[str] = []
             if page_type == "flow" and source_page_specs and page_id:
@@ -778,7 +802,7 @@ class ConcurrentRunManager:
                 else determine_generation_mode(
                     project_design_count=project_design_count,
                     run_reference_count=run_ref_count,
-                    baseline_version=baseline_version,
+                    baseline_version=build_baseline,
                     has_modular_src=modular_src_present,
                 )
             )
@@ -789,8 +813,8 @@ class ConcurrentRunManager:
                 user_ldap=user_ldap,
                 project_dir=workdir,
                 prompt=prompt,
-                session_id=session_id,
-                baseline_version=baseline_version,
+                session_id=None if mode == "redesign" else session_id,
+                baseline_version=build_baseline,
                 pending_revert_note=pending_revert_note,
                 elements_manifest=manifest,
                 protocol=protocol,
@@ -854,41 +878,68 @@ class ConcurrentRunManager:
                 )
                 raise ValueError(f"HTML 校验失败：{reason}（系统已自动保留上一版本完好）")
 
-            # Step 4: Allocate next monotonic version_num per Page & atomically commit to NAS
+            # Step 4: Commit a new monotonic version, or replace the only active V1 for redesign.
             async with async_session_factory() as db:
-                if page_id:
+                if mode == "redesign":
+                    next_ver = 1
+                elif page_id:
                     max_ver_res = await db.execute(
                         select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
                             ProjectVersion.page_id == page_id
                         )
                     )
+                    next_ver = int(max_ver_res.scalar_one()) + 1
                 else:
                     max_ver_res = await db.execute(
                         select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
                             ProjectVersion.project_id == project_id
                         )
                     )
-                next_ver = int(max_ver_res.scalar_one()) + 1
+                    next_ver = int(max_ver_res.scalar_one()) + 1
 
+                if mode == "redesign":
+                    archive_nas_version_snapshot(
+                        user_ldap, project_id, 1, f"redesign_{run_id}", page_id=page_id
+                    )
                 nas_path = commit_html_to_nas_version(
                     user_ldap, project_id, next_ver, validation.normalized_html, page_id=page_id
                 )
                 if has_modular_workspace_sources(workdir):
                     commit_workspace_src_to_nas_version(user_ldap, project_id, next_ver, workdir, page_id=page_id)
+                elif mode == "redesign":
+                    old_src = get_nas_version_src_dir(user_ldap, project_id, next_ver, page_id=page_id)
+                    if old_src.exists():
+                        shutil.rmtree(old_src, ignore_errors=True)
+                    if not bundled_files:
+                        index_file.write_text(validation.normalized_html, encoding="utf-8")
                 elif not bundled_files:
                     index_file.write_text(validation.normalized_html, encoding="utf-8")
 
-                ver_row = ProjectVersion(
-                    project_id=project_id,
-                    page_id=page_id,
-                    version_num=next_ver,
-                    parent_version=baseline_version,
-                    nas_path=str(nas_path),
-                    referenced_hashes=json.dumps(validation.referenced_hashes),
-                    run_id=run_id,
-                    prompt_summary=prompt[:180],
-                )
-                db.add(ver_row)
+                if mode == "redesign":
+                    ver_res = await db.execute(
+                        select(ProjectVersion).where(
+                            ProjectVersion.page_id == page_id,
+                            ProjectVersion.version_num == 1,
+                        )
+                    )
+                    ver_row = ver_res.scalar_one()
+                    ver_row.parent_version = 0
+                    ver_row.nas_path = str(nas_path)
+                    ver_row.referenced_hashes = json.dumps(validation.referenced_hashes)
+                    ver_row.run_id = run_id
+                    ver_row.prompt_summary = prompt[:180]
+                else:
+                    ver_row = ProjectVersion(
+                        project_id=project_id,
+                        page_id=page_id,
+                        version_num=next_ver,
+                        parent_version=baseline_version,
+                        nas_path=str(nas_path),
+                        referenced_hashes=json.dumps(validation.referenced_hashes),
+                        run_id=run_id,
+                        prompt_summary=prompt[:180],
+                    )
+                    db.add(ver_row)
                 if page_id:
                     await db.execute(
                         update(ProjectPage)

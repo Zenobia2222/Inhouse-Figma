@@ -214,7 +214,7 @@ export const api = {
     prompt: string,
     element_ids: string[],
     opts?: {
-      mode?: 'auto' | 'revise' | 'create'
+      mode?: 'auto' | 'revise' | 'create' | 'redesign'
       viewport_width?: number
       viewport_height?: number
       base_version?: number
@@ -471,7 +471,7 @@ export const api = {
     prompt: string,
     element_ids: string[],
     opts?: {
-      mode?: 'auto' | 'revise' | 'create'
+      mode?: 'auto' | 'revise' | 'create' | 'redesign'
       viewport_width?: number
       viewport_height?: number
       base_version?: number

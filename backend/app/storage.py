@@ -396,6 +396,27 @@ def commit_html_to_nas_version(
     return target
 
 
+def archive_nas_version_snapshot(
+    user_ldap: str, project_id: str, version_num: int, archive_key: str, page_id: Optional[str] = None
+) -> Optional[Path]:
+    """Keep a replaced version snapshot in the local backend workspace."""
+    source_dir = get_nas_project_versions_dir(user_ldap, project_id, page_id=page_id) / f"v{version_num}"
+    if not source_dir.exists():
+        return None
+    archive_root = get_project_workdir(user_ldap, project_id, page_id=page_id) / ".history" / archive_key
+    archive_root.parent.mkdir(parents=True, exist_ok=True)
+    if archive_root.exists():
+        shutil.rmtree(archive_root, ignore_errors=True)
+    for source_file in source_dir.rglob("*"):
+        if not source_file.is_file():
+            continue
+        relative = source_file.relative_to(source_dir)
+        target_file = archive_root / relative
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source_file, target_file)
+    return archive_root
+
+
 def get_nas_version_src_dir(
     user_ldap: str, project_id: str, version_num: int, page_id: Optional[str] = None
 ) -> Path:

@@ -163,6 +163,7 @@ async def init_db() -> None:
                     ("element_kind", "VARCHAR(16)"),
                 ],
                 "runs": [
+                    ("mode", "VARCHAR(24) NOT NULL DEFAULT 'auto'"),
                     ("error_code", "VARCHAR(64)"),
                     ("page_id", "VARCHAR(40)"),
                     ("source_page_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
@@ -188,7 +189,6 @@ async def init_db() -> None:
                 for col_name, col_ddl in cols:
                     if col_name not in existing_cols:
                         await conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN {col_name} {col_ddl};"))
-
             # Rebuild project_versions if legacy uq_project_version_num constraint exists
             ddl_res = await conn.execute(
                 text("SELECT sql FROM sqlite_master WHERE type='table' AND name='project_versions';")
@@ -246,6 +246,7 @@ async def init_db() -> None:
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS base_height INTEGER;",
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS element_kind VARCHAR(16);",
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS error_code VARCHAR(64);",
+                "ALTER TABLE runs ADD COLUMN IF NOT EXISTS mode VARCHAR(24) NOT NULL DEFAULT 'auto';",
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS source_page_ids_json TEXT NOT NULL DEFAULT '[]';",
                 "ALTER TABLE project_designs ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",

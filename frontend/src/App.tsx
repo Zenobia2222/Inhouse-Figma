@@ -683,7 +683,7 @@ export default function App() {
   const handleSubmitPrompt = async (
     prompt: string,
     elementIds: string[],
-    mode: 'auto' | 'revise' | 'create' = 'auto',
+    mode: 'auto' | 'revise' | 'create' | 'redesign' = 'auto',
     overrides?: {
       privateAssets?: CroppedAssetOut[]
       referenceImageHash?: string | null
@@ -750,12 +750,14 @@ export default function App() {
             }
           : newRun
       setPromptDraft('')
-      setAttachedElements([])
-      setAttachedPrivateAssets([])
-      setSelectedCanvasTargets([])
-      setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
-      setReferenceImage(null)
-      setSelectedDesignIds([])
+      if (mode !== 'redesign') {
+        setAttachedElements([])
+        setAttachedPrivateAssets([])
+        setSelectedCanvasTargets([])
+        setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
+        setReferenceImage(null)
+        setSelectedDesignIds([])
+      }
       setRuns((prev) => [...prev, runForDisplay])
       setProjects((prev) =>
         prev.map((p) =>

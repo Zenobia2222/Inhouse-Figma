@@ -496,6 +496,7 @@ class RunOut(BaseModel):
     page_id: Optional[str] = None
     user_ldap: str
     prompt: str
+    mode: Literal["auto", "revise", "create", "redesign"] = "auto"
     element_ids: list[str]
     attached_elements: list[AttachedElementSnapshot]
     source_page_ids: list[str] = Field(default_factory=list)

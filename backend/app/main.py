@@ -398,6 +398,7 @@ def _serialize_run(r: Run) -> RunOut:
         page_id=getattr(r, "page_id", None),
         user_ldap=r.user_ldap,
         prompt=r.prompt,
+        mode=getattr(r, "mode", "auto"),
         element_ids=elem_ids,
         attached_elements=attached,
         source_page_ids=src_page_ids,
@@ -1869,6 +1870,7 @@ async def retry_run(
     orig = await db.get(Run, run_id)
     if not orig or orig.user_ldap != user.ldap_username:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="任务不存在或无权重试")
+    retry_page = await db.get(ProjectPage, orig.page_id) if orig.page_id else None
 
     try:
         orig_ids = json.loads(orig.element_ids or "[]")
@@ -1931,13 +1933,20 @@ async def retry_run(
                 }
             )
 
+    retry_mode = getattr(orig, "mode", "auto")
+    if retry_mode == "auto":
+        retry_mode = "create" if orig.baseline_version == 0 else "revise"
+        legacy_v1_redesign_prompt = "本轮（V1）" in orig.prompt or "本轮(V1)" in orig.prompt
+        if orig.baseline_version == 1 and retry_page and retry_page.current_version == 1 and legacy_v1_redesign_prompt:
+            retry_mode = "redesign"
+
     new_run = await run_manager.start_run(
         db=db,
         user_ldap=user.ldap_username,
         project_id=orig.project_id,
         prompt=orig.prompt,
         element_ids=kept_ids,
-        mode="revise",
+        mode=retry_mode if retry_mode in {"auto", "create", "revise", "redesign"} else "auto",
         page_id=orig.page_id,
         base_version=orig.baseline_version,
         auto_match_elements=False,
