@@ -74,6 +74,7 @@ def test_minimal_codex_prompt_zero_harness_and_dynamic_context(tmp_path: Path) -
     assert "./assets/<hash>.(png|svg)" in prompt
     assert ".context/mastergo/index.json" in prompt
     assert ".context/mastergo/sections/chunk_*.json" in prompt
+    assert "当前目录 `./assets/` 下" in prompt
     assert "-i" in prompt
     assert ".context/elements/manifest.json" in prompt
     assert "已回退至 V1" in prompt

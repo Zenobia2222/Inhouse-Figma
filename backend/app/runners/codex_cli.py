@@ -82,6 +82,10 @@ def _build_minimal_codex_prompt(ctx: AgentRunContext, ref_images: Optional[list[
         ctx_facts.append(
             "MasterGo 离线设计快照位于 `.context/mastergo/index.json` 与 `.context/mastergo/sections/chunk_*.json`。"
         )
+    if ctx.mastergo_bundle_id or (ctx.project_dir / "assets").exists():
+        ctx_facts.append(
+            "所有 `./assets/<hash>.(png|svg)` 资产已就绪于当前目录 `./assets/` 下，直接检查或引用即可，无需搜索工作区外目录。"
+        )
     if ref_images:
         ctx_facts.append(f"设计稿参考图（共 {len(ref_images)} 张）已通过 `-i` 参数直接挂载。")
     manifest_file = ctx.project_dir / ".context" / "elements" / "manifest.json"

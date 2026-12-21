@@ -818,6 +818,28 @@ def prepare_run_element_snapshot(
             raise FileNotFoundError(f"MasterGo 离线设计快照目录不存在或已失效：{bid}")
         dst_mg = workdir / ".context" / "mastergo"
         shutil.copytree(src_bundle, dst_mg)
+        # Materialize localized ./assets/<hash>.(png|svg) into <workdir>/assets/ so CLI agents can inspect directly
+        try:
+            mg_index = json.loads((dst_mg / "index.json").read_text(encoding="utf-8"))
+            loc_assets = mg_index.get("localized_assets") if isinstance(mg_index, dict) else []
+            if isinstance(loc_assets, list) and loc_assets:
+                crops_dir = get_nas_deconstruct_dir(user_ldap, project_id, "crops")
+                dst_assets_dir = workdir / "assets"
+                dst_assets_dir.mkdir(parents=True, exist_ok=True)
+                asset_re = re.compile(r"^\./assets/([a-f0-9]{64})\.(png|svg)$", re.IGNORECASE)
+                for entry in loc_assets:
+                    if not isinstance(entry, dict):
+                        continue
+                    m = asset_re.match(str(entry.get("path") or "").strip())
+                    if not m:
+                        continue
+                    ahash, aext = m.group(1).lower(), m.group(2).lower()
+                    src_f = _assert_within(crops_dir, crops_dir / f"{ahash}.{aext}")
+                    dst_f = _assert_within(dst_assets_dir, dst_assets_dir / f"{ahash}.{aext}")
+                    if src_f.exists() and not dst_f.exists():
+                        shutil.copyfile(src_f, dst_f)
+        except Exception:
+            pass
 
     ctx_dir = workdir / ".context" / "elements"
     if ctx_dir.exists():
