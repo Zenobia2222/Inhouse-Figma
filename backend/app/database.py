@@ -151,6 +151,8 @@ async def init_db() -> None:
                 "project_versions": [
                     ("parent_version", "INTEGER NOT NULL DEFAULT 0"),
                     ("page_id", "VARCHAR(40)"),
+                    ("commit_message", "VARCHAR(240) NOT NULL DEFAULT ''"),
+                    ("suggested_commit_message", "VARCHAR(240) NOT NULL DEFAULT ''"),
                 ],
                 "elements": [
                     ("purpose", "TEXT NOT NULL DEFAULT ''"),
@@ -209,6 +211,8 @@ async def init_db() -> None:
                             referenced_hashes TEXT NOT NULL DEFAULT '[]',
                             run_id VARCHAR(40),
                             prompt_summary VARCHAR(240) NOT NULL DEFAULT '',
+                            commit_message VARCHAR(240) NOT NULL DEFAULT '',
+                            suggested_commit_message VARCHAR(240) NOT NULL DEFAULT '',
                             created_at DATETIME NOT NULL,
                             CONSTRAINT uq_page_version_num UNIQUE (page_id, version_num)
                         );
@@ -219,8 +223,8 @@ async def init_db() -> None:
                     text(
                         """
                         INSERT INTO project_versions_v2
-                            (id, project_id, page_id, version_num, parent_version, nas_path, referenced_hashes, run_id, prompt_summary, created_at)
-                        SELECT id, project_id, page_id, version_num, parent_version, nas_path, referenced_hashes, run_id, prompt_summary, created_at
+                            (id, project_id, page_id, version_num, parent_version, nas_path, referenced_hashes, run_id, prompt_summary, commit_message, suggested_commit_message, created_at)
+                        SELECT id, project_id, page_id, version_num, parent_version, nas_path, referenced_hashes, run_id, prompt_summary, commit_message, suggested_commit_message, created_at
                         FROM project_versions;
                         """
                     )
@@ -235,6 +239,8 @@ async def init_db() -> None:
             pg_ddls = [
                 "ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS parent_version INTEGER NOT NULL DEFAULT 0;",
                 "ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",
+                "ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS commit_message VARCHAR(240) NOT NULL DEFAULT '';",
+                "ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS suggested_commit_message VARCHAR(240) NOT NULL DEFAULT '';",
                 "ALTER TABLE project_versions DROP CONSTRAINT IF EXISTS uq_project_version_num;",
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_page_version_num ON project_versions (page_id, version_num);",
                 "ALTER TABLE elements ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT '';",

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 MAX_IMPORT_HTML_CHARS = 10 * 1024 * 1024
@@ -90,8 +91,23 @@ class ProjectVersionOut(BaseModel):
     referenced_hashes: list[str]
     run_id: Optional[str] = None
     prompt_summary: str
+    commit_message: str = ""
+    suggested_commit_message: str = ""
     has_external_assets: bool
     created_at: datetime
+
+
+class CommitMessageUpdate(BaseModel):
+    commit_message: str = Field(default="", max_length=200)
+
+    @field_validator("commit_message", mode="before")
+    @classmethod
+    def _normalize_commit_message(cls, v: object) -> str:
+        if v is None:
+            return ""
+        text = str(v)
+        text = re.sub(r"[\r\n\t]+", " ", text).strip()
+        return text
 
 
 class SetBaselineRequest(BaseModel):

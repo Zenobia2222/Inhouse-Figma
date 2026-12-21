@@ -270,6 +270,16 @@ export const api = {
     }),
   listPageVersions: (pageId: string) =>
     request<ProjectVersion[]>(`/api/pages/${pageId}/versions`),
+  updatePageVersionCommitMessage: (pageId: string, versionNum: number, commitMessage: string) =>
+    request<ProjectVersion>(`/api/pages/${pageId}/versions/${versionNum}/commit-message`, {
+      method: 'PATCH',
+      body: JSON.stringify({ commit_message: commitMessage }),
+    }),
+  updateProjectVersionCommitMessage: (projectId: string, versionNum: number, commitMessage: string) =>
+    request<ProjectVersion>(`/api/projects/${projectId}/versions/${versionNum}/commit-message`, {
+      method: 'PATCH',
+      body: JSON.stringify({ commit_message: commitMessage }),
+    }),
   getPageVersionPreviewHtml: (pageId: string, versionNum: number) =>
     request<string>(`/api/pages/${pageId}/versions/${versionNum}/preview`),
   applyPageVisualPatch: (pageId: string, versionNum: number, patches: VisualPatchOp[], summary?: string) =>

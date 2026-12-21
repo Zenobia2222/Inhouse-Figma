@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import UserInfo, get_current_user
 from app.analysis_job import AnalysisJob, JobError
 from app.analysis_runner import run_static_analysis
+from app.commit_suggester import suggest_for_html_import
 from app.database import get_db
 from app.html_package import analyze_package, package_to_dict
 from app.html_states import ElementObject, StateGraph, StateGraphError, StateSnapshot, Step
@@ -107,6 +108,7 @@ async def _save_version(
         project_id=page.project_id, page_id=page.id, version_num=number, parent_version=page.current_version,
         nas_path=str(entry_path), referenced_hashes=json.dumps([item["sha256"] for item in manifest["files"]]),
         prompt_summary=f"{label}：{entry}"[:240],
+        suggested_commit_message=suggest_for_html_import(entry),
     ))
     page.current_version = number
     page.updated_at = utcnow()
