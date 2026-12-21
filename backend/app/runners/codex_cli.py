@@ -33,6 +33,15 @@ def _collect_reference_images(project_dir: Path) -> list[Path]:
     return found
 
 
+def _normalize_responses_base_url(url: str) -> str:
+    cleaned = (url or "").strip().rstrip("/").replace('"', "")
+    if not cleaned:
+        return ""
+    if cleaned.lower().endswith("/v1"):
+        return cleaned
+    return f"{cleaned}/v1"
+
+
 def write_isolated_codex_config(user_home: Path, gateway_base_url: str) -> Path:
     """
     Write minimal per-user `$CODEX_HOME/config.toml` pointing to ProtoForge Gateway via Responses API.
@@ -40,8 +49,10 @@ def write_isolated_codex_config(user_home: Path, gateway_base_url: str) -> Path:
     """
     codex_home = user_home / ".codex"
     codex_home.mkdir(parents=True, exist_ok=True)
-    base_url = (gateway_base_url or "").strip().rstrip("/").replace('"', "")
+    base_url = _normalize_responses_base_url(gateway_base_url)
     toml_text = (
+        'approval_policy = "never"\n'
+        'sandbox_mode = "danger-full-access"\n'
         'model_provider = "protoforge"\n\n'
         "[model_providers.protoforge]\n"
         'name = "ProtoForge Gateway"\n'
@@ -160,6 +171,7 @@ class CodexCLIRunner(BaseAgentRunner):
                 "resume",
                 "--json",
                 "--skip-git-repo-check",
+                "--dangerously-bypass-approvals-and-sandbox",
                 "-m",
                 ctx.model_name,
                 ctx.session_id or "",
@@ -171,8 +183,7 @@ class CodexCLIRunner(BaseAgentRunner):
                 "exec",
                 "--json",
                 "--skip-git-repo-check",
-                "--sandbox",
-                "workspace-write",
+                "--dangerously-bypass-approvals-and-sandbox",
                 "-C",
                 str(ctx.project_dir),
                 "-m",
@@ -182,7 +193,7 @@ class CodexCLIRunner(BaseAgentRunner):
                 cmd.extend(["-i", str(img)])
             cmd.append("-")
 
-        base_url = (ctx.gateway_base_url or "").strip().rstrip("/")
+        base_url = _normalize_responses_base_url(ctx.gateway_base_url)
         env = {
             **os.environ,
             "HOME": str(user_home),

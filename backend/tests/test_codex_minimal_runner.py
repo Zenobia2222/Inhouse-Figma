@@ -13,7 +13,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.runners import ClaudeCodeCLIRunner, CodexCLIRunner, get_agent_runner
 from app.runners.base import AgentRunContext
-from app.runners.codex_cli import _build_minimal_codex_prompt, write_isolated_codex_config
+from app.runners.codex_cli import (
+    _build_minimal_codex_prompt,
+    _normalize_responses_base_url,
+    write_isolated_codex_config,
+)
 
 
 def test_runner_registry_returns_codex_and_cc() -> None:
@@ -23,11 +27,18 @@ def test_runner_registry_returns_codex_and_cc() -> None:
 
 
 def test_isolated_codex_config_toml_has_responses_and_no_plaintext_key(tmp_path: Path) -> None:
+    assert _normalize_responses_base_url("https://ai-gw.example.com") == "https://ai-gw.example.com/v1"
+    assert _normalize_responses_base_url("https://ai-gw.example.com/") == "https://ai-gw.example.com/v1"
+    assert _normalize_responses_base_url("https://ai-gw.example.com/v1") == "https://ai-gw.example.com/v1"
+    assert _normalize_responses_base_url("https://ai-gw.example.com/v1/") == "https://ai-gw.example.com/v1"
+
     secret_key = "sk-codex-super-secret-key-999"
-    codex_home = write_isolated_codex_config(tmp_path, "https://ai-gw.example.com/v1/")
+    codex_home = write_isolated_codex_config(tmp_path, "https://ai-gw.example.com/")
     cfg_path = codex_home / "config.toml"
     assert cfg_path.exists()
     text = cfg_path.read_text(encoding="utf-8")
+    assert 'approval_policy = "never"' in text
+    assert 'sandbox_mode = "danger-full-access"' in text
     assert 'model_provider = "protoforge"' in text
     assert 'base_url = "https://ai-gw.example.com/v1"' in text
     assert 'env_key = "OPENAI_API_KEY"' in text
@@ -170,7 +181,7 @@ async def test_codex_cli_runner_exec_and_resume_ndjson_trace(tmp_path: Path) -> 
         baseline_version=0,
         pending_revert_note=None,
         model_name="GPT-6.3-Astra",
-        gateway_base_url="https://ai-gw.example.com/v1",
+        gateway_base_url="https://ai-gw.example.com",
         api_key="sk-secret-abc",
         user_home_dir=user_home,
         viewport_width=1920,
@@ -184,14 +195,14 @@ async def test_codex_cli_runner_exec_and_resume_ndjson_trace(tmp_path: Path) -> 
 
     assert tid == "thr_codex_001"
     args_new, kwargs_new = captured_calls[0]
-    assert list(args_new[:6]) == [
+    assert list(args_new[:5]) == [
         "/usr/local/bin/codex",
         "exec",
         "--json",
         "--skip-git-repo-check",
-        "--sandbox",
-        "workspace-write",
+        "--dangerously-bypass-approvals-and-sandbox",
     ]
+    assert "--sandbox" not in args_new
     assert "-i" in args_new and str(ref_png) in args_new
     assert args_new[-1] == "-"
     assert kwargs_new["env"]["OPENAI_API_KEY"] == "sk-secret-abc"
@@ -216,7 +227,7 @@ async def test_codex_cli_runner_exec_and_resume_ndjson_trace(tmp_path: Path) -> 
         baseline_version=1,
         pending_revert_note=None,
         model_name="GPT-6.3-Astra",
-        gateway_base_url="https://ai-gw.example.com/v1",
+        gateway_base_url="https://ai-gw.example.com",
         api_key="sk-secret-abc",
         user_home_dir=user_home,
     )
@@ -233,6 +244,7 @@ async def test_codex_cli_runner_exec_and_resume_ndjson_trace(tmp_path: Path) -> 
         "resume",
         "--json",
         "--skip-git-repo-check",
+        "--dangerously-bypass-approvals-and-sandbox",
         "-m",
         "GPT-6.3-Astra",
         "thr_codex_001",
