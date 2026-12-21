@@ -30,9 +30,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.crypto import encrypt_api_key, mask_api_key
 from app.database import async_session_factory, init_db
 from app.main import app
-from app.mastergo_mcp import MasterGoUrlError, parse_mastergo_url
+from app.mastergo_mcp import (
+    MasterGoMCPError,
+    MasterGoRenderPermissionError,
+    MasterGoUrlError,
+    _extract_mcp_payload,
+    parse_mastergo_url,
+)
 from app.mastergo_pipeline import (
     MasterGoPipelineError,
+    _collect_bitmap_urls,
+    _extract_fonts_and_texts,
+    _parse_canvas_meta,
     cleanup_expired_and_finished_bundles,
     compile_mastergo_bundle_from_client,
     get_nas_mastergo_bundle_dir,
@@ -545,3 +554,119 @@ async def test_phase5_api_conflicts_retry_session_isolation_and_cleanup() -> Non
     finally:
         await client.aclose()
         await other.aclose()
+
+
+# ---------------------------------------------------------------------------
+# 7. Gate 2 Regression Tests (Fixes 1-4)
+# ---------------------------------------------------------------------------
+def test_extract_mcp_payload_no_false_positive_on_dsl_containing_10015_10020() -> None:
+    dsl_payload = {
+        "frameName": "病历号 10015 与 10020 监控界面",
+        "sections": [
+            {"id": "10015:10020", "characters": "患者ID 10015 / 设备码 10020"},
+        ],
+    }
+    res = _extract_mcp_payload(
+        {"isError": False, "content": [{"type": "text", "text": json.dumps(dsl_payload, ensure_ascii=False)}]}
+    )
+    assert isinstance(res, dict)
+    assert res["frameName"] == dsl_payload["frameName"]
+
+    # Top-level code=10020 still raises MasterGoRenderPermissionError
+    with pytest.raises(MasterGoRenderPermissionError):
+        _extract_mcp_payload(
+            {"isError": False, "content": [{"type": "text", "text": json.dumps({"code": 10020, "msg": "denied"})}]}
+        )
+
+    # Non-JSON plain text containing 10015 still raises MasterGoMCPError("10015")
+    with pytest.raises(MasterGoMCPError) as exc_plain:
+        _extract_mcp_payload(
+            {"isError": False, "content": [{"type": "text", "text": "Gateway timeout error 10015"}]}
+        )
+    assert exc_plain.value.code == "10015"
+
+
+def test_collect_bitmap_urls_skips_text_urls_and_keeps_mastergo_images() -> None:
+    sec = {
+        "id": "0:1",
+        "children": [
+            {"id": "0:2", "type": "TEXT", "characters": "详见 https://docs.example.com/help 与 https://image-resource.mastergo.com/ignored_in_text.png"},
+            {"id": "0:3", "type": "TEXT", "text": "https://portal.internal/abc"},
+            {"id": "0:4", "rowTexts": ["访问 https://foo.bar/guide", "正常文案"]},
+            {"id": "0:5", "note": "https://other-host.example.com/pic.png"},
+            {"id": "0:6", "type": "IMAGE", "url": "https://image-resource.mastergo.com/real/hero.png"},
+        ],
+    }
+    urls: list[str] = []
+    _collect_bitmap_urls(sec, urls)
+    assert urls == ["https://image-resource.mastergo.com/real/hero.png"]
+
+
+def test_parse_canvas_meta_root_container_px_and_dsl_styles_fonts() -> None:
+    toc = {"frameName": "检查工作站", "sections": [{"id": "0:1"}]}
+    first_sec = {
+        "dsl": {
+            "rootContainer": {
+                "width": "1920px",
+                "minHeight": "1080px",
+                "background": "#0b1220",
+            },
+            "styles": {
+                "font_1": {"value": {"family": "UIH-Display-Pro", "size": 16}},
+                "font_2": {"value": {"family": "Arial", "size": 14}},
+                "color_1": {"value": "#ffffff"},
+            },
+        }
+    }
+    name, w, h, bg, _ = _parse_canvas_meta(toc, first_sec)
+    assert name == "检查工作站"
+    assert (w, h) == (1920, 1080)
+    assert bg == "#0b1220"
+
+    fonts: set[str] = set()
+    texts: list[str] = []
+    _extract_fonts_and_texts(first_sec, fonts, texts, set())
+    assert "UIH-Display-Pro" in fonts
+    assert "Arial" in fonts
+
+
+@pytest.mark.asyncio
+async def test_startup_cleanup_recovers_inflight_and_generating_bundles() -> None:
+    client = await _login_client("zhangsan")
+    try:
+        proj = (await client.post("/api/projects", json={"name": "Phase5 Recovery"})).json()
+        pid = proj["id"]
+        pg_id = next(p["id"] for p in proj["pages"] if p["page_type"] == "screen")
+
+        async with async_session_factory() as db:
+            b_fetch = MasterGoBundle(
+                project_id=pid,
+                page_id=pg_id,
+                user_ldap="zhangsan",
+                state="FETCHING",
+                file_id="f1",
+                layer_id="0:1",
+            )
+            b_gen = MasterGoBundle(
+                project_id=pid,
+                page_id=pg_id,
+                user_ldap="zhangsan",
+                state="GENERATING",
+                file_id="f1",
+                layer_id="0:2",
+                expires_at=utcnow() + timedelta(hours=12),
+            )
+            db.add_all([b_fetch, b_gen])
+            await db.commit()
+            id_fetch, id_gen = b_fetch.id, b_gen.id
+
+        await cleanup_expired_and_finished_bundles()
+
+        async with async_session_factory() as db:
+            r_fetch = await db.get(MasterGoBundle, id_fetch)
+            r_gen = await db.get(MasterGoBundle, id_gen)
+            assert r_fetch is not None and r_fetch.state == "FAILED"
+            assert r_fetch.error_code == "MASTERGO_SERVER_RESTART"
+            assert r_gen is not None and r_gen.state == "READY"
+    finally:
+        await client.aclose()

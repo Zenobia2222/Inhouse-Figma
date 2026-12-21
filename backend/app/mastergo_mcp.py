@@ -207,26 +207,30 @@ def _extract_mcp_payload(result: dict[str, Any]) -> Any:
         return {"images": images}
 
     if combined:
-        code = _detect_error_code(combined)
-        if code == "10020":
-            raise MasterGoRenderPermissionError("10020", "当前 MasterGo 账号未开放云端图层渲染权限（10020）。")
-        if code == "10015":
-            raise MasterGoMCPError("10015", "MasterGo 服务端繁忙或解析超时（10015），请稍后重试。")
         try:
             parsed = json.loads(combined)
-            if isinstance(parsed, dict):
-                err_code = str(parsed.get("code") or parsed.get("errorCode") or "")
-                if err_code == "10020":
-                    raise MasterGoRenderPermissionError("10020", "当前 MasterGo 账号未开放云端图层渲染权限（10020）。")
-                if err_code == "10015":
-                    raise MasterGoMCPError("10015", "MasterGo 服务端繁忙或解析超时（10015），请稍后重试。")
-                if images:
-                    parsed["_images"] = images
-            return parsed
         except json.JSONDecodeError:
+            code = _detect_error_code(combined)
+            if code == "10020":
+                raise MasterGoRenderPermissionError("10020", "当前 MasterGo 账号未开放云端图层渲染权限（10020）。")
+            if code == "10015":
+                raise MasterGoMCPError("10015", "MasterGo 服务端繁忙或解析超时（10015），请稍后重试。")
             if images:
                 return {"text": combined, "_images": images}
             return {"text": combined}
+
+        if isinstance(parsed, dict):
+            err_code = str(parsed.get("code") or parsed.get("errorCode") or "").strip()
+            top_err = parsed.get("error")
+            if not err_code and top_err:
+                err_code = _detect_error_code(str(top_err)) or ""
+            if err_code == "10020":
+                raise MasterGoRenderPermissionError("10020", "当前 MasterGo 账号未开放云端图层渲染权限（10020）。")
+            if err_code == "10015":
+                raise MasterGoMCPError("10015", "MasterGo 服务端繁忙或解析超时（10015），请稍后重试。")
+            if images:
+                parsed["_images"] = images
+        return parsed
 
     return result
 

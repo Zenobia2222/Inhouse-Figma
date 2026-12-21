@@ -310,18 +310,25 @@ async def download_mastergo_bitmap(
             await client.aclose()
 
 
-def _collect_bitmap_urls(obj: Any, out: list[str]) -> None:
+_TEXT_SKIP_KEYS = frozenset({"characters", "text", "content", "rowTexts", "description", "placeholder"})
+_IMAGE_FILL_KEYS = frozenset({"imageUrl", "imgUrl", "backgroundImage", "image"})
+
+
+def _collect_bitmap_urls(obj: Any, out: list[str], parent_key: str = "") -> None:
     if isinstance(obj, dict):
         for k, v in obj.items():
-            if k in _NOISE_KEYS:
+            if k in _NOISE_KEYS or k in _TEXT_SKIP_KEYS:
                 continue
-            _collect_bitmap_urls(v, out)
+            _collect_bitmap_urls(v, out, parent_key=k)
     elif isinstance(obj, list):
         for item in obj:
-            _collect_bitmap_urls(item, out)
+            _collect_bitmap_urls(item, out, parent_key=parent_key)
     elif isinstance(obj, str):
         s = obj.strip()
-        if _HTTP_URL_RE.match(s) and s not in out:
+        if not _HTTP_URL_RE.match(s) or s in out:
+            return
+        host = (urlparse(s).hostname or "").lower()
+        if host == ALLOWED_BITMAP_HOST or parent_key in _IMAGE_FILL_KEYS:
             out.append(s)
 
 
@@ -344,6 +351,20 @@ def _extract_fonts_and_texts(
             fam = font_obj.get("family") or font_obj.get("fontFamily")
             if isinstance(fam, str) and fam.strip():
                 fonts.add(fam.strip())
+        styles_obj = obj.get("styles")
+        if isinstance(styles_obj, dict):
+            for sk, sv in styles_obj.items():
+                if not str(sk).startswith("font_") or not isinstance(sv, dict):
+                    continue
+                val_obj = sv.get("value")
+                if isinstance(val_obj, dict):
+                    fam = val_obj.get("family") or val_obj.get("fontFamily")
+                    if isinstance(fam, str) and fam.strip():
+                        fonts.add(fam.strip())
+                else:
+                    fam = sv.get("family") or sv.get("fontFamily")
+                    if isinstance(fam, str) and fam.strip():
+                        fonts.add(fam.strip())
 
         # Text extraction (TEXT nodes + rowTexts)
         ntype = str(obj.get("type") or "").upper()
@@ -435,7 +456,10 @@ def denoise_and_localize_node(
     return obj
 
 
-def _parse_canvas_meta(toc: dict[str, Any]) -> tuple[str, int, int, str, list[dict[str, Any]]]:
+def _parse_canvas_meta(
+    toc: dict[str, Any],
+    first_section: Optional[dict[str, Any]] = None,
+) -> tuple[str, int, int, str, list[dict[str, Any]]]:
     frame_name = str(
         toc.get("frameName")
         or toc.get("name")
@@ -445,19 +469,54 @@ def _parse_canvas_meta(toc: dict[str, Any]) -> tuple[str, int, int, str, list[di
     canvas = toc.get("canvas") if isinstance(toc.get("canvas"), dict) else {}
     bbox = toc.get("bbox") or toc.get("absoluteBoundingBox") or {}
 
+    root_container: dict[str, Any] = {}
+    if isinstance(first_section, dict):
+        if isinstance(first_section.get("rootContainer"), dict):
+            root_container = first_section["rootContainer"]
+        elif isinstance(first_section.get("dsl"), dict) and isinstance(
+            first_section["dsl"].get("rootContainer"), dict
+        ):
+            root_container = first_section["dsl"]["rootContainer"]
+    if not root_container and isinstance(toc.get("rootContainer"), dict):
+        root_container = toc["rootContainer"]
+
     def _to_int(val: Any, default: int) -> int:
         try:
+            if isinstance(val, str):
+                cleaned = val.strip().lower()
+                if cleaned.endswith("px"):
+                    cleaned = cleaned[:-2].strip()
+                val = cleaned
             n = int(round(float(val)))
             return n if n > 0 else default
         except Exception:
             return default
 
-    w = _to_int(canvas.get("width") or toc.get("width") or (bbox.get("width") if isinstance(bbox, dict) else None), 1920)
-    h = _to_int(canvas.get("height") or toc.get("height") or (bbox.get("height") if isinstance(bbox, dict) else None), 1200)
-    if isinstance(bbox, list) and len(bbox) >= 4:
+    w = _to_int(
+        root_container.get("width")
+        or canvas.get("width")
+        or toc.get("width")
+        or (bbox.get("width") if isinstance(bbox, dict) else None),
+        1920,
+    )
+    h = _to_int(
+        root_container.get("height")
+        or root_container.get("minHeight")
+        or canvas.get("height")
+        or toc.get("height")
+        or (bbox.get("height") if isinstance(bbox, dict) else None),
+        1200,
+    )
+    if not root_container and isinstance(bbox, list) and len(bbox) >= 4:
         w = _to_int(bbox[2], w)
         h = _to_int(bbox[3], h)
-    bg = str(canvas.get("background") or toc.get("background") or "#101010")
+    bg = str(
+        root_container.get("background")
+        or root_container.get("backgroundColor")
+        or canvas.get("background")
+        or toc.get("background")
+        or "#101010"
+    )
 
     raw_type = str(toc.get("type") or toc.get("nodeType") or "").upper()
     if raw_type in ("TEXT", "VECTOR", "PATH", "LINE", "ELLIPSE", "RECTANGLE") and (w < 300 or h < 200):
@@ -650,6 +709,9 @@ async def compile_mastergo_bundle_from_client(
             "MASTERGO_SECTION_INCOMPLETE",
             f"设计稿分区不完整（预期 {total_sections}，实际 {len(raw_sections)}）。",
         )
+
+    if raw_sections:
+        frame_name, canvas_w, canvas_h, canvas_bg, _ = _parse_canvas_meta(toc, raw_sections[0])
 
     if on_state:
         await on_state("LOCALIZING")
@@ -988,13 +1050,43 @@ class MasterGoImportManager:
 
 async def cleanup_expired_and_finished_bundles() -> int:
     """
-    Mark expired READY bundles -> EXPIRED and clean temporary IR dirs for
-    CONSUMED / EXPIRED / CANCELLED bundles -> CLEANED.
+    Startup & periodic cleanup:
+    - Mark orphaned QUEUED / FETCHING / LOCALIZING bundles -> FAILED (interrupted by server restart).
+    - Roll back orphaned non-expired GENERATING bundles -> READY (expired ones -> EXPIRED).
+    - Mark expired READY bundles -> EXPIRED.
+    - Clean temporary IR dirs for CONSUMED / EXPIRED / CANCELLED bundles -> CLEANED.
     NEVER deletes deconstruct/crops/ or deconstruct/sources/.
     """
     now = utcnow()
     cleaned = 0
     async with async_session_factory() as db:
+        # 0a. Recover orphaned in-flight imports -> FAILED + remove temp dir
+        inflight_res = await db.execute(
+            select(MasterGoBundle).where(
+                MasterGoBundle.state.in_(("QUEUED", "FETCHING", "LOCALIZING"))
+            )
+        )
+        for b in inflight_res.scalars().all():
+            cleanup_mastergo_bundle_dir(b.user_ldap, b.project_id, b.id)
+            b.state = "FAILED"
+            b.error_code = "MASTERGO_SERVER_RESTART"
+            b.error_message = "服务重启导致导入任务中断，请重新发起导入。"
+            b.updated_at = now
+
+        # 0b. Recover orphaned GENERATING bundles -> READY (if not expired) or EXPIRED
+        gen_res = await db.execute(
+            select(MasterGoBundle).where(MasterGoBundle.state == "GENERATING")
+        )
+        for b in gen_res.scalars().all():
+            exp = b.expires_at
+            if exp is not None and exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            if exp is not None and exp < now:
+                b.state = "EXPIRED"
+            else:
+                b.state = "READY"
+            b.updated_at = now
+
         # 1. Mark expired READY bundles
         await db.execute(
             update(MasterGoBundle)
@@ -1004,6 +1096,7 @@ async def cleanup_expired_and_finished_bundles() -> int:
                 MasterGoBundle.expires_at < now,
             )
             .values(state="EXPIRED", updated_at=now)
+            .execution_options(synchronize_session=False)
         )
         await db.commit()
 
