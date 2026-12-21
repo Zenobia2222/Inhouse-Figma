@@ -54,7 +54,11 @@ from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse
 from app.llm_probe import list_gateway_models, ping_model
 from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, SharedElement, SfsRun, UserSetting, utcnow
 from app.mastergo_mcp import MasterGoError, MasterGoMCPClient, MasterGoUrlError, parse_mastergo_url
-from app.mastergo_pipeline import mastergo_import_manager, serialize_bundle_out
+from app.mastergo_pipeline import (
+    cleanup_expired_and_finished_bundles,
+    mastergo_import_manager,
+    serialize_bundle_out,
+)
 from app import html_routes
 from app.sfs_manager import (
     sfs_manager,
@@ -154,6 +158,10 @@ async def lifespan(_app: FastAPI):
     await init_db()
     await run_manager.recover_orphaned_runs()
     await sfs_manager.recover_orphaned_runs()
+    try:
+        await cleanup_expired_and_finished_bundles()
+    except Exception:
+        logger.exception("Failed to run startup MasterGo bundle cleanup")
     async with async_session_factory() as db:
         await seed_preset_elements(db)
         # Seed encrypted BYOK key for demo user (e.g. zhangsan) on first boot if configured,

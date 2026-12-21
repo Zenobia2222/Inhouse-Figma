@@ -1072,12 +1072,15 @@ class ConcurrentRunManager:
                         prompt_summary=prompt[:180],
                     )
                     db.add(ver_row)
+                # Phase 5 (US-505): Explicitly reset session_id=None after MasterGo V1 commit
+                # so V2+ edits start fresh from committed HTML and never revert to V1 design facts.
+                persisted_session_id = None if mastergo_bundle_id else new_session_id
                 if page_id:
                     await db.execute(
                         update(ProjectPage)
                         .where(ProjectPage.id == page_id)
                         .values(
-                            session_id=new_session_id,
+                            session_id=persisted_session_id,
                             current_version=next_ver,
                             baseline_version=next_ver,
                             pending_revert_note=None,
@@ -1089,12 +1092,18 @@ class ConcurrentRunManager:
                         update(Project)
                         .where(Project.id == project_id)
                         .values(
-                            session_id=new_session_id,
+                            session_id=persisted_session_id,
                             current_version=next_ver,
                             baseline_version=next_ver,
                             pending_revert_note=None,
                             updated_at=utcnow(),
                         )
+                    )
+                if mastergo_bundle_id:
+                    await db.execute(
+                        update(MasterGoBundle)
+                        .where(MasterGoBundle.id == mastergo_bundle_id)
+                        .values(state="CONSUMED", updated_at=utcnow())
                     )
                 await db.commit()
                 new_version_num = next_ver

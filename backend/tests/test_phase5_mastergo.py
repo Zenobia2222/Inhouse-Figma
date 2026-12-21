@@ -1,0 +1,547 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import json
+import os
+import sys
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import httpx
+import pytest
+import pytest_asyncio
+from PIL import Image
+
+TEST_ROOT = Path(__file__).resolve().parent / ".pytest_runtime"
+os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{(TEST_ROOT / 'test.db').as_posix()}")
+os.environ.setdefault("STORAGE_WORK_DIR", str((TEST_ROOT / "work").resolve()))
+os.environ.setdefault("STORAGE_NAS_DIR", str((TEST_ROOT / "nas").resolve()))
+os.environ.setdefault("CC_HOME_ROOT", str((TEST_ROOT / "cc_home").resolve()))
+os.environ.setdefault("AUTH_LDAP_ENABLED", "false")
+os.environ.setdefault("LDAP_MODE", "mock")
+os.environ.setdefault("REQUIRE_BYOK", "true")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.crypto import encrypt_api_key, mask_api_key
+from app.database import async_session_factory, init_db
+from app.main import app
+from app.mastergo_mcp import MasterGoUrlError, parse_mastergo_url
+from app.mastergo_pipeline import (
+    MasterGoPipelineError,
+    cleanup_expired_and_finished_bundles,
+    compile_mastergo_bundle_from_client,
+    get_nas_mastergo_bundle_dir,
+    prepare_reference_image,
+    sanitize_svg_bytes,
+)
+from app.mastergo_preflight import run_mastergo_preflight
+from app.models import MasterGoBundle, ProjectPage, UserSetting, utcnow
+from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
+from app.runners.cc_cli import _build_cc_prompt
+from app.storage import (
+    atomic_write_bytes,
+    get_nas_deconstruct_asset_path,
+    get_nas_deconstruct_dir,
+    get_project_workdir,
+    prepare_run_element_snapshot,
+)
+
+
+def _make_png(w: int = 192, h: int = 120, color=(20, 40, 80, 255)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGBA", (w, h), color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@pytest_asyncio.fixture(scope="module", autouse=True)
+async def _init_test_db():
+    await init_db()
+    async with async_session_factory() as db:
+        for ldap in ("zhangsan", "lisi"):
+            existing = await db.get(UserSetting, ldap)
+            if not existing:
+                db.add(
+                    UserSetting(
+                        user_ldap=ldap,
+                        api_key_encrypted=encrypt_api_key("sk-test-phase5-key-123456"),
+                        api_key_masked=mask_api_key("sk-test-phase5-key-123456"),
+                    )
+                )
+        await db.commit()
+
+
+async def _login_client(username: str = "zhangsan") -> httpx.AsyncClient:
+    transport = httpx.ASGITransport(app=app)
+    client = httpx.AsyncClient(transport=transport, base_url="http://testserver")
+    resp = await client.post("/api/auth/login", json={"username": username, "password": "123456"})
+    assert resp.status_code == 200
+    return client
+
+
+# ---------------------------------------------------------------------------
+# 1. URL strict whitelist validation
+# ---------------------------------------------------------------------------
+def test_parse_mastergo_url_whitelist_and_priority() -> None:
+    parsed = parse_mastergo_url(
+        "https://mastergo.com/file/213018486752529?page_id=0%3A1&layer_id=0%3A100&source_layer_id=0%3A830"
+    )
+    assert parsed.file_id == "213018486752529"
+    assert parsed.page_id == "0:1"
+    assert parsed.layer_id == "0:100"
+    assert parsed.source_layer_id == "0:830"
+    assert parsed.resolved_layer_id == "0:830"
+
+    page_only = parse_mastergo_url("https://mastergo.com/file/213018486752529?page_id=0%3A1")
+    assert page_only.resolved_layer_id is None
+    assert page_only.page_id == "0:1"
+
+    # /goto/ short URL rejected with Chinese guidance
+    with pytest.raises(MasterGoUrlError) as exc_short:
+        parse_mastergo_url("https://mastergo.com/goto/AbCdEf")
+    assert exc_short.value.code == "MASTERGO_SHORT_URL"
+    assert "完整" in exc_short.value.message
+
+    # Reject non-HTTPS, non-mastergo host, userinfo, non-443 port, traversal, missing target
+    for bad_url in (
+        "http://mastergo.com/file/123?layer_id=0:1",
+        "https://evil.example.com/file/123?layer_id=0:1",
+        "https://user@mastergo.com/file/123?layer_id=0:1",
+        "https://mastergo.com:8443/file/123?layer_id=0:1",
+        "https://mastergo.com/file/123/../456?layer_id=0:1",
+        "https://mastergo.com/file/213018486752529",
+    ):
+        with pytest.raises(MasterGoUrlError):
+            parse_mastergo_url(bad_url)
+
+
+# ---------------------------------------------------------------------------
+# 2. SVG sanitization & final-bytes SHA256
+# ---------------------------------------------------------------------------
+def test_sanitize_svg_strips_xss_preserves_local_url_and_hashes_final_bytes() -> None:
+    dirty_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+        'width="64" height="64" onload="alert(1)">'
+        '<defs><linearGradient id="grad_1"><stop offset="0%" stop-color="#0ff"/></linearGradient></defs>'
+        '<script>alert("xss")</script>'
+        '<foreignObject width="10" height="10"><div>bad</div></foreignObject>'
+        '<a xlink:href="javascript:alert(1)"><rect width="64" height="64" fill="url(#grad_1)" onclick="bad()"/></a>'
+        '<image href="https://evil.com/x.png" width="10" height="10"/>'
+        '</svg>'
+    )
+    sanitized, sha = sanitize_svg_bytes(dirty_svg)
+    text = sanitized.decode("utf-8")
+    assert "<script" not in text.lower()
+    assert "foreignobject" not in text.lower()
+    assert "onload" not in text.lower()
+    assert "onclick" not in text.lower()
+    assert "javascript:" not in text.lower()
+    assert "evil.com" not in text.lower()
+    assert "url(#grad_1)" in text
+    assert sha == hashlib.sha256(sanitized).hexdigest()
+
+    # Reject DOCTYPE/ENTITY
+    with pytest.raises(MasterGoPipelineError):
+        sanitize_svg_bytes('<!DOCTYPE svg [<!ENTITY xxe "bad">]><svg/>')
+
+
+# ---------------------------------------------------------------------------
+# 3. IR denoising, localization, 10020 graceful degrade, aspect ratio guard
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_compile_ir_denoising_localization_and_aspect_guard() -> None:
+    png_bytes = _make_png(120, 80, (10, 90, 180, 255))
+    bitmap_url = "https://image-resource.mastergo.com/test/hero_bg.png"
+
+    class FakeMCPClient:
+        async def get_design_sections_toc(self, file_id: str, layer_id: str) -> dict[str, Any]:
+            return {
+                "frameName": "患者异常告警页",
+                "canvas": {"width": 1920, "height": 1200, "background": "#101010"},
+                "sections": [
+                    {"id": "0:836", "name": "顶部状态栏", "type": "FRAME", "bbox": [0, 0, 1920, 80]},
+                    {"id": "0:843", "name": "协议卡片区", "type": "FRAME", "bbox": [0, 80, 1920, 1120]},
+                ],
+            }
+
+        async def get_design_section(self, file_id: str, layer_id: str, idx: int) -> dict[str, Any]:
+            if idx == 0:
+                return {
+                    "id": "0:836",
+                    "name": "顶部状态栏",
+                    "fetchProgress": "1/2",
+                    "componentDocumentLinks": ["https://mastergo.com/doc"],
+                    "rules": "ignore me",
+                    "nextAction": "call next",
+                    "svgKey": "k1",
+                    "svgShortKey": "sk1",
+                    "children": [
+                        {"id": "0:900", "type": "TEXT", "characters": "患者异常，需人关注", "font": {"family": "CustomMedicalFont"}},
+                        {"id": "0:901", "type": "IMAGE", "url": bitmap_url},
+                    ],
+                }
+            return {
+                "id": "0:843",
+                "name": "协议卡片区",
+                "rowTexts": ["协议A 颅脑平扫", "协议B 弥散成像", "停止", "退出", "重新扫描", "忽略告警"],
+                "children": [],
+            }
+
+        async def extract_all_svgs(self, file_id: str, layer_id: str) -> list[dict[str, Any]]:
+            return [
+                {
+                    "id": "0:843",
+                    "svg": '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10"/></svg>',
+                }
+            ]
+
+        async def try_render_layer_png(self, file_id: str, layer_id: str):
+            # Simulate 10020 permission degradation
+            return None, True, "10020 权限未开放"
+
+    def _mock_transport_handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == bitmap_url
+        return httpx.Response(200, content=png_bytes, headers={"content-type": "image/png"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_mock_transport_handler)) as mock_http:
+        compiled = await compile_mastergo_bundle_from_client(
+            client=FakeMCPClient(),  # type: ignore[arg-type]
+            bundle_id="mgb_unit_compile_1",
+            user_ldap="zhangsan",
+            project_id="prj_unit_compile",
+            file_id="213018486752529",
+            layer_id="0:830",
+            http_client=mock_http,
+        )
+
+    assert compiled["section_count"] == 2
+    assert compiled["asset_count"] == 2
+    assert compiled["reference_source"] == "none"
+    assert "CustomMedicalFont" in compiled["missing_fonts"]
+
+    bdir = get_nas_mastergo_bundle_dir("zhangsan", "prj_unit_compile", "mgb_unit_compile_1")
+    idx_data = json.loads((bdir / "index.json").read_text(encoding="utf-8"))
+    assert idx_data["schema"] == "protoforge.design-ir/v1"
+    assert "患者异常，需人关注" in idx_data["required_texts"]
+    assert "协议A 颅脑平扫" in idx_data["required_texts"]
+
+    sec0_text = (bdir / "sections" / "sec_00.json").read_text(encoding="utf-8")
+    for noise in ("fetchProgress", "componentDocumentLinks", "nextAction", "svgKey", "svgShortKey", "image-resource.mastergo.com"):
+        assert noise not in sec0_text
+    assert "./assets/" in sec0_text
+
+    sec1 = json.loads((bdir / "sections" / "sec_01.json").read_text(encoding="utf-8"))
+    assert sec1["localized_svg_asset"].startswith("./assets/") and sec1["localized_svg_asset"].endswith(".svg")
+
+    # Aspect ratio mismatch (>5%) rejected
+    bad_ref_bytes = _make_png(500, 500)
+    bad_ref_sha = hashlib.sha256(bad_ref_bytes).hexdigest()
+    atomic_write_bytes(
+        get_nas_deconstruct_asset_path("zhangsan", "prj_unit_compile", "sources", bad_ref_sha),
+        bad_ref_bytes,
+    )
+    with pytest.raises(MasterGoPipelineError) as exc_ar:
+        prepare_reference_image(
+            user_ldap="zhangsan",
+            project_id="prj_unit_compile",
+            canvas_width=1920,
+            canvas_height=1200,
+            optional_reference_image_hash=bad_ref_sha,
+            rendered_png_bytes=None,
+        )
+    assert exc_ar.value.code == "MASTERGO_REF_ASPECT_MISMATCH"
+
+
+# ---------------------------------------------------------------------------
+# 4. MasterGo Preflight Hard Gates
+# ---------------------------------------------------------------------------
+def test_mastergo_preflight_hard_gates(tmp_path: Path) -> None:
+    asset_hash = "a" * 64
+    ref_hash = "b" * 64
+    asset_file = tmp_path / f"{asset_hash}.png"
+    asset_file.write_bytes(_make_png(32, 32))
+
+    def resolver(h: str) -> Path:
+        if h == asset_hash:
+            return asset_file
+        return tmp_path / f"{h}.png"
+
+    # 1) Unresolved placeholders blocked
+    res_ph = run_mastergo_preflight(
+        '<html><body><button>@@SVG:0:843@@</button><p>T1|0:12</p></body></html>',
+        asset_resolver=resolver,
+    )
+    assert not res_ph.ok
+    assert any("SVG 占位符" in e for e in res_ph.errors)
+    assert any("文本占位符" in e for e in res_ph.errors)
+
+    # 2) Missing asset & reference_image_hash embedded blocked
+    missing_hash = "c" * 64
+    res_asset = run_mastergo_preflight(
+        f'<html><body><img src="./assets/{missing_hash}.png"/><img src="./assets/{ref_hash}.png"/></body></html>',
+        asset_resolver=resolver,
+        reference_image_hash=ref_hash,
+    )
+    assert not res_asset.ok
+    assert any("不存在" in e for e in res_asset.errors)
+    assert any("参考截图" in e for e in res_asset.errors)
+
+    # 3) Whole-page dead image cheat blocked
+    res_dead = run_mastergo_preflight(
+        f'<html><body><img src="./assets/{asset_hash}.png" style="width:1920px;height:1200px"/></body></html>',
+        asset_resolver=resolver,
+        canvas_width=1920,
+        canvas_height=1200,
+    )
+    assert not res_dead.ok
+    assert any("整页单张" in e for e in res_dead.errors)
+
+    # 4) Low key text coverage blocked
+    req_texts = ["患者异常", "颅脑平扫", "协议列表", "停止扫描", "重新采集", "退出检查"]
+    res_cov = run_mastergo_preflight(
+        f'<html><body><button>患者异常</button><img src="./assets/{asset_hash}.png" width="40" height="40"/></body></html>',
+        asset_resolver=resolver,
+        required_texts=req_texts,
+    )
+    assert not res_cov.ok
+    assert any("覆盖率" in e for e in res_cov.errors)
+
+    # 5) Valid semantic HTML passes
+    good_html = (
+        f'<html><body><header><h1>患者异常</h1><span>颅脑平扫</span></header>'
+        f'<section><h2>协议列表</h2><img src="./assets/{asset_hash}.png" width="40" height="40"/>'
+        f'<button>停止扫描</button><button>重新采集</button><button>退出检查</button></section></body></html>'
+    )
+    res_ok = run_mastergo_preflight(
+        good_html,
+        asset_resolver=resolver,
+        required_texts=req_texts,
+        reference_image_hash=ref_hash,
+    )
+    assert res_ok.ok, res_ok.errors
+
+
+# ---------------------------------------------------------------------------
+# 5. .context/mastergo/ per-run wipe & cc_cli explicit binding
+# ---------------------------------------------------------------------------
+def test_context_mastergo_wiped_every_run_and_cc_cli_explicit_only(tmp_path: Path) -> None:
+    workdir = get_project_workdir("zhangsan", "prj_ctx_wipe", page_id="pag_ctx_1")
+    stale_mg = workdir / ".context" / "mastergo"
+    stale_mg.mkdir(parents=True, exist_ok=True)
+    (stale_mg / "stale.json").write_text("{}", encoding="utf-8")
+
+    # Non-MasterGo run must ALWAYS wipe .context/mastergo/
+    prepare_run_element_snapshot("zhangsan", "prj_ctx_wipe", "run_plain", [], page_id="pag_ctx_1")
+    assert not stale_mg.exists()
+
+    # cc_cli only injects MasterGo V1 instruction when ctx.mastergo_bundle_id is explicitly set
+    ctx_plain = AgentRunContext(
+        run_id="r1", project_id="p1", user_ldap="zhangsan", project_dir=tmp_path,
+        prompt="做一个登录页", session_id=None, baseline_version=0, pending_revert_note=None,
+    )
+    assert "MasterGo 离线设计快照" not in _build_cc_prompt(ctx_plain)
+
+    ctx_mg = AgentRunContext(
+        run_id="r2", project_id="p1", user_ldap="zhangsan", project_dir=tmp_path,
+        prompt="1:1 生成 V1", session_id=None, baseline_version=0, pending_revert_note=None,
+        mastergo_bundle_id="mgb_test_123",
+    )
+    prompt_mg = _build_cc_prompt(ctx_mg)
+    assert "MasterGo 离线设计快照一次性 V1 编译指令" in prompt_mg
+    assert "Prompt Injection" in prompt_mg
+
+
+# ---------------------------------------------------------------------------
+# 6. End-to-end API: Token security, conflict matrix, retry reuse, V1 session_id=None, cleanup
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_phase5_api_conflicts_retry_session_isolation_and_cleanup() -> None:
+    client = await _login_client("zhangsan")
+    other = await _login_client("lisi")
+    try:
+        # Token save / mask / never leak plaintext
+        secret_tok = "mg_pat_super_secret_token_987654321"
+        s_put = await client.put("/api/settings", json={"mastergo_token": secret_tok})
+        assert s_put.status_code == 200
+        s_data = s_put.json()
+        assert s_data["mastergo_token_configured"] is True
+        assert s_data["mastergo_token_masked"] is not None
+        assert secret_tok not in json.dumps(s_data)
+
+        # Create project with blank screen page & flow page
+        proj = (await client.post("/api/projects", json={"name": "Phase5 E2E"})).json()
+        pid = proj["id"]
+        screen_page = next(p for p in proj["pages"] if p["page_type"] == "screen")
+        flow_page = next(p for p in proj["pages"] if p["page_type"] == "flow")
+
+        # Blank flow page cannot import MasterGo (409)
+        imp_flow = await client.post(
+            f"/api/projects/{pid}/mastergo/import",
+            json={"url": "https://mastergo.com/file/12345?layer_id=0:830", "page_id": flow_page["id"]},
+        )
+        assert imp_flow.status_code == 409
+
+        # Prepare a READY bundle on disk & DB for screen_page (plus a persistent crop asset)
+        crop_bytes = _make_png(48, 48, (80, 120, 200, 255))
+        crop_sha = hashlib.sha256(crop_bytes).hexdigest()
+        crop_path = get_nas_deconstruct_asset_path("zhangsan", pid, "crops", crop_sha)
+        atomic_write_bytes(crop_path, crop_bytes)
+
+        async with async_session_factory() as db:
+            bundle = MasterGoBundle(
+                project_id=pid,
+                page_id=screen_page["id"],
+                user_ldap="zhangsan",
+                state="READY",
+                file_id="213018486752529",
+                layer_id="0:830",
+                frame_name="告警主屏",
+                canvas_width=1920,
+                canvas_height=1200,
+                section_count=1,
+                asset_count=1,
+                asset_hashes_json=json.dumps([{"hash": crop_sha, "kind": "png"}]),
+                expires_at=utcnow() + timedelta(hours=24),
+            )
+            db.add(bundle)
+            await db.commit()
+            await db.refresh(bundle)
+            bid = bundle.id
+
+        bdir = get_nas_mastergo_bundle_dir("zhangsan", pid, bid)
+        (bdir / "sections").mkdir(parents=True, exist_ok=True)
+        (bdir / "index.json").write_text(
+            json.dumps(
+                {
+                    "schema": "protoforge.design-ir/v1",
+                    "bundle_id": bid,
+                    "canvas": {"width": 1920, "height": 1200, "background": "#101010", "unit": "css-px"},
+                    "sections": [],
+                    "localized_assets": [{"node_id": "0:1", "name": "icon", "kind": "png", "path": f"./assets/{crop_sha}.png"}],
+                    "missing_fonts": [],
+                    "required_texts": ["患者异常"],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        # Cross-user access denied (404)
+        cross = await other.get(f"/api/projects/{pid}/mastergo/bundles/{bid}")
+        assert cross.status_code == 404
+
+        # Latest-bundle recovery on blank screen page works
+        latest = await client.get(f"/api/pages/{screen_page['id']}/mastergo/latest-bundle")
+        assert latest.status_code == 200
+        assert latest.json()["id"] == bid
+
+        # Conflict matrix checks (422)
+        for bad_payload in (
+            {"prompt": "p", "mode": "revise", "mastergo_bundle_id": bid},
+            {"prompt": "p", "mode": "redesign", "mastergo_bundle_id": bid},
+            {"prompt": "p", "base_version": 1, "mastergo_bundle_id": bid},
+            {"prompt": "p", "source_page_ids": [screen_page["id"]], "mastergo_bundle_id": bid},
+            {"prompt": "p", "target_components": [{"pf_id": "x"}], "mastergo_bundle_id": bid},
+            {"prompt": "p", "reference_image_hashes": ["f" * 64], "mastergo_bundle_id": bid},
+        ):
+            r_bad = await client.post(f"/api/pages/{screen_page['id']}/runs", json=bad_payload)
+            assert r_bad.status_code == 422, f"Expected 422 for {bad_payload}, got {r_bad.status_code}"
+
+        # Blank flow page rejected with 409 even if passing mastergo_bundle_id
+        r_flow = await client.post(
+            f"/api/pages/{flow_page['id']}/runs",
+            json={"prompt": "p", "mastergo_bundle_id": bid},
+        )
+        assert r_flow.status_code == 409
+
+        # First run fails preflight (placeholder) -> bundle returns to READY so retry works without MasterGo
+        class FailingRunner(BaseAgentRunner):
+            engine_name = "mg_fail"
+
+            async def run(self, ctx: AgentRunContext, emit: TraceCallback) -> str:
+                (ctx.project_dir / "index.html").write_text(
+                    "<!doctype html><html><body><button>@@SVG:0:1@@</button></body></html>",
+                    encoding="utf-8",
+                )
+                return "11111111-1111-4111-8111-111111111111"
+
+        with patch("app.run_manager.get_agent_runner", return_value=FailingRunner()):
+            r1 = await client.post(
+                f"/api/pages/{screen_page['id']}/runs",
+                json={"prompt": "生成 V1", "mastergo_bundle_id": bid},
+            )
+            assert r1.status_code == 202
+            run1_id = r1.json()["id"]
+            for _ in range(40):
+                runs = (await client.get(f"/api/pages/{screen_page['id']}/runs")).json()
+                cur = next(x for x in runs if x["id"] == run1_id)
+                if cur["status"] != "running":
+                    break
+                await asyncio.sleep(0.05)
+            assert cur["status"] == "failed"
+
+        # Bundle must be restored to READY after failure
+        b_after_fail = (await client.get(f"/api/projects/{pid}/mastergo/bundles/{bid}")).json()
+        assert b_after_fail["state"] == "READY"
+
+        # Retry run succeeds -> V1 committed, session_id=None, bundle=CONSUMED, .context/mastergo/ wiped
+        class SuccessRunner(BaseAgentRunner):
+            engine_name = "mg_ok"
+
+            async def run(self, ctx: AgentRunContext, emit: TraceCallback) -> str:
+                assert ctx.mastergo_bundle_id == bid
+                assert (ctx.project_dir / ".context" / "mastergo" / "index.json").exists()
+                (ctx.project_dir / "index.html").write_text(
+                    "<!doctype html><html><head><title>MasterGo V1</title></head>"
+                    f'<body><main><h1>患者异常告警主屏高保真交互原型工作台</h1>'
+                    f'<p>检测到严重运动伪影，建议立即重新扫描当前颅脑平扫协议。</p>'
+                    f'<img src="./assets/{crop_sha}.png" width="48" height="48" alt="icon"/>'
+                    f'<button type="button" data-pf-role="button">确认重扫</button>'
+                    f'<button type="button" data-pf-role="button">忽略告警</button></main>'
+                    "<script>document.body.dataset.ready='1';</script></body></html>",
+                    encoding="utf-8",
+                )
+                return "22222222-2222-4222-8222-222222222222"
+
+        with patch("app.run_manager.get_agent_runner", return_value=SuccessRunner()):
+            r_retry = await client.post(f"/api/runs/{run1_id}/retry", json={})
+            assert r_retry.status_code == 202
+            run2_id = r_retry.json()["id"]
+            for _ in range(40):
+                runs = (await client.get(f"/api/pages/{screen_page['id']}/runs")).json()
+                cur2 = next(x for x in runs if x["id"] == run2_id)
+                if cur2["status"] != "running":
+                    break
+                await asyncio.sleep(0.05)
+            assert cur2["status"] == "success"
+            assert cur2["result_version"] == 1
+
+        # Verify V2+ session isolation (ProjectPage.session_id is None) and CONSUMED state
+        async with async_session_factory() as db:
+            pg_row = await db.get(ProjectPage, screen_page["id"])
+            assert pg_row is not None
+            assert pg_row.current_version == 1
+            assert pg_row.session_id is None
+            b_row = await db.get(MasterGoBundle, bid)
+            assert b_row is not None and b_row.state == "CONSUMED"
+
+        # Workdir .context/mastergo/ must be cleaned in finally
+        wd = get_project_workdir("zhangsan", pid, page_id=screen_page["id"])
+        assert not (wd / ".context" / "mastergo").exists()
+
+        # Retry after V1 exists must be rejected with 409
+        r_retry_again = await client.post(f"/api/runs/{run1_id}/retry", json={})
+        assert r_retry_again.status_code == 409
+
+        # Cleanup removes deconstruct/mastergo/<bid>/ -> CLEANED, NEVER deletes deconstruct/crops/
+        cleaned_count = await cleanup_expired_and_finished_bundles()
+        assert cleaned_count >= 1
+        assert not bdir.exists()
+        assert crop_path.exists()
+    finally:
+        await client.aclose()
+        await other.aclose()
