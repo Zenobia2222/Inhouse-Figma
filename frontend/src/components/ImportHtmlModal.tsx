@@ -47,8 +47,8 @@ export const ImportHtmlModal: React.FC<ImportHtmlModalProps> = ({
       setError('请选择 .html 或 .htm 单文件原型。')
       return
     }
-    if (file.size > 4 * 1024 * 1024) {
-      setError('单文件 HTML 不能超过 4 MB，请精简内嵌资源后重试。')
+    if (file.size > 10 * 1024 * 1024) {
+      setError('单文件 HTML 不能超过 10 MB，请精简内嵌资源后重试。')
       return
     }
     const txt = await file.text()
@@ -149,7 +149,7 @@ export const ImportHtmlModal: React.FC<ImportHtmlModalProps> = ({
                   <FileUp className="w-5 h-5 text-indigo-300" />
                 </div>
                 <div className="text-sm font-medium text-slate-200">点击选择或拖拽 HTML 文件至此处</div>
-                <div className="text-xs text-slate-500">支持最大 4 MB 的无外链离线单文件 HTML</div>
+                <div className="text-xs text-slate-500">支持最大 10 MB 的无外链离线单文件 HTML</div>
               </div>
             )}
           </div>

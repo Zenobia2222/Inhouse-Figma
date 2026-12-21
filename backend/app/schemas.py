@@ -5,6 +5,9 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 
+MAX_IMPORT_HTML_CHARS = 10 * 1024 * 1024
+
+
 # --- Auth ---
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=64)
@@ -19,7 +22,7 @@ class UserInfo(BaseModel):
 
 class ImportHtmlRequest(BaseModel):
     filename: str = Field(default="imported.html", max_length=160)
-    html: str = Field(..., min_length=20, max_length=4_000_000)
+    html: str = Field(..., min_length=20, max_length=MAX_IMPORT_HTML_CHARS)
 
 
 class ImportHtmlOut(BaseModel):
