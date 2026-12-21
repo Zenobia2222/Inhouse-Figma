@@ -74,6 +74,28 @@ export class ApiError extends Error {
   }
 }
 
+function formatApiErrorDetail(detail: unknown): string {
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) {
+    const messages = detail.map((item) => {
+      if (typeof item === 'string') return item
+      if (item && typeof item === 'object') {
+        const record = item as Record<string, unknown>
+        if (typeof record.msg === 'string') return record.msg
+        if (typeof record.message === 'string') return record.message
+      }
+      return '请求参数校验失败'
+    }).filter(Boolean)
+    if (messages.length) return messages.join('；')
+  }
+  if (detail && typeof detail === 'object') {
+    const record = detail as Record<string, unknown>
+    if (typeof record.message === 'string') return record.message
+    if (typeof record.msg === 'string') return record.msg
+  }
+  return ''
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     ...(init.headers as Record<string, string> | undefined),
@@ -92,7 +114,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     let msg = `请求失败 (${res.status})`
     try {
       const data = await res.json()
-      if (data?.detail) msg = String(data.detail)
+      const detail = formatApiErrorDetail(data?.detail)
+      if (detail) msg = detail
     } catch {
       const txt = await res.text().catch(() => '')
       if (txt) msg = txt.slice(0, 200)
