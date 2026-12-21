@@ -84,7 +84,7 @@ def _build_minimal_codex_prompt(ctx: AgentRunContext, ref_images: Optional[list[
         )
     if ctx.mastergo_bundle_id or (ctx.project_dir / "assets").exists():
         ctx_facts.append(
-            "所有 `./assets/<hash>.(png|svg)` 资产已就绪于当前目录 `./assets/` 下，直接检查或引用即可，无需搜索工作区外目录。"
+            "所有 `./assets/<hash>.(png|svg)` 资产已就绪于当前目录 `./assets/` 下，直接检查或引用即可，无需搜索工作区外目录；需要查看本地图片内容时请直接调用内置 `view_image` 工具，禁止使用 PIL/montage/chafa/viu 拼图或终端预览。"
         )
     if ref_images:
         ctx_facts.append(f"设计稿参考图（共 {len(ref_images)} 张）已通过 `-i` 参数直接挂载。")
@@ -305,6 +305,18 @@ class CodexCLIRunner(BaseAgentRunner):
                     "edit",
                     "success" if is_completed else "running",
                     "写入/修改原型文件",
+                    detail[:240],
+                    elapsed_ms,
+                )
+            elif itype == "tool_call":
+                tool_name = str(item.get("tool") or item.get("name") or "tool").strip()
+                detail = str(item.get("path") or item.get("arguments") or tool_name).strip()
+                status_str = "error" if is_failed else ("success" if is_completed else "running")
+                title = "查看本地图片（view_image）" if tool_name == "view_image" else f"调用工具：{tool_name}"
+                await emit(
+                    "read",
+                    status_str,
+                    title,
                     detail[:240],
                     elapsed_ms,
                 )
