@@ -98,6 +98,14 @@ class Settings(BaseSettings):
     max_concurrent_runs: int = 10
     max_agent_steps: int = 10
 
+    # Phase 5: MasterGo MCP Adapter
+    mastergo_node_bin: str = "/usr/bin/node"
+    mastergo_mcp_entry: str = str(
+        (BASE_DIR / "mastergo-adapter" / "node_modules" / "@mastergo" / "magic-mcp" / "dist" / "index.js").resolve()
+    )
+    mastergo_max_concurrent_imports: int = 2
+    mastergo_bundle_ttl_hours: int = 24
+
     # Optional built frontend dist directory for single-package serving
     frontend_dist_dir: str = str((BASE_DIR.parent / "frontend" / "dist").resolve())
 

@@ -105,6 +105,8 @@ class UserApiKeyOut(BaseModel):
     gateway_base_url: Optional[str] = None
     effective_gateway_base_url: str = ""
     deconstruct_key_masked: Optional[str] = None
+    mastergo_token_configured: bool = False
+    mastergo_token_masked: Optional[str] = None
     harness: dict = Field(default_factory=dict)
     harness_defaults: dict = Field(default_factory=dict)
     dc_default_guidance_prompt: str = ""
@@ -124,6 +126,8 @@ class UserApiKeyUpdate(BaseModel):
     gateway_base_url: Optional[str] = Field(default=None, max_length=256)
     deconstruct_api_key: Optional[str] = Field(default=None, min_length=8, max_length=4096)
     clear_deconstruct_key: bool = False
+    mastergo_token: Optional[str] = Field(default=None, max_length=4096)
+    clear_mastergo_token: bool = False
     harness: Optional[dict] = None
     reset_harness: bool = False
 
@@ -526,3 +530,72 @@ class ProjectDesignOut(BaseModel):
 
 class ProjectDesignRename(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
+
+
+# --- Phase 5: MasterGo MCP Direct Import ---
+MasterGoBundleState = Literal[
+    "QUEUED",
+    "FETCHING",
+    "LOCALIZING",
+    "READY",
+    "GENERATING",
+    "CONSUMED",
+    "FAILED",
+    "CANCELLED",
+    "EXPIRED",
+    "CLEANED",
+]
+
+
+class MasterGoPagesRequest(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048)
+
+
+class MasterGoLayerItem(BaseModel):
+    id: str
+    name: str
+    type: str = "FRAME"
+    width: int = 0
+    height: int = 0
+
+
+class MasterGoPagesOut(BaseModel):
+    file_id: str
+    page_id: Optional[str] = None
+    resolved_layer_id: Optional[str] = None
+    layers: list[MasterGoLayerItem] = Field(default_factory=list)
+
+
+class MasterGoImportRequest(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048)
+    page_id: str = Field(..., min_length=1, max_length=40)
+    layer_id: Optional[str] = Field(default=None, max_length=64)
+    optional_reference_image_hash: Optional[str] = Field(default=None, max_length=64)
+
+
+class MasterGoBundleOut(BaseModel):
+    id: str
+    project_id: str
+    page_id: str
+    state: MasterGoBundleState
+    file_id: str
+    page_node_id: Optional[str] = None
+    layer_id: str
+    frame_name: str = ""
+    canvas_width: int = 1920
+    canvas_height: int = 1200
+    reference_image_hash: Optional[str] = None
+    reference_source: Literal["none", "mcp_render", "user_upload"] = "none"
+    section_count: int = 0
+    asset_count: int = 0
+    png_count: int = 0
+    svg_count: int = 0
+    missing_fonts: list[str] = Field(default_factory=list)
+    degraded_warnings: list[str] = Field(default_factory=list)
+    prefill_prompt: str = ""
+    manifest_digest: Optional[str] = None
+    error_code: Optional[str] = None
+    error_message: Optional[str] = None
+    expires_at: Optional[datetime] = None
+    created_at: datetime
+    updated_at: datetime
