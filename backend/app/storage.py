@@ -776,6 +776,13 @@ def prepare_flow_source_snapshot(
     return mounted, inherited_hashes
 
 
+def clear_workdir_mastergo_context(workdir: Path) -> None:
+    """Always wipe `<workdir>/.context/mastergo/` without touching `.context/elements/`."""
+    mg_ctx = workdir / ".context" / "mastergo"
+    if mg_ctx.exists():
+        shutil.rmtree(mg_ctx, ignore_errors=True)
+
+
 def prepare_run_element_snapshot(
     user_ldap: str,
     project_id: str,
@@ -786,6 +793,7 @@ def prepare_run_element_snapshot(
     page_id: Optional[str] = None,
     source_pages: Optional[list[dict]] = None,
     inherited_asset_hashes: Optional[list[str]] = None,
+    mastergo_bundle_id: Optional[str] = None,
 ) -> tuple[Path, dict]:
     """
     Snapshot selected elements (shared PNG/SVG or project-private crops) and reference designs into:
@@ -793,8 +801,24 @@ def prepare_run_element_snapshot(
       <workdir>/.context/elements/<hash>.<png|svg>
       <workdir>/.context/elements/ref_01.png, ref_02.png, ...
     Isolated from subsequent edits or soft-deletes in the shared library.
+    Always clears `<workdir>/.context/mastergo/` first; mounts MasterGo IR ONLY when `mastergo_bundle_id` is explicitly passed.
     """
     workdir = get_project_workdir(user_ldap, project_id, page_id=page_id)
+    clear_workdir_mastergo_context(workdir)
+
+    if mastergo_bundle_id:
+        u = _assert_safe_segment(user_ldap, "user_ldap")
+        p = _assert_safe_segment(project_id, "project_id")
+        bid = _assert_safe_segment(mastergo_bundle_id, "mastergo_bundle_id")
+        src_bundle = _assert_within(
+            settings.nas_path,
+            settings.nas_path / "workspaces" / u / p / "deconstruct" / "mastergo" / bid,
+        )
+        if not src_bundle.exists() or not (src_bundle / "index.json").exists():
+            raise FileNotFoundError(f"MasterGo 离线设计快照目录不存在或已失效：{bid}")
+        dst_mg = workdir / ".context" / "mastergo"
+        shutil.copytree(src_bundle, dst_mg)
+
     ctx_dir = workdir / ".context" / "elements"
     if ctx_dir.exists():
         shutil.rmtree(ctx_dir, ignore_errors=True)

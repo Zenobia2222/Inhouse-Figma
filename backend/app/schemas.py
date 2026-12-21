@@ -470,6 +470,7 @@ class RunCreate(BaseModel):
     mode: Literal["auto", "revise", "create", "redesign"] = "auto"
     viewport_width: int = Field(default=1920, ge=320, le=3840)
     viewport_height: int = Field(default=1200, ge=320, le=2160)
+    mastergo_bundle_id: Optional[str] = Field(default=None, max_length=48)
 
 
 class RunRetryRequest(BaseModel):
@@ -504,6 +505,7 @@ class RunOut(BaseModel):
     element_ids: list[str]
     attached_elements: list[AttachedElementSnapshot]
     source_page_ids: list[str] = Field(default_factory=list)
+    mastergo_bundle_id: Optional[str] = None
     baseline_version: int
     result_version: Optional[int] = None
     status: Literal["running", "success", "failed", "timeout", "cancelled"]

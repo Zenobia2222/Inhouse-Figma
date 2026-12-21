@@ -53,6 +53,8 @@ class AgentRunContext:
     generation_mode: Literal["single_page", "multi_screen"] = "single_page"
     project_design_count: int = 0
     has_modular_src: bool = False
+    # --- Phase 5: Explicit MasterGo V1 bundle binding (never inferred from filesystem) ---
+    mastergo_bundle_id: Optional[str] = None
 
 
 class SafeWorkspaceTools:

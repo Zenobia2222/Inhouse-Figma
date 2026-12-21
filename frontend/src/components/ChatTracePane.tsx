@@ -32,6 +32,7 @@ import {
 import { api } from '../api'
 import type {
   CroppedAssetOut,
+  MasterGoBundleOut,
   Project,
   ProjectDesign,
   ProjectPage,
@@ -136,6 +137,11 @@ interface ChatTracePaneProps {
   onVoiceError: (msg: string) => void
   pickForChatActive?: boolean
   onTogglePickForChat?: () => void
+  activeMasterGoBundle?: MasterGoBundleOut | null
+  recoverableMasterGoBundle?: MasterGoBundleOut | null
+  onOpenMasterGoModal?: () => void
+  onClearMasterGoBundle?: () => void
+  onRecoverMasterGoBundle?: (bundle: MasterGoBundleOut) => void
 }
 
 function parseUtcMs(iso: string): number {
@@ -186,6 +192,11 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   onVoiceError,
   pickForChatActive = false,
   onTogglePickForChat,
+  activeMasterGoBundle = null,
+  recoverableMasterGoBundle = null,
+  onOpenMasterGoModal,
+  onClearMasterGoBundle,
+  onRecoverMasterGoBundle,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const promptSize = usePromptHeight()
@@ -1063,20 +1074,48 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                     </span>
                   )}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => designPoolInputRef.current?.click()}
-                  disabled={!project || isRunning || uploadingDesigns}
-                  title="批量上传本页参考设计稿（支持多选 PNG/JPG），勾选后可多屏叠加生成"
-                  className="pf-btn px-2 py-0.5 text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
-                >
-                  {uploadingDesigns ? (
-                    <Loader2 className="w-3 h-3 animate-spin" style={{ color: 'var(--pf-accent)' }} />
-                  ) : (
-                    <ImagePlus className="w-3 h-3" style={{ color: 'var(--pf-accent)' }} />
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onOpenMasterGoModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenMasterGoModal}
+                      disabled={
+                        !project ||
+                        isRunning ||
+                        !activePage ||
+                        activePage.page_type !== 'screen' ||
+                        activePage.current_version > 0 ||
+                        activePage.baseline_version > 0
+                      }
+                      title={
+                        activePage &&
+                        activePage.page_type === 'screen' &&
+                        activePage.current_version === 0 &&
+                        activePage.baseline_version === 0
+                          ? '从 MasterGo 链接导入离线设计快照并生成高保真 V1'
+                          : '仅空白普通页面（screen）支持从 MasterGo 导入 V1'
+                      }
+                      className="pf-btn px-2 py-0.5 text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
+                    >
+                      <Layers className="w-3 h-3" style={{ color: 'var(--pf-accent)' }} />
+                      <span>从 MasterGo 导入</span>
+                    </button>
                   )}
-                  <span>+ 上传设计稿</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => designPoolInputRef.current?.click()}
+                    disabled={!project || isRunning || uploadingDesigns}
+                    title="批量上传本页参考设计稿（支持多选 PNG/JPG），勾选后可多屏叠加生成"
+                    className="pf-btn px-2 py-0.5 text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
+                  >
+                    {uploadingDesigns ? (
+                      <Loader2 className="w-3 h-3 animate-spin" style={{ color: 'var(--pf-accent)' }} />
+                    ) : (
+                      <ImagePlus className="w-3 h-3" style={{ color: 'var(--pf-accent)' }} />
+                    )}
+                    <span>+ 上传设计稿</span>
+                  </button>
+                </div>
               </div>
 
               {!designsCollapsed && projectDesigns.length > 0 && (
@@ -1220,6 +1259,64 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
               </div>
             </div>
           )}
+
+          {activeMasterGoBundle && (
+            <div
+              className="rounded-lg border px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+              style={{
+                backgroundColor: 'var(--pf-accent-soft)',
+                borderColor: 'var(--pf-accent)',
+                color: 'var(--pf-text)',
+              }}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Layers className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+                <span className="font-medium truncate">
+                  MasterGo 快照：{activeMasterGoBundle.frame_name || activeMasterGoBundle.layer_id}
+                </span>
+                <span className="text-[10px] font-mono shrink-0 opacity-75">
+                  {activeMasterGoBundle.canvas_width}×{activeMasterGoBundle.canvas_height} · {activeMasterGoBundle.section_count}分区
+                </span>
+              </div>
+              {onClearMasterGoBundle && (
+                <button
+                  type="button"
+                  onClick={onClearMasterGoBundle}
+                  title="解除当前对话的 MasterGo 快照绑定（不删除后端快照）"
+                  className="p-0.5 rounded hover:opacity-75 cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {!activeMasterGoBundle &&
+            recoverableMasterGoBundle &&
+            activePage?.page_type === 'screen' &&
+            activePage.current_version === 0 &&
+            activePage.baseline_version === 0 &&
+            onRecoverMasterGoBundle && (
+              <div
+                className="rounded-lg border px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                style={{
+                  backgroundColor: 'var(--pf-bg-subtle)',
+                  borderColor: 'var(--pf-border-strong)',
+                  color: 'var(--pf-text-secondary)',
+                }}
+              >
+                <span className="truncate">
+                  检测到未过期 MasterGo 快照「{recoverableMasterGoBundle.frame_name || recoverableMasterGoBundle.layer_id}」
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onRecoverMasterGoBundle(recoverableMasterGoBundle)}
+                  className="pf-btn px-2 py-0.5 text-[10px] font-medium shrink-0 cursor-pointer"
+                >
+                  恢复绑定
+                </button>
+              </div>
+            )}
 
           <div
             className="pf-input relative flex min-h-[140px] flex-col overflow-hidden transition"

@@ -94,6 +94,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
   const [genModel, setGenModel] = useState('')
   const [dcKeyInput, setDcKeyInput] = useState('')
   const [dcModel, setDcModel] = useState('')
+  const [mgTokenInput, setMgTokenInput] = useState('')
   const [h, setH] = useState<HarnessSettings>(FALLBACK_HARNESS)
   const [genModels, setGenModels] = useState<string[]>([])
   const [dcModels, setDcModels] = useState<string[]>([])
@@ -113,6 +114,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
       setTab('conn')
       setApiKeyInput('')
       setDcKeyInput('')
+      setMgTokenInput('')
       setGatewayInput(status?.gateway_base_url || '')
       setGenModel(status?.preferred_model || status?.locked_model || '')
       setDcModel(status?.deconstruct_model || '')
@@ -183,8 +185,9 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     const trimmed = apiKeyInput.trim()
-    if (!status?.configured && trimmed.length < 8) {
-      setError('首次保存请输入有效的个人 API Key（至少 8 位字符）')
+    const mgTrimmed = mgTokenInput.trim()
+    if (!status?.configured && trimmed.length < 8 && !mgTrimmed) {
+      setError('首次保存请输入有效的个人 API Key（至少 8 位字符）或 MasterGo 令牌')
       setTab('conn')
       return
     }
@@ -199,6 +202,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
       const updated = await api.saveUserApiKey({
         ...(trimmed ? { api_key: trimmed } : {}),
         ...(dcKeyInput.trim() ? { deconstruct_api_key: dcKeyInput.trim() } : {}),
+        ...(mgTrimmed ? { mastergo_token: mgTrimmed } : {}),
         preferred_model: genModel.trim(),
         deconstruct_model: dcModel.trim(),
         gateway_base_url: gatewayInput.trim(),
@@ -207,6 +211,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
       onUpdated(updated)
       setApiKeyInput('')
       setDcKeyInput('')
+      setMgTokenInput('')
       setH({ ...FALLBACK_HARNESS, ...(updated.harness || {}) })
       setSuccessMsg(
         `已保存 · 网关=${updated.effective_gateway_base_url} · 生成模型=${updated.locked_model} · 拆图元=${updated.deconstruct_model}`,
@@ -241,6 +246,21 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
       const updated = await api.saveUserApiKey({ clear_deconstruct_key: true })
       onUpdated(updated)
       setSuccessMsg('已清除拆图元独立 Key，将回退使用主 Key')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '清除失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const clearMgToken = async () => {
+    setSaving(true)
+    setError('')
+    try {
+      const updated = await api.saveUserApiKey({ clear_mastergo_token: true })
+      onUpdated(updated)
+      setMgTokenInput('')
+      setSuccessMsg('已清除个人 MasterGo 访问令牌')
     } catch (err) {
       setError(err instanceof Error ? err.message : '清除失败')
     } finally {
@@ -514,6 +534,52 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
                       ))}
                     </div>
                   )}
+                </section>
+
+                {/* MasterGo Personal Access Token (Phase 5) */}
+                <section className="pf-card p-3.5 space-y-3">
+                  <div className="text-xs font-semibold flex items-center justify-between gap-2" style={{ color: 'var(--pf-text)' }}>
+                    <span className="flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+                      ③ MasterGo 个人访问令牌（直连导入设计稿）
+                    </span>
+                    {status?.mastergo_token_configured && (
+                      <span
+                        className="text-[10px] font-mono px-2 py-0.5 rounded-full"
+                        style={{ backgroundColor: 'var(--pf-accent-soft)', color: 'var(--pf-accent)' }}
+                      >
+                        已配置 {status.mastergo_token_masked || '****'}
+                      </span>
+                    )}
+                  </div>
+                  <FieldBox
+                    title={
+                      status?.mastergo_token_configured
+                        ? '更新个人令牌（留空保持当前已加密令牌不变）'
+                        : 'MasterGo 个人访问令牌（Fernet 加密保存，绝不回显明文）'
+                    }
+                    hint="获取方式：登录 MasterGo → 个人设置 → 安全设置 → 生成个人访问令牌（Personal Access Token）。"
+                  >
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={mgTokenInput}
+                      onChange={(e) => setMgTokenInput(e.target.value)}
+                      placeholder="粘贴您的 MasterGo Personal Access Token"
+                      className="pf-input w-full px-3 py-2 text-xs font-mono"
+                    />
+                    {status?.mastergo_token_configured && (
+                      <button
+                        type="button"
+                        onClick={clearMgToken}
+                        disabled={saving}
+                        className="text-[10px] cursor-pointer underline"
+                        style={{ color: 'var(--pf-danger-text)' }}
+                      >
+                        清空 MasterGo 令牌
+                      </button>
+                    )}
+                  </FieldBox>
                 </section>
               </>
             )}

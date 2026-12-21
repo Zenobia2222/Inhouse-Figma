@@ -15,13 +15,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.crypto import decrypt_api_key
 from app.database import async_session_factory
-from app.models import Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
+from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
+from app.mastergo_pipeline import get_nas_mastergo_bundle_dir
+from app.mastergo_preflight import run_mastergo_preflight
 from app.runners import AgentRunContext, get_agent_runner
 from app.runners.base import CardStatus, CardType
 from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
 from app.storage import (
     atomic_write_text,
+    clear_workdir_mastergo_context,
     commit_html_to_nas_version,
     commit_workspace_src_to_nas_version,
     archive_nas_version_snapshot,
@@ -231,6 +234,7 @@ class ConcurrentRunManager:
         target_components: Optional[list[dict]] = None,
         page_id: Optional[str] = None,
         source_page_ids: Optional[list[str]] = None,
+        mastergo_bundle_id: Optional[str] = None,
     ) -> Run:
         # 1. Verify project ownership & resolve target ProjectPage
         proj = await db.get(Project, project_id)
@@ -276,6 +280,76 @@ class ConcurrentRunManager:
         else:
             target_page = screen_pages[0] if screen_pages else all_pages[0]
         is_primary_screen = target_page.id == primary_screen_id
+
+        clean_mg_bundle_id = (mastergo_bundle_id or "").strip() or None
+        mg_bundle: Optional[MasterGoBundle] = None
+        if clean_mg_bundle_id:
+            # Conflict matrix (422)
+            if mode in ("revise", "redesign"):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="MasterGo 快照仅支持首次生成 V1，不支持 revise 或 redesign 模式。",
+                )
+            if base_version is not None and base_version > 0:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="MasterGo 快照不允许指定非零 base_version。",
+                )
+            if source_page_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="MasterGo 快照不允许同时传入 source_page_ids。",
+                )
+            if target_components:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="MasterGo 快照不允许同时传入 target_components。",
+                )
+            if reference_image_hashes:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="MasterGo 快照不允许同时传入多张 reference_image_hashes。",
+                )
+
+            # Page admission (409)
+            if (
+                target_page.page_type != "screen"
+                or target_page.current_version != 0
+                or target_page.baseline_version != 0
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="MasterGo 快照仅允许在空白普通页面（screen）首次生成 V1。",
+                )
+
+            mg_bundle = await db.get(MasterGoBundle, clean_mg_bundle_id)
+            if (
+                not mg_bundle
+                or mg_bundle.project_id != project_id
+                or mg_bundle.page_id != target_page.id
+                or mg_bundle.user_ldap != user_ldap
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="MasterGo 设计快照不存在或不属于当前页面/用户。",
+                )
+            now_utc = utcnow()
+            exp = mg_bundle.expires_at
+            if exp is not None and exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            if mg_bundle.state != "READY" or (exp is not None and exp < now_utc):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"MasterGo 设计快照当前状态不可用于生成（state={mg_bundle.state}），请重新导入。",
+                )
+
+            # Server-side authority
+            if mode == "auto":
+                mode = "create"
+            auto_match_elements = False
+            viewport_width = mg_bundle.canvas_width
+            viewport_height = mg_bundle.canvas_height
+            reference_image_hash = mg_bundle.reference_image_hash
 
         if mode == "redesign":
             if target_page.page_type != "screen" or target_page.current_version != 1:
@@ -324,7 +398,7 @@ class ConcurrentRunManager:
 
         # 2. Resolve per-user BYOK API Key (US-11 / AC-21) before taking any lock
         user_setting = await db.get(UserSetting, user_ldap)
-        if user_setting:
+        if user_setting and user_setting.api_key_encrypted:
             try:
                 resolved_api_key = decrypt_api_key(user_setting.api_key_encrypted)
             except ValueError as exc:
@@ -512,16 +586,26 @@ class ConcurrentRunManager:
             element_ids=json.dumps([e.id for e in selected_elements], ensure_ascii=False),
             element_snapshots_json=json.dumps(persisted_snapshots, ensure_ascii=False),
             source_page_ids_json=json.dumps(clean_source_page_ids, ensure_ascii=False),
+            mastergo_bundle_id=clean_mg_bundle_id,
             baseline_version=effective_baseline,
             status="running",
         )
 
+        lock_conditions = [
+            ProjectPage.id == target_page.id,
+            ProjectPage.is_running == False,  # noqa: E712
+        ]
+        if clean_mg_bundle_id:
+            lock_conditions.extend(
+                [
+                    ProjectPage.page_type == "screen",
+                    ProjectPage.current_version == 0,
+                    ProjectPage.baseline_version == 0,
+                ]
+            )
         lock_stmt = (
             update(ProjectPage)
-            .where(
-                ProjectPage.id == target_page.id,
-                ProjectPage.is_running == False,  # noqa: E712
-            )
+            .where(*lock_conditions)
             .values(
                 is_running=True,
                 active_run_id=run.id,
@@ -533,8 +617,26 @@ class ConcurrentRunManager:
             await db.rollback()
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="当前页面已有 AI 任务正在运行中，禁止重复提交，请等待当前任务完成或手动停止。",
+                detail="当前页面已有 AI 任务正在运行中或已生成版本，禁止重复提交。",
             )
+        if clean_mg_bundle_id:
+            mg_cas = await db.execute(
+                update(MasterGoBundle)
+                .where(
+                    MasterGoBundle.id == clean_mg_bundle_id,
+                    MasterGoBundle.project_id == project_id,
+                    MasterGoBundle.page_id == target_page.id,
+                    MasterGoBundle.user_ldap == user_ldap,
+                    MasterGoBundle.state == "READY",
+                )
+                .values(state="GENERATING", updated_at=utcnow())
+            )
+            if mg_cas.rowcount == 0:
+                await db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="MasterGo 快照已被并发占用或失效，请勿重复提交。",
+                )
         if is_primary_screen:
             await db.execute(
                 update(Project)
@@ -680,6 +782,7 @@ class ConcurrentRunManager:
                 harness_opts=harness_opts,
                 target_components=list(target_components or []),
                 project_design_count=project_design_count,
+                mastergo_bundle_id=clean_mg_bundle_id,
             ),
             name=f"proto-run-{run.id}",
         )
@@ -733,6 +836,7 @@ class ConcurrentRunManager:
         page_type: str = "screen",
         is_primary_screen: bool = True,
         source_page_specs: Optional[list[dict]] = None,
+        mastergo_bundle_id: Optional[str] = None,
     ) -> None:
         self._seq_counters[run_id] = 0
         self._seq_locks[run_id] = asyncio.Lock()
@@ -756,6 +860,7 @@ class ConcurrentRunManager:
         error_detail: Optional[str] = None
         new_version_num: Optional[int] = None
         new_session_id: Optional[str] = session_id
+        workdir = None
 
         try:
             # Step 1: Sync baseline from NAS to fixed local SSD workdir + snapshot elements & flow source pages
@@ -777,6 +882,7 @@ class ConcurrentRunManager:
                 page_id=page_id,
                 source_pages=mounted_source_pages or None,
                 inherited_asset_hashes=inherited_asset_hashes or None,
+                mastergo_bundle_id=mastergo_bundle_id,
             )
             kind_by_eid = {
                 str(it.get("element_id") or ""): (
@@ -840,6 +946,7 @@ class ConcurrentRunManager:
                 generation_mode=generation_mode,
                 project_design_count=project_design_count,
                 has_modular_src=modular_src_present,
+                mastergo_bundle_id=mastergo_bundle_id,
                 **(harness_opts or {}),
             )
 
@@ -860,6 +967,31 @@ class ConcurrentRunManager:
 
             raw_html = index_file.read_text(encoding="utf-8", errors="replace")
             bundled_html, bundled_files = bundle_local_workspace_html(raw_html, workdir)
+
+            # Phase 5: MasterGo hard preflight gate BEFORE validate_html_artifact
+            if mastergo_bundle_id:
+                mg_bundle_dir = get_nas_mastergo_bundle_dir(user_ldap, project_id, mastergo_bundle_id)
+                preflight = run_mastergo_preflight(
+                    bundled_html,
+                    asset_resolver=lambda h: resolve_project_asset_image_path(user_ldap, project_id, h),
+                    bundle_index_path=mg_bundle_dir / "index.json",
+                    reference_image_hash=reference_image_hash,
+                    canvas_width=viewport_width,
+                    canvas_height=viewport_height,
+                    user_prompt=prompt,
+                )
+                if not preflight.ok:
+                    error_code = "ARTIFACT_INVALID"
+                    reason = "；".join(preflight.errors)
+                    await emit(
+                        "validate",
+                        "error",
+                        "MasterGo V1 前置门禁未通过，已阻断提交并回滚",
+                        sanitize_text(reason, 1200),
+                        int((time.monotonic() - val_start) * 1000),
+                    )
+                    raise ValueError(f"MasterGo 前置门禁失败：{reason}")
+
             validation = validate_html_artifact(
                 bundled_html,
                 asset_resolver=lambda h: resolve_project_asset_image_path(user_ldap, project_id, h),
@@ -1018,6 +1150,11 @@ class ConcurrentRunManager:
                 logger.exception("Run rollback failed: run_id=%s project_id=%s", run_id, project_id)
 
         finally:
+            if workdir is not None:
+                try:
+                    clear_workdir_mastergo_context(workdir)
+                except Exception:
+                    logger.exception("Failed to clean .context/mastergo for run_id=%s", run_id)
             if final_status == "success":
                 logger.info(
                     "Run finished: run_id=%s project_id=%s page_id=%s status=%s version=%s",
@@ -1064,6 +1201,15 @@ class ConcurrentRunManager:
                             active_run_id=None,
                             updated_at=now,
                         )
+                    )
+                if mastergo_bundle_id and final_status != "success":
+                    await db.execute(
+                        update(MasterGoBundle)
+                        .where(
+                            MasterGoBundle.id == mastergo_bundle_id,
+                            MasterGoBundle.state == "GENERATING",
+                        )
+                        .values(state="READY", updated_at=now)
                     )
                 await db.commit()
 

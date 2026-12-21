@@ -409,6 +409,7 @@ def _serialize_run(r: Run) -> RunOut:
         element_ids=elem_ids,
         attached_elements=attached,
         source_page_ids=src_page_ids,
+        mastergo_bundle_id=getattr(r, "mastergo_bundle_id", None),
         baseline_version=r.baseline_version,
         result_version=r.result_version,
         status=r.status,  # type: ignore[arg-type]
@@ -1873,6 +1874,7 @@ async def create_run(
         reference_image_hash=body.reference_image_hash,
         reference_image_hashes=body.reference_image_hashes or None,
         target_components=[item.model_dump() for item in body.target_components] if body.target_components else None,
+        mastergo_bundle_id=body.mastergo_bundle_id,
     )
     res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == run.id))
     return _serialize_run(res.scalar_one())
@@ -1890,6 +1892,27 @@ async def retry_run(
     if not orig or orig.user_ldap != user.ldap_username:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="任务不存在或无权重试")
     retry_page = await db.get(ProjectPage, orig.page_id) if orig.page_id else None
+    orig_mg_bundle_id = getattr(orig, "mastergo_bundle_id", None)
+    if orig_mg_bundle_id:
+        if retry_page and retry_page.current_version > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="该页面已成功生成 V1，不允许重新执行首次 MasterGo 生成任务。",
+            )
+        new_run = await run_manager.start_run(
+            db=db,
+            user_ldap=user.ldap_username,
+            project_id=orig.project_id,
+            prompt=orig.prompt,
+            element_ids=[],
+            mode="create",
+            page_id=orig.page_id,
+            base_version=0,
+            auto_match_elements=False,
+            mastergo_bundle_id=orig_mg_bundle_id,
+        )
+        res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == new_run.id))
+        return _serialize_run(res.scalar_one())
 
     try:
         orig_ids = json.loads(orig.element_ids or "[]")
@@ -2597,6 +2620,7 @@ async def create_page_run(
         reference_image_hashes=body.reference_image_hashes,
         source_page_ids=body.source_page_ids,
         target_components=[tc.model_dump() for tc in body.target_components],
+        mastergo_bundle_id=body.mastergo_bundle_id,
     )
     res = await db.execute(
         select(Run).options(selectinload(Run.events)).where(Run.id == run.id)
