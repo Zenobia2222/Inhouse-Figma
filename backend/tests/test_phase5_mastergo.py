@@ -764,7 +764,9 @@ async def test_hidden_layers_filtered_asset_dims_populated_and_section_chunks_ge
     for rel in chunks:
         cpath = bdir / rel
         assert cpath.exists()
-        cdata = json.loads(cpath.read_text(encoding="utf-8"))
+        chunk_text = cpath.read_text(encoding="utf-8")
+        assert "\n" in chunk_text
+        cdata = json.loads(chunk_text)
         for entry in cdata:
             all_chunk_indices.append(entry["section_index"])
     assert all_chunk_indices == [0, 1]

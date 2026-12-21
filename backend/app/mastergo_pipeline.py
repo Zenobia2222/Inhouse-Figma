@@ -901,14 +901,14 @@ async def compile_mastergo_bundle_from_client(
         if not cur_chunk:
             return
         chunk_rel = f"sections/chunk_{len(section_chunks) + 1:02d}.json"
-        chunk_text = json.dumps(cur_chunk, ensure_ascii=False, separators=(",", ":"))
+        chunk_text = json.dumps(cur_chunk, ensure_ascii=False, indent=1)
         atomic_write_text(bundle_dir / chunk_rel, chunk_text)
         section_chunks.append(chunk_rel)
         cur_chunk = []
         cur_chunk_bytes = 2
 
     for item in cleaned_section_payloads:
-        item_bytes = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        item_bytes = len(json.dumps(item, ensure_ascii=False, indent=1).encode("utf-8"))
         if cur_chunk and (cur_chunk_bytes + item_bytes + 1) > SECTION_CHUNK_TARGET_BYTES:
             _flush_chunk()
         cur_chunk.append(item)
