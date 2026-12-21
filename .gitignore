@@ -18,8 +18,8 @@ backend/tests/.pytest_runtime/
 *.pyc
 .pytest_cache/
 
-# Frontend build & dependencies
-frontend/node_modules/
+# Node dependencies & frontend build
+node_modules/
 frontend/dist/
 frontend/tsconfig.tsbuildinfo
 
