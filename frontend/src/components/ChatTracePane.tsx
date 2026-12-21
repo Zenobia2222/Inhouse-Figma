@@ -1062,12 +1062,12 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 borderColor: 'var(--pf-border)',
               }}
             >
-              <div className="flex items-center justify-between gap-2">
-                <button type="button" disabled={!projectDesigns.length} aria-expanded={!designsCollapsed} onClick={() => setDesignsCollapsed(!designsCollapsed)} className="inline-flex items-center gap-1 font-medium enabled:cursor-pointer" style={{ color: 'var(--pf-text-secondary)' }}>
-                  {projectDesigns.length > 0 && <ChevronDown className={`size-3 ${designsCollapsed ? '-rotate-90' : ''}`} />}
-                  <Images className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-                  <span>本页设计稿池</span>
-                  <span className="opacity-70">({projectDesigns.length})</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 gap-y-1">
+                <button type="button" disabled={!projectDesigns.length} aria-expanded={!designsCollapsed} onClick={() => setDesignsCollapsed(!designsCollapsed)} className="inline-flex items-center gap-1 font-medium whitespace-nowrap enabled:cursor-pointer" style={{ color: 'var(--pf-text-secondary)' }}>
+                  {projectDesigns.length > 0 && <ChevronDown className={`size-3 shrink-0 ${designsCollapsed ? '-rotate-90' : ''}`} />}
+                  <Images className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+                  <span className="whitespace-nowrap">本页设计稿池</span>
+                  <span className="opacity-70 whitespace-nowrap">({projectDesigns.length})</span>
                   {selectedDesignIds.length > 0 && (
                     <span className="pf-btn-accent-soft px-1.5 py-0.2 text-[10px] rounded-full">
                       已选 {selectedDesignIds.length}

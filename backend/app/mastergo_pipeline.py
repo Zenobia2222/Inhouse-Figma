@@ -402,16 +402,49 @@ def _extract_fonts_and_texts(
             _extract_fonts_and_texts(item, fonts, required_texts, seen_texts)
 
 
+_SVG_NUM_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)")
+SECTION_CHUNK_TARGET_BYTES = 25 * 1024
+
+
+def _parse_svg_dimensions(svg_bytes: bytes) -> tuple[int, int]:
+    try:
+        root = ET.fromstring(svg_bytes)
+        w = 0
+        h = 0
+        mw = _SVG_NUM_RE.match(root.attrib.get("width", ""))
+        mh = _SVG_NUM_RE.match(root.attrib.get("height", ""))
+        if mw:
+            w = int(round(float(mw.group(1))))
+        if mh:
+            h = int(round(float(mh.group(1))))
+        if w > 0 and h > 0:
+            return w, h
+        vb = root.attrib.get("viewBox") or root.attrib.get("viewbox") or ""
+        parts = re.split(r"[\s,]+", vb.strip())
+        if len(parts) == 4:
+            vw = int(round(float(parts[2])))
+            vh = int(round(float(parts[3])))
+            return (w or vw), (h or vh)
+        return w, h
+    except Exception:
+        return 0, 0
+
+
 def denoise_and_localize_node(
     obj: Any,
     img_by_url: dict[str, str],
     svg_by_node_id: dict[str, str],
-    localized_assets: list[dict[str, str]],
+    localized_assets: list[dict[str, Any]],
     seen_asset_keys: set[tuple[str, str]],
+    *,
+    section_index: Optional[int] = None,
+    section_name: str = "",
+    asset_dims: Optional[dict[str, tuple[int, int]]] = None,
 ) -> Any:
     """
-    Recursively strip MCP noise/guidance keys, replace bitmap URLs with local `./assets/<sha>.png`,
-    and inject `localized_svg_asset` onto container nodes whose `id` matches `svg_by_node_id`.
+    Recursively strip MCP noise/guidance keys and hidden (`visible: False`) list items,
+    replace bitmap URLs with local `./assets/<sha>.png`, and inject `localized_svg_asset`
+    onto container nodes whose `id` matches `svg_by_node_id`.
     """
     if isinstance(obj, dict):
         cleaned: dict[str, Any] = {}
@@ -421,15 +454,32 @@ def denoise_and_localize_node(
             if k in _NOISE_KEYS:
                 continue
             cleaned_v = denoise_and_localize_node(
-                v, img_by_url, svg_by_node_id, localized_assets, seen_asset_keys
+                v,
+                img_by_url,
+                svg_by_node_id,
+                localized_assets,
+                seen_asset_keys,
+                section_index=section_index,
+                section_name=section_name,
+                asset_dims=asset_dims,
             )
             cleaned[k] = cleaned_v
             if isinstance(cleaned_v, str) and cleaned_v.startswith("./assets/") and cleaned_v.endswith(".png"):
                 key = (node_id, cleaned_v)
                 if key not in seen_asset_keys:
                     seen_asset_keys.add(key)
+                    aw, ah = (asset_dims or {}).get(cleaned_v, (0, 0))
                     localized_assets.append(
-                        {"node_id": node_id, "name": node_name, "kind": "png", "path": cleaned_v}
+                        {
+                            "section_index": section_index,
+                            "section_name": section_name,
+                            "node_id": node_id,
+                            "name": node_name,
+                            "kind": "png",
+                            "path": cleaned_v,
+                            "width": aw,
+                            "height": ah,
+                        }
                     )
         if node_id and node_id in svg_by_node_id:
             svg_path = svg_by_node_id[node_id]
@@ -437,16 +487,34 @@ def denoise_and_localize_node(
             key = (node_id, svg_path)
             if key not in seen_asset_keys:
                 seen_asset_keys.add(key)
+                aw, ah = (asset_dims or {}).get(svg_path, (0, 0))
                 localized_assets.append(
-                    {"node_id": node_id, "name": node_name, "kind": "svg", "path": svg_path}
+                    {
+                        "section_index": section_index,
+                        "section_name": section_name,
+                        "node_id": node_id,
+                        "name": node_name,
+                        "kind": "svg",
+                        "path": svg_path,
+                        "width": aw,
+                        "height": ah,
+                    }
                 )
         return cleaned
     if isinstance(obj, list):
         return [
             denoise_and_localize_node(
-                item, img_by_url, svg_by_node_id, localized_assets, seen_asset_keys
+                item,
+                img_by_url,
+                svg_by_node_id,
+                localized_assets,
+                seen_asset_keys,
+                section_index=section_index,
+                section_name=section_name,
+                asset_dims=asset_dims,
             )
             for item in obj
+            if not (isinstance(item, dict) and item.get("visible") is False)
         ]
     if isinstance(obj, str):
         s = obj.strip()
@@ -722,6 +790,7 @@ async def compile_mastergo_bundle_from_client(
     # Step 2: Extract & sanitize SVGs
     svg_items = await client.extract_all_svgs(file_id, layer_id)
     svg_by_node_id: dict[str, str] = {}
+    asset_dims: dict[str, tuple[int, int]] = {}
     for item in svg_items:
         nid = str(item.get("id") or item.get("nodeId") or item.get("node_id") or "").strip()
         raw_svg = item.get("svg") or item.get("content") or item.get("xml") or ""
@@ -733,6 +802,7 @@ async def compile_mastergo_bundle_from_client(
             atomic_write_bytes(svg_path, sanitized_bytes)
         rel_asset = f"./assets/{sha}.svg"
         svg_by_node_id[nid] = rel_asset
+        asset_dims[rel_asset] = _parse_svg_dimensions(sanitized_bytes)
         asset_records.append({"hash": sha, "kind": "svg"})
 
     # Step 3: Collect and whitelist-download all bitmaps
@@ -746,7 +816,13 @@ async def compile_mastergo_bundle_from_client(
         png_path = get_nas_deconstruct_asset_path(user_ldap, project_id, "crops", sha)
         if not png_path.exists():
             atomic_write_bytes(png_path, png_bytes)
-        img_by_url[url] = f"./assets/{sha}.png"
+        rel_asset = f"./assets/{sha}.png"
+        img_by_url[url] = rel_asset
+        try:
+            with Image.open(io.BytesIO(png_bytes)) as im:
+                asset_dims[rel_asset] = (int(im.size[0]), int(im.size[1]))
+        except Exception:
+            asset_dims[rel_asset] = (0, 0)
         asset_records.append({"hash": sha, "kind": "png"})
 
     # Step 4: Optional reference image (user upload preferred; else renderLayers with 10020 graceful degrade)
@@ -768,40 +844,94 @@ async def compile_mastergo_bundle_from_client(
     sections_dir = bundle_dir / "sections"
     sections_dir.mkdir(parents=True, exist_ok=True)
 
-    localized_assets: list[dict[str, str]] = []
+    localized_assets: list[dict[str, Any]] = []
     seen_asset_keys: set[tuple[str, str]] = set()
     all_fonts: set[str] = set()
     required_texts: list[str] = []
     seen_texts: set[str] = set()
     section_index_entries: list[dict[str, Any]] = []
+    cleaned_section_payloads: list[dict[str, Any]] = []
 
     for idx, sec in enumerate(raw_sections):
+        meta = toc_sections[idx] if idx < len(toc_sections) and isinstance(toc_sections[idx], dict) else {}
+        sec_id = str(meta.get("id") or (sec.get("id") if isinstance(sec, dict) else f"sec_{idx}"))
+        sec_name = str(meta.get("name") or (sec.get("name") if isinstance(sec, dict) else f"分区 {idx}"))
         _extract_fonts_and_texts(sec, all_fonts, required_texts, seen_texts)
         clean_sec = denoise_and_localize_node(
-            sec, img_by_url, svg_by_node_id, localized_assets, seen_asset_keys
+            sec,
+            img_by_url,
+            svg_by_node_id,
+            localized_assets,
+            seen_asset_keys,
+            section_index=idx,
+            section_name=sec_name,
+            asset_dims=asset_dims,
         )
         sec_rel = f"sections/sec_{idx:02d}.json"
         atomic_write_text(
             bundle_dir / sec_rel,
             json.dumps(clean_sec, ensure_ascii=False, indent=2),
         )
-        meta = toc_sections[idx] if idx < len(toc_sections) and isinstance(toc_sections[idx], dict) else {}
         section_index_entries.append(
             {
                 "index": idx,
-                "id": str(meta.get("id") or (clean_sec.get("id") if isinstance(clean_sec, dict) else f"sec_{idx}")),
-                "name": str(meta.get("name") or (clean_sec.get("name") if isinstance(clean_sec, dict) else f"分区 {idx}")),
+                "id": sec_id,
+                "name": sec_name,
                 "type": str(meta.get("type") or (clean_sec.get("type") if isinstance(clean_sec, dict) else "FRAME")),
                 "bbox": meta.get("bbox") or meta.get("absoluteBoundingBox"),
                 "file": sec_rel,
             }
         )
+        cleaned_section_payloads.append(
+            {
+                "section_index": idx,
+                "section_id": sec_id,
+                "section_name": sec_name,
+                "data": clean_sec,
+            }
+        )
+
+    # Merge cleaned sections into ~25KB compact chunks (`sections/chunk_01.json`, ...)
+    section_chunks: list[str] = []
+    cur_chunk: list[dict[str, Any]] = []
+    cur_chunk_bytes = 2
+
+    def _flush_chunk() -> None:
+        nonlocal cur_chunk, cur_chunk_bytes
+        if not cur_chunk:
+            return
+        chunk_rel = f"sections/chunk_{len(section_chunks) + 1:02d}.json"
+        chunk_text = json.dumps(cur_chunk, ensure_ascii=False, separators=(",", ":"))
+        atomic_write_text(bundle_dir / chunk_rel, chunk_text)
+        section_chunks.append(chunk_rel)
+        cur_chunk = []
+        cur_chunk_bytes = 2
+
+    for item in cleaned_section_payloads:
+        item_bytes = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        if cur_chunk and (cur_chunk_bytes + item_bytes + 1) > SECTION_CHUNK_TARGET_BYTES:
+            _flush_chunk()
+        cur_chunk.append(item)
+        cur_chunk_bytes += item_bytes + 1
+    _flush_chunk()
 
     # Also ensure any SVG whose node_id didn't appear inside section nodes is still listed in localized_assets
     for nid, svg_rel in svg_by_node_id.items():
         if (nid, svg_rel) not in seen_asset_keys:
             seen_asset_keys.add((nid, svg_rel))
-            localized_assets.append({"node_id": nid, "name": f"svg_{nid}", "kind": "svg", "path": svg_rel})
+            aw, ah = asset_dims.get(svg_rel, (0, 0))
+            localized_assets.append(
+                {
+                    "section_index": None,
+                    "section_name": "",
+                    "node_id": nid,
+                    "name": f"svg_{nid}",
+                    "kind": "svg",
+                    "path": svg_rel,
+                    "width": aw,
+                    "height": ah,
+                }
+            )
 
     missing_fonts = sorted(
         f for f in all_fonts if f.strip().lower() not in _SAFE_OFFLINE_FONTS
@@ -817,6 +947,7 @@ async def compile_mastergo_bundle_from_client(
             "unit": "css-px",
         },
         "sections": section_index_entries,
+        "section_chunks": section_chunks,
         "localized_assets": localized_assets,
         "missing_fonts": missing_fonts,
         "required_texts": required_texts[:200],

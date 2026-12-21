@@ -670,3 +670,114 @@ async def test_startup_cleanup_recovers_inflight_and_generating_bundles() -> Non
             assert r_gen is not None and r_gen.state == "READY"
     finally:
         await client.aclose()
+
+
+# ---------------------------------------------------------------------------
+# 8. Live-test High-Fidelity Regression Tests (visible filter, asset dims, chunks, prompt)
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_hidden_layers_filtered_asset_dims_populated_and_section_chunks_generated(tmp_path: Path) -> None:
+    png_bytes = _make_png(320, 180, (15, 35, 90, 255))
+    bitmap_url = "https://image-resource.mastergo.com/test/scan_card.png"
+
+    class ChunkedFakeMCP:
+        async def get_design_sections_toc(self, file_id: str, layer_id: str) -> dict[str, Any]:
+            return {
+                "frameName": "高保真编译验证",
+                "canvas": {"width": 1920, "height": 1200, "background": "#0a1020"},
+                "sections": [
+                    {"id": "0:10", "name": "顶部栏", "type": "FRAME"},
+                    {"id": "0:20", "name": "协议卡片区", "type": "FRAME"},
+                ],
+            }
+
+        async def get_design_section(self, file_id: str, layer_id: str, idx: int) -> dict[str, Any]:
+            if idx == 0:
+                return {
+                    "id": "0:10",
+                    "name": "顶部栏",
+                    "children": [
+                        {"id": "0:11", "type": "TEXT", "visible": True, "characters": "颅脑平扫"},
+                        {"id": "0:12", "type": "TEXT", "visible": False, "characters": "隐藏重叠旧文案"},
+                        {"id": "0:13", "type": "IMAGE", "url": bitmap_url},
+                    ],
+                }
+            # Include ~28KB padding so section_chunks splits into >=2 chunk files
+            return {
+                "id": "0:20",
+                "name": "协议卡片区",
+                "padding": "x" * 28000,
+                "children": [],
+            }
+
+        async def extract_all_svgs(self, file_id: str, layer_id: str) -> list[dict[str, Any]]:
+            return [
+                {
+                    "id": "0:20",
+                    "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 64"><rect width="180" height="64"/></svg>',
+                }
+            ]
+
+        async def try_render_layer_png(self, file_id: str, layer_id: str):
+            return None, True, "10020"
+
+    def _mock_http(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=png_bytes, headers={"content-type": "image/png"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_mock_http)) as http_client:
+        await compile_mastergo_bundle_from_client(
+            client=ChunkedFakeMCP(),  # type: ignore[arg-type]
+            bundle_id="mgb_live_fix_1",
+            user_ldap="zhangsan",
+            project_id="prj_live_fix",
+            file_id="213018486752529",
+            layer_id="0:830",
+            http_client=http_client,
+        )
+
+    bdir = get_nas_mastergo_bundle_dir("zhangsan", "prj_live_fix", "mgb_live_fix_1")
+    idx_data = json.loads((bdir / "index.json").read_text(encoding="utf-8"))
+
+    # 1) Hidden layer must be stripped from sec_00.json and chunks
+    sec0_text = (bdir / "sections" / "sec_00.json").read_text(encoding="utf-8")
+    assert "颅脑平扫" in sec0_text
+    assert "隐藏重叠旧文案" not in sec0_text
+
+    # 2) localized_assets carries section_index, section_name, node_id, width, height
+    assets = idx_data["localized_assets"]
+    png_asset = next(a for a in assets if a["kind"] == "png")
+    svg_asset = next(a for a in assets if a["kind"] == "svg")
+    assert png_asset["section_index"] == 0
+    assert png_asset["section_name"] == "顶部栏"
+    assert png_asset["node_id"] == "0:13"
+    assert (png_asset["width"], png_asset["height"]) == (320, 180)
+    assert svg_asset["section_index"] == 1
+    assert svg_asset["section_name"] == "协议卡片区"
+    assert svg_asset["node_id"] == "0:20"
+    assert (svg_asset["width"], svg_asset["height"]) == (180, 64)
+
+    # 3) section_chunks exists and splits large payloads into multiple chunk files
+    chunks = idx_data["section_chunks"]
+    assert len(chunks) >= 2
+    assert chunks[0] == "sections/chunk_01.json"
+    all_chunk_indices = []
+    for rel in chunks:
+        cpath = bdir / rel
+        assert cpath.exists()
+        cdata = json.loads(cpath.read_text(encoding="utf-8"))
+        for entry in cdata:
+            all_chunk_indices.append(entry["section_index"])
+    assert all_chunk_indices == [0, 1]
+
+    # 4) cc_cli V1 prompt includes full-chunk read, asset binding, dark text color & overflow rules
+    ctx_mg = AgentRunContext(
+        run_id="r_live", project_id="p1", user_ldap="zhangsan", project_dir=tmp_path,
+        prompt="1:1 还原", session_id=None, baseline_version=0, pending_revert_note=None,
+        mastergo_bundle_id="mgb_live_fix_1",
+    )
+    prompt_mg = _build_cc_prompt(ctx_mg)
+    assert "section_chunks" in prompt_mg
+    assert "严禁跳过任何分区" in prompt_mg
+    assert "严禁跨分区互换" in prompt_mg
+    assert "overflow: hidden" in prompt_mg
+    assert "大幅度运动" in prompt_mg
