@@ -556,6 +556,42 @@ def get_nas_deconstruct_asset_path(
     return _assert_within(base, base / f"{image_hash}.png")
 
 
+_WORK_ASSET_FILENAME_RE = re.compile(r"^[0-9a-f]{64}\.(png|svg)$")
+_MAX_WORK_ASSET_SYNC_BYTES = 10 * 1024 * 1024
+
+
+def sync_workdir_assets_to_project_crops(user_ldap: str, project_id: str, workdir: Path) -> int:
+    """
+    Copy valid newly generated/split assets from `<workdir>/assets/` back into the
+    project NAS `deconstruct/crops/` directory so preflight checks, preview endpoints,
+    and offline ZIP exports can resolve them seamlessly.
+    """
+    assets_dir = workdir / "assets"
+    if assets_dir.is_symlink() or not assets_dir.is_dir():
+        return 0
+
+    crops_dir: Optional[Path] = None
+    synced = 0
+    for entry in assets_dir.iterdir():
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        if not _WORK_ASSET_FILENAME_RE.fullmatch(entry.name):
+            continue
+        try:
+            src_path = _assert_within(assets_dir, entry)
+            if src_path.stat().st_size > _MAX_WORK_ASSET_SYNC_BYTES:
+                continue
+        except (OSError, ValueError):
+            continue
+        if crops_dir is None:
+            crops_dir = get_nas_deconstruct_dir(user_ldap, project_id, "crops")
+        dst_path = _assert_within(crops_dir, crops_dir / entry.name)
+        if not dst_path.exists():
+            shutil.copy2(src_path, dst_path)
+            synced += 1
+    return synced
+
+
 def resolve_project_asset_image_path_and_ext(
     user_ldap: str,
     project_id: str,

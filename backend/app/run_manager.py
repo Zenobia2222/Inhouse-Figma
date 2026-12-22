@@ -38,6 +38,7 @@ from app.storage import (
     resolve_project_asset_image_path,
     restore_workdir_from_version,
     sync_baseline_to_workdir,
+    sync_workdir_assets_to_project_crops,
 )
 from app.validator import bundle_local_workspace_html, validate_html_artifact
 
@@ -985,6 +986,16 @@ class ConcurrentRunManager:
 
             raw_html = index_file.read_text(encoding="utf-8", errors="replace")
             bundled_html, bundled_files = bundle_local_workspace_html(raw_html, workdir)
+
+            # Sync newly generated/split assets in workdir/assets/ back into project NAS crops/
+            synced_assets = sync_workdir_assets_to_project_crops(user_ldap, project_id, workdir)
+            if synced_assets:
+                logger.info(
+                    "Synced %d workdir asset(s) to project crops: run_id=%s project_id=%s",
+                    synced_assets,
+                    run_id,
+                    project_id,
+                )
 
             # Phase 5: MasterGo hard preflight gate BEFORE validate_html_artifact
             if mastergo_bundle_id:

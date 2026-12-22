@@ -251,3 +251,44 @@ async def test_codex_cli_runner_exec_and_resume_ndjson_trace(tmp_path: Path) -> 
         "thr_codex_001",
         "-",
     ]
+
+
+def test_sync_workdir_assets_to_project_crops_and_resolve_svg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    from app.config import settings
+    from app.storage import (
+        resolve_project_asset_image_path,
+        sync_workdir_assets_to_project_crops,
+    )
+
+    nas_dir = tmp_path / "nas"
+    work_dir = tmp_path / "workdir"
+    assets_dir = work_dir / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "storage_nas_dir", str(nas_dir))
+
+    svg_bytes = b'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10"/></svg>'
+    svg_hash = hashlib.sha256(svg_bytes).hexdigest()
+    svg_file = assets_dir / f"{svg_hash}.svg"
+    svg_file.write_bytes(svg_bytes)
+
+    # Invalid filename & oversized asset should be skipped
+    (assets_dir / "not-a-hash.svg").write_bytes(svg_bytes)
+    oversized_hash = "b" * 64
+    (assets_dir / f"{oversized_hash}.png").write_bytes(b"x" * (10 * 1024 * 1024 + 1))
+
+    synced = sync_workdir_assets_to_project_crops("zhangsan", "prj_sync1", work_dir)
+    assert synced == 1
+
+    resolved = resolve_project_asset_image_path("zhangsan", "prj_sync1", svg_hash)
+    assert resolved.exists()
+    assert resolved.suffix == ".svg"
+    assert resolved.read_bytes() == svg_bytes
+
+    # Calling again is idempotent (already exists in crops/)
+    assert sync_workdir_assets_to_project_crops("zhangsan", "prj_sync1", work_dir) == 0
+    assert not resolve_project_asset_image_path("zhangsan", "prj_sync1", oversized_hash).exists()
+
