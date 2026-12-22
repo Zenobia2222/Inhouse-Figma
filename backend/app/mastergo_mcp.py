@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -19,7 +20,9 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 _PARAM_SAFE_RE = re.compile(r"^[A-Za-z0-9:._-]{1,64}$")
+_FILE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _FILE_PATH_RE = re.compile(r"^/file/([A-Za-z0-9._-]{1,64})/?$")
+_RETRY_AFTER_TEXT_RE = re.compile(r"""retry[_-]?after["']?\s*[:=]\s*(\d+(?:\.\d+)?)""", re.IGNORECASE)
 
 FORBIDDEN_MCP_TOOLS = frozenset(
     {
@@ -61,6 +64,14 @@ class MasterGoRenderPermissionError(MasterGoMCPError):
     """Error 10020: account does not have cloud layer render permission (gracefully degradable)."""
 
 
+class MasterGoRateLimitError(MasterGoMCPError):
+    """Error 10001: MasterGo MCP rate-limited (carries retry_after seconds)."""
+
+    def __init__(self, code: str, message: str, retry_after: float = 30.0):
+        super().__init__(code, message)
+        self.retry_after = float(retry_after)
+
+
 @dataclass(frozen=True)
 class ParsedMasterGoUrl:
     file_id: str
@@ -87,46 +98,70 @@ def _validate_param(raw: Optional[str], name: str) -> Optional[str]:
 def parse_mastergo_url(url: str) -> ParsedMasterGoUrl:
     """
     Strictly parse and whitelist-validate a MasterGo design URL.
-    Only `https://mastergo.com/file/<file_id>` (port 443, no userinfo, no traversal) is accepted.
+    Accepts:
+      - `https://mastergo.com/file/<file_id>` (port 443, no userinfo, no traversal)
+      - `mastergo_mcp://<file_id>?page_id=...&layer_id=...` (no userinfo, no port, no traversal)
     `source_layer_id` takes precedence over `layer_id`.
     """
     raw = (url or "").strip()
     if not raw or len(raw) > 2048:
         raise MasterGoUrlError("MASTERGO_INVALID_URL", "请输入有效的 MasterGo 设计稿链接。")
 
-    parsed = urlparse(raw)
-    if parsed.scheme.lower() != "https":
+    # Python's urlparse excludes '_' from RFC 3986 scheme_chars, so normalize mastergo_mcp:// temporarily.
+    if raw.lower().startswith("mastergo_mcp://"):
+        parsed = urlparse("https://" + raw[len("mastergo_mcp://") :])
+        scheme = "mastergo_mcp"
+    else:
+        parsed = urlparse(raw)
+        scheme = parsed.scheme.lower()
+
+    if scheme not in ("https", "mastergo_mcp"):
         raise MasterGoUrlError(
             "MASTERGO_INVALID_SCHEME",
-            "仅支持 HTTPS 协议的 MasterGo 官方链接（https://mastergo.com/file/...）。",
+            "仅支持 HTTPS 官方链接（https://mastergo.com/file/...）或 mastergo_mcp://<file_id> 协议链接。",
         )
-    if "@" in (parsed.netloc or "") or parsed.username is not None or parsed.password is not None:
+    raw_netloc = parsed.netloc or ""
+    if "@" in raw_netloc or parsed.username is not None or parsed.password is not None:
         raise MasterGoUrlError("MASTERGO_INVALID_URL", "链接包含非法用户信息，已拒绝。")
-    if (parsed.hostname or "").lower() != "mastergo.com":
-        raise MasterGoUrlError(
-            "MASTERGO_INVALID_HOST",
-            "仅支持 https://mastergo.com 域名的设计稿链接，已拒绝非白名单域名。",
-        )
-    if parsed.port not in (None, 443):
-        raise MasterGoUrlError("MASTERGO_INVALID_PORT", "仅允许标准 443 端口的 MasterGo 官方链接。")
 
     path = parsed.path or ""
     if ".." in path or "\\" in raw or "%2e%2e" in raw.lower():
         raise MasterGoUrlError("MASTERGO_INVALID_PATH", "链接路径包含非法字符，已拒绝。")
 
-    if path == "/goto" or path.startswith("/goto/"):
-        raise MasterGoUrlError(
-            "MASTERGO_SHORT_URL",
-            "暂不支持 /goto/ 短链接，请在浏览器中打开该链接后复制地址栏完整的 https://mastergo.com/file/... 链接。",
-        )
-
-    m = _FILE_PATH_RE.match(path)
-    if not m:
-        raise MasterGoUrlError(
-            "MASTERGO_INVALID_PATH",
-            "链接格式不正确，仅支持 https://mastergo.com/file/<file_id>?page_id=...&layer_id=... 格式。",
-        )
-    file_id = m.group(1)
+    if scheme == "mastergo_mcp":
+        if parsed.port is not None or ":" in raw_netloc:
+            raise MasterGoUrlError("MASTERGO_INVALID_PORT", "mastergo_mcp 协议链接不允许指定端口。")
+        if path not in ("", "/"):
+            raise MasterGoUrlError(
+                "MASTERGO_INVALID_PATH",
+                "mastergo_mcp 链接格式不正确，仅支持 mastergo_mcp://<file_id>?page_id=...&layer_id=... 格式。",
+            )
+        if not _FILE_ID_RE.match(raw_netloc) or ".." in raw_netloc:
+            raise MasterGoUrlError(
+                "MASTERGO_INVALID_HOST",
+                "mastergo_mcp 链接中的 file_id 格式不合法，已拒绝。",
+            )
+        file_id = raw_netloc
+    else:
+        if (parsed.hostname or "").lower() != "mastergo.com":
+            raise MasterGoUrlError(
+                "MASTERGO_INVALID_HOST",
+                "仅支持 https://mastergo.com 域名的设计稿链接，已拒绝非白名单域名。",
+            )
+        if parsed.port not in (None, 443):
+            raise MasterGoUrlError("MASTERGO_INVALID_PORT", "仅允许标准 443 端口的 MasterGo 官方链接。")
+        if path == "/goto" or path.startswith("/goto/"):
+            raise MasterGoUrlError(
+                "MASTERGO_SHORT_URL",
+                "暂不支持 /goto/ 短链接，请在浏览器中打开该链接后复制地址栏完整的 https://mastergo.com/file/... 链接。",
+            )
+        m = _FILE_PATH_RE.match(path)
+        if not m:
+            raise MasterGoUrlError(
+                "MASTERGO_INVALID_PATH",
+                "链接格式不正确，仅支持 https://mastergo.com/file/<file_id>?page_id=...&layer_id=... 格式。",
+            )
+        file_id = m.group(1)
 
     qs = parse_qs(parsed.query, keep_blank_values=False)
     page_id = _validate_param(qs.get("page_id", [None])[0], "page_id")
@@ -171,6 +206,16 @@ def _detect_error_code(raw_text: str) -> Optional[str]:
     return None
 
 
+def _parse_retry_after(raw: Any, fallback: float = 30.0, cap: float = 120.0) -> float:
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return fallback
+    if not math.isfinite(val) or val <= 0:
+        return fallback
+    return min(val, cap)
+
+
 def _extract_mcp_payload(result: dict[str, Any]) -> Any:
     """Extract structured JSON or text from an MCP tools/call result object."""
     if not isinstance(result, dict):
@@ -190,6 +235,35 @@ def _extract_mcp_payload(result: dict[str, Any]) -> Any:
                 images.append(blk)
     combined = "\n".join(texts).strip()
     if is_error:
+        parsed_err: Any = None
+        if combined:
+            try:
+                parsed_err = json.loads(combined)
+            except json.JSONDecodeError:
+                parsed_err = None
+        if isinstance(parsed_err, dict):
+            err_code = str(parsed_err.get("code") or parsed_err.get("errorCode") or "").strip()
+            if err_code == "10001" or parsed_err.get("rateLimited") is True:
+                raw_retry = (
+                    parsed_err.get("retryAfter")
+                    if parsed_err.get("retryAfter") is not None
+                    else parsed_err.get("retry_after")
+                )
+                retry_after = _parse_retry_after(raw_retry, fallback=30.0, cap=120.0)
+                raise MasterGoRateLimitError(
+                    "10001",
+                    f"MasterGo 接口触发限流（10001），请等待约 {int(round(retry_after))} 秒后重试。",
+                    retry_after=retry_after,
+                )
+        low_combined = combined.lower()
+        if "10001" in combined or "ratelimited" in low_combined or "rate limit" in low_combined:
+            m_ra = _RETRY_AFTER_TEXT_RE.search(combined)
+            retry_after = _parse_retry_after(m_ra.group(1) if m_ra else None, fallback=30.0, cap=120.0)
+            raise MasterGoRateLimitError(
+                "10001",
+                f"MasterGo 接口触发限流（10001），请等待约 {int(round(retry_after))} 秒后重试。",
+                retry_after=retry_after,
+            )
         code = _detect_error_code(combined)
         if code == "10020":
             raise MasterGoRenderPermissionError("10020", "当前 MasterGo 账号未开放云端图层渲染权限（10020）。")
@@ -436,6 +510,8 @@ class MasterGoMCPClient:
             raise MasterGoMCPError("MASTERGO_FORBIDDEN_TOOL", f"安全策略禁止调用工具：{tool_name}")
         backoff_delays = (2.0, 5.0) if retry_10015 else ()
         attempt = 0
+        rl_attempt = 0
+        max_rl_retries = 2
         while True:
             try:
                 res = await self._rpc_request(
@@ -444,6 +520,24 @@ class MasterGoMCPClient:
                     timeout_s=timeout_s,
                 )
                 return _extract_mcp_payload(res)
+            except MasterGoRateLimitError as exc:
+                if rl_attempt < max_rl_retries:
+                    delay = min((exc.retry_after + 1.0) * (2 ** rl_attempt), 120.0)
+                    rl_attempt += 1
+                    logger.warning(
+                        "MasterGo MCP 10001 rate limit on %s, retrying in %.1fs (%d/%d)",
+                        tool_name,
+                        delay,
+                        rl_attempt,
+                        max_rl_retries,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                raise MasterGoRateLimitError(
+                    "10001",
+                    "MasterGo 接口持续触发限流（10001），已自动重试 2 次仍未恢复，请稍后再试。",
+                    retry_after=exc.retry_after,
+                ) from exc
             except MasterGoMCPError as exc:
                 if exc.code == "10015" and attempt < len(backoff_delays):
                     delay = backoff_delays[attempt]

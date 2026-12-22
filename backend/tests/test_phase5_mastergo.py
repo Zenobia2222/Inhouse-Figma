@@ -31,7 +31,9 @@ from app.crypto import encrypt_api_key, mask_api_key
 from app.database import async_session_factory, init_db
 from app.main import app
 from app.mastergo_mcp import (
+    MasterGoMCPClient,
     MasterGoMCPError,
+    MasterGoRateLimitError,
     MasterGoRenderPermissionError,
     MasterGoUrlError,
     _extract_mcp_payload,
@@ -783,3 +785,93 @@ async def test_hidden_layers_filtered_asset_dims_populated_and_section_chunks_ge
     assert "严禁跨分区互换" in prompt_mg
     assert "overflow: hidden" in prompt_mg
     assert "大幅度运动" in prompt_mg
+
+
+def test_parse_mastergo_mcp_scheme_url_and_rejects_invalid() -> None:
+    parsed = parse_mastergo_url("mastergo_mcp://213470401546897?page_id=M&layer_id=1%3A2392")
+    assert parsed.file_id == "213470401546897"
+    assert parsed.page_id == "M"
+    assert parsed.layer_id == "1:2392"
+    assert parsed.resolved_layer_id == "1:2392"
+
+    for bad_url in (
+        "mastergo_mcp://user@213470401546897?page_id=M&layer_id=1:2",
+        "mastergo_mcp://213470401546897:8080?page_id=M&layer_id=1:2",
+        "mastergo_mcp://213470401546897/extra/path?page_id=M&layer_id=1:2",
+        "mastergo_mcp://bad$host?page_id=M&layer_id=1:2",
+        "mastergo_mcp://..?page_id=M&layer_id=1:2",
+        "mastergo_mcp://213470401546897/../evil?page_id=M",
+        "mastergo_mcp://213470401546897",
+    ):
+        with pytest.raises(MasterGoUrlError):
+            parse_mastergo_url(bad_url)
+
+
+@pytest.mark.asyncio
+async def test_call_tool_retries_on_10001_rate_limit_with_backoff() -> None:
+    # 1) _extract_mcp_payload detects code 10001 and rateLimited=true
+    with pytest.raises(MasterGoRateLimitError) as exc1:
+        _extract_mcp_payload(
+            {
+                "isError": True,
+                "content": [{"type": "text", "text": json.dumps({"code": "10001", "retryAfter": 46})}],
+            }
+        )
+    assert exc1.value.retry_after == 46.0
+
+    with pytest.raises(MasterGoRateLimitError) as exc2:
+        _extract_mcp_payload(
+            {
+                "isError": True,
+                "content": [{"type": "text", "text": json.dumps({"rateLimited": True, "retryAfter": 999})}],
+            }
+        )
+    assert exc2.value.retry_after == 120.0
+
+    # 2) call_tool waits min(retry_after + 1, 120) on first retry, doubles capped at 120 on second, and succeeds
+    client = MasterGoMCPClient("fake-token-for-test")
+    responses = [
+        {"isError": True, "content": [{"type": "text", "text": json.dumps({"code": "10001", "retryAfter": 46})}]},
+        {"isError": True, "content": [{"type": "text", "text": json.dumps({"code": "10001", "retryAfter": 46})}]},
+        {"isError": False, "content": [{"type": "text", "text": json.dumps({"ok": True, "sections": []})}]},
+    ]
+    call_idx = 0
+
+    async def fake_rpc(_method: str, _params: dict[str, Any], timeout_s: float = 120.0) -> Any:
+        nonlocal call_idx
+        resp = responses[call_idx]
+        call_idx += 1
+        return resp
+
+    sleep_delays: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleep_delays.append(delay)
+
+    with patch.object(client, "_rpc_request", side_effect=fake_rpc), patch(
+        "app.mastergo_mcp.asyncio.sleep", side_effect=fake_sleep
+    ):
+        result = await client.call_tool("mcp__getDesignSections", {"fileId": "123", "layerId": "1:2"})
+
+    assert result == {"ok": True, "sections": []}
+    assert sleep_delays == [47.0, 94.0]
+    assert call_idx == 3
+
+    # 3) Exceeding 2 retries raises friendly Chinese MasterGoRateLimitError
+    always_limited = {
+        "isError": True,
+        "content": [{"type": "text", "text": json.dumps({"code": "10001", "retryAfter": 30})}],
+    }
+    sleep_delays.clear()
+
+    async def fake_rpc_always(_method: str, _params: dict[str, Any], timeout_s: float = 120.0) -> Any:
+        return always_limited
+
+    with patch.object(client, "_rpc_request", side_effect=fake_rpc_always), patch(
+        "app.mastergo_mcp.asyncio.sleep", side_effect=fake_sleep
+    ):
+        with pytest.raises(MasterGoRateLimitError) as exc_exhaust:
+            await client.call_tool("mcp__getDesignSections", {"fileId": "123", "layerId": "1:2"})
+
+    assert sleep_delays == [31.0, 62.0]
+    assert "已自动重试 2 次" in exc_exhaust.value.message
