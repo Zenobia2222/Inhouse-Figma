@@ -64,6 +64,21 @@ def write_isolated_codex_config(user_home: Path, gateway_base_url: str) -> Path:
     return codex_home
 
 
+CODEX_FROZEN_PROMPT_CONTRACT = """Codex CLI 零 Harness 冻结模式，不注入额外长篇系统规则。
+以下为实际生效的 3 条精简规则（系统锁定，不可编辑）：
+
+1. 目标画布分辨率为 {viewport_width}×{viewport_height}，最终入口必须为当前目录的 `index.html`（文件组织方式自由发挥）。
+2. 离线自包含底线：禁止任何外链 CDN（`http://` 或 `https://` 脚本、样式、字体或图片），图片与 SVG 使用本地 `./assets/<hash>.(png|svg)`。
+3. 动态挂载上下文路径（按当前运行实际存在项注入）：
+   - MasterGo 离线设计快照位于 `.context/mastergo/index.json` 与 `.context/mastergo/sections/chunk_*.json`。
+   - 所有 `./assets/<hash>.(png|svg)` 资产已就绪于当前目录 `./assets/` 下，直接检查或引用即可，无需搜索工作区外目录；需要查看本地图片内容时请直接调用内置 `view_image` 工具，禁止使用 PIL/montage/chafa/viu 拼图或终端预览。
+   - 设计稿参考图已通过 `-i` 参数直接挂载。
+   - 可用图元清单位于 `.context/elements/manifest.json`。
+   - 若工作区无以上上下文，则告知当前为干净目录，直接按需求实现。
+
+（随后原样附加可选的【基线回退提示】与【用户需求】）"""
+
+
 def _build_minimal_codex_prompt(ctx: AgentRunContext, ref_images: Optional[list[Path]] = None) -> str:
     """
     Zero-Harness minimal prompt for Codex CLI experiment:

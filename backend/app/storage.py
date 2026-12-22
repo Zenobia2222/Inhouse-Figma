@@ -587,7 +587,7 @@ def sync_workdir_assets_to_project_crops(user_ldap: str, project_id: str, workdi
             crops_dir = get_nas_deconstruct_dir(user_ldap, project_id, "crops")
         dst_path = _assert_within(crops_dir, crops_dir / entry.name)
         if not dst_path.exists():
-            shutil.copy2(src_path, dst_path)
+            shutil.copyfile(src_path, dst_path)
             synced += 1
     return synced
 

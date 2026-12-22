@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { CheckCircle2, Cpu, KeyRound, Loader2, RefreshCw, SlidersHorizontal, Trash2, X, Zap } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Cpu, KeyRound, Loader2, RefreshCw, SlidersHorizontal, Trash2, X, Zap } from 'lucide-react'
 import { api } from '../api'
 import type { HarnessSettings, ModelProbeOut, UserApiKeyStatus } from '../types'
 
@@ -587,6 +587,21 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
             {/* ===== Tab 2: generation harness ===== */}
             {tab === 'gen' && (
               <section className="space-y-4">
+                {status?.engine_type === 'codex_cli' && (
+                  <div
+                    className="flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs leading-relaxed"
+                    style={{
+                      backgroundColor: 'var(--pf-warn-bg)',
+                      borderColor: 'var(--pf-warn-border)',
+                      color: 'var(--pf-warn-text)',
+                    }}
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      当前后端运行在 Codex CLI 零 Harness 冻结模式，本页 Claude Code 原型生成 Harness 参数暂不生效；提示词规则请在「提示词配置中心」查看只读冻结版本。
+                    </span>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <FieldBox title="单步最大输出 tokens" hint="写入 CLAUDE_CODE_MAX_OUTPUT_TOKENS（上限 128000，受模型/网关硬顶限制）">
                     <NumInput value={h.gen_max_output_tokens} min={1024} max={128000} step={1024} onChange={(n) => setHK('gen_max_output_tokens', n)} />

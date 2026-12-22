@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { CheckCircle2, ClipboardList, FileText, Layers, Loader2, RotateCcw, Save, ShieldAlert, Sparkles, X } from 'lucide-react'
+import { CheckCircle2, ClipboardList, FileText, Layers, Loader2, Lock, RotateCcw, Save, ShieldAlert, Sparkles, X } from 'lucide-react'
 import { api } from '../api'
 import { showLegacySfs } from '../documentFeatures'
 import type { HarnessSettings, SfsSkillMeta, UserApiKeyStatus } from '../types'
@@ -128,6 +128,7 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
 
   if (!open) return null
 
+  const isCodexFrozenGen = status?.engine_type === 'codex_cli'
   const defaultGen = (status?.gen_default_rules_prompt || '').trim()
   const defaultDc = (status?.dc_default_guidance_prompt || '').trim()
   const savedPromptMessage = '全部提示词配置已保存并立即生效'
@@ -141,11 +142,16 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
     saveV0DirectPrompt(v0Prompt)
 
     // 2. Normalize server-side prompts: send "" when unmodified so dynamic viewport/layout rules stay active
-    const normGen = genPrompt.trim() === defaultGen ? '' : genPrompt.trim()
+    const existingGen = (status?.harness?.gen_extra_prompt || '').trim()
+    const normGen = isCodexFrozenGen
+      ? existingGen
+      : genPrompt.trim() === defaultGen
+        ? ''
+        : genPrompt.trim()
     const normDc = dcPrompt.trim() === defaultDc ? '' : dcPrompt.trim()
     const normSfs = sfsPrompt.trim()
     const serverChanged =
-      normGen !== (status?.harness?.gen_extra_prompt || '').trim() ||
+      (!isCodexFrozenGen && normGen !== existingGen) ||
       normDc !== (status?.harness?.dc_extra_prompt || '').trim() ||
       normSfs !== (status?.harness?.sfs_extra_prompt || '').trim() ||
       sfsSkill !== (status?.harness?.sfs_skill || 'v12')
@@ -209,6 +215,7 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
     setError('')
     setSuccessMsg('')
     if (tab === 'gen') {
+      if (isCodexFrozenGen) return
       setGenPrompt(status?.gen_default_rules_prompt || '')
     } else if (tab === 'v0') {
       setV0Prompt(DEFAULT_V0_DIRECT_PROMPT)
@@ -279,47 +286,71 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
                 {tabBtn('dc', '拆图元规则', <Layers className="w-3.5 h-3.5" />)}
                 {showLegacySfs && tabBtn('sfs', 'SFS 生成规则', <ClipboardList className="w-3.5 h-3.5" />)}
               </div>
-              <button
-                type="button"
-                onClick={resetCurrentTab}
-                className="pf-btn px-2.5 py-1 text-[11px] flex items-center gap-1 cursor-pointer"
-              >
-                <RotateCcw className="w-3 h-3" />
-                当前页恢复默认
-              </button>
+              {!(tab === 'gen' && isCodexFrozenGen) && (
+                <button
+                  type="button"
+                  onClick={resetCurrentTab}
+                  className="pf-btn px-2.5 py-1 text-[11px] flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  当前页恢复默认
+                </button>
+              )}
             </div>
 
             {tab === 'gen' && (
-              <section className="space-y-3">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
-                    Demo 视觉与编码规则提示词（可编辑；目标视口、单/多屏结构与收尾策略由系统动态注入，不会被此处覆盖）
-                  </label>
-                  <textarea
-                    value={genPrompt}
-                    onChange={(e) => setGenPrompt(e.target.value)}
-                    rows={10}
-                    maxLength={4000}
-                    className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y font-mono"
-                  />
-                </div>
-                {status?.gen_contract_prompt && (
-                  <details className="text-xs" open>
-                    <summary
-                      className="cursor-pointer select-none font-medium"
-                      style={{ color: 'var(--pf-text-secondary)' }}
-                    >
-                      冻结契约段（安全与离线红线，不可编辑）
-                    </summary>
-                    <pre
-                      className="pf-input mt-1.5 w-full px-3 py-2 text-[11px] leading-relaxed whitespace-pre-wrap font-mono"
-                      style={{ color: 'var(--pf-text-secondary)' }}
-                    >
-                      {status.gen_contract_prompt}
-                    </pre>
-                  </details>
-                )}
-              </section>
+              isCodexFrozenGen ? (
+                <section className="space-y-3">
+                  <div
+                    className="flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium"
+                    style={{
+                      backgroundColor: 'var(--pf-accent-soft)',
+                      borderColor: 'var(--pf-accent-border)',
+                      color: 'var(--pf-accent-text)',
+                    }}
+                  >
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>当前引擎：Codex CLI（零 Harness 冻结提示词，系统锁定不可编辑）</span>
+                  </div>
+                  <pre
+                    className="pf-input w-full px-3 py-2.5 text-[11px] leading-relaxed whitespace-pre-wrap font-mono select-text"
+                    style={{ color: 'var(--pf-text-secondary)' }}
+                  >
+                    {status?.gen_contract_prompt || ''}
+                  </pre>
+                </section>
+              ) : (
+                <section className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
+                      Demo 视觉与编码规则提示词（可编辑；目标视口、单/多屏结构与收尾策略由系统动态注入，不会被此处覆盖）
+                    </label>
+                    <textarea
+                      value={genPrompt}
+                      onChange={(e) => setGenPrompt(e.target.value)}
+                      rows={10}
+                      maxLength={4000}
+                      className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y font-mono"
+                    />
+                  </div>
+                  {status?.gen_contract_prompt && (
+                    <details className="text-xs" open>
+                      <summary
+                        className="cursor-pointer select-none font-medium"
+                        style={{ color: 'var(--pf-text-secondary)' }}
+                      >
+                        冻结契约段（安全与离线红线，不可编辑）
+                      </summary>
+                      <pre
+                        className="pf-input mt-1.5 w-full px-3 py-2 text-[11px] leading-relaxed whitespace-pre-wrap font-mono"
+                        style={{ color: 'var(--pf-text-secondary)' }}
+                      >
+                        {status.gen_contract_prompt}
+                      </pre>
+                    </details>
+                  )}
+                </section>
+              )
             )}
 
             {tab === 'v0' && (

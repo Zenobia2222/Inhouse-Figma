@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import os
 import re
 import time
 import uuid
@@ -51,6 +52,7 @@ from app.deconstruct import (
     normalize_design_image,
 )
 from app.runners.cc_cli import _GEN_SECURITY_CONTRACT, _default_gen_rules_prompt
+from app.runners.codex_cli import CODEX_FROZEN_PROMPT_CONTRACT
 from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness
 from app.llm_probe import list_gateway_models, ping_model
 from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, SharedElement, SfsRun, UserSetting, utcnow
@@ -582,6 +584,8 @@ def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
         or (settings.deconstruct_model_id or "").strip()
         or eff_model
     )
+    engine_type = os.getenv("PROTOFORGE_RUNNER_ENGINE", "codex_cli").strip() or "codex_cli"
+    is_codex = engine_type == "codex_cli"
     return UserApiKeyOut(
         configured=bool(row and row.api_key_encrypted),
         masked_key=(row.api_key_masked or None) if row else None,
@@ -597,11 +601,11 @@ def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
         harness_defaults=HarnessSettings().model_dump(),
         dc_default_guidance_prompt=DEFAULT_DC_GUIDANCE_PROMPT,
         dc_contract_prompt=_DC_CONTRACT_PROMPT,
-        gen_default_rules_prompt=_default_gen_rules_prompt(),
-        gen_contract_prompt=_GEN_SECURITY_CONTRACT,
+        gen_default_rules_prompt="" if is_codex else _default_gen_rules_prompt(),
+        gen_contract_prompt=CODEX_FROZEN_PROMPT_CONTRACT if is_codex else _GEN_SECURITY_CONTRACT,
         sfs_default_rules_prompt=SFS_DEFAULT_RULES_PROMPT,
         sfs_contract_prompt=SFS_FROZEN_CONTRACT,
-        engine_type="cc_cli",
+        engine_type=engine_type,
         updated_at=_as_utc(row.updated_at) if row else None,
     )
 

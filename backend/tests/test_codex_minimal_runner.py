@@ -292,3 +292,47 @@ def test_sync_workdir_assets_to_project_crops_and_resolve_svg(
     assert sync_workdir_assets_to_project_crops("zhangsan", "prj_sync1", work_dir) == 0
     assert not resolve_project_asset_image_path("zhangsan", "prj_sync1", oversized_hash).exists()
 
+
+@pytest.mark.asyncio
+async def test_settings_api_reports_codex_engine_and_frozen_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    import httpx
+
+    test_root = Path(__file__).resolve().parent / ".pytest_runtime"
+    os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{(test_root / 'test.db').as_posix()}")
+    os.environ.setdefault("STORAGE_WORK_DIR", str((test_root / "work").resolve()))
+    os.environ.setdefault("STORAGE_NAS_DIR", str((test_root / "nas").resolve()))
+    os.environ.setdefault("CC_HOME_ROOT", str((test_root / "cc_home").resolve()))
+    os.environ.setdefault("AUTH_LDAP_ENABLED", "false")
+    os.environ.setdefault("LDAP_MODE", "mock")
+
+    from app.database import init_db
+    from app.main import app
+    from app.runners.codex_cli import CODEX_FROZEN_PROMPT_CONTRACT
+
+    await init_db()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        login = await client.post("/api/auth/login", json={"username": "zhangsan", "password": "123456"})
+        assert login.status_code == 200
+
+        monkeypatch.setenv("PROTOFORGE_RUNNER_ENGINE", "codex_cli")
+        resp = await client.get("/api/settings")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["engine_type"] == "codex_cli"
+        assert data["gen_default_rules_prompt"] == ""
+        assert data["gen_contract_prompt"] == CODEX_FROZEN_PROMPT_CONTRACT
+        assert "Codex CLI 零 Harness 冻结模式" in data["gen_contract_prompt"]
+        assert "view_image" in data["gen_contract_prompt"]
+
+        monkeypatch.setenv("PROTOFORGE_RUNNER_ENGINE", "cc_cli")
+        resp_cc = await client.get("/api/settings")
+        assert resp_cc.status_code == 200
+        data_cc = resp_cc.json()
+        assert data_cc["engine_type"] == "cc_cli"
+        assert data_cc["gen_default_rules_prompt"] != ""
+
