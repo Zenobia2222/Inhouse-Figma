@@ -146,6 +146,8 @@ export interface ProjectVersion {
   referenced_hashes: string[]
   run_id: string | null
   prompt_summary: string
+  commit_message?: string
+  suggested_commit_message?: string
   has_external_assets: boolean
   created_at: string
 }

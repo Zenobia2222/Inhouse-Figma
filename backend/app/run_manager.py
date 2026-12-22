@@ -14,6 +14,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.commit_suggester import fallback_suggest_from_prompt, schedule_ai_commit_suggestion
 from app.crypto import decrypt_api_key
 from app.database import async_session_factory
 from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
@@ -857,6 +858,8 @@ class ConcurrentRunManager:
             run_id, project_id, page_id, mode, model_name,
         )
 
+        last_assistant_summary = ""
+
         async def emit(
             card_type: CardType,
             card_status: CardStatus,
@@ -864,6 +867,9 @@ class ConcurrentRunManager:
             detail: str = "",
             duration_ms: int = 0,
         ) -> None:
+            nonlocal last_assistant_summary
+            if card_type == "thinking" and (detail or title):
+                last_assistant_summary = (detail or title)[:400]
             await self._append_event(run_id, card_type, card_status, title, detail, duration_ms)
 
         final_status = "failed"
@@ -1059,6 +1065,7 @@ class ConcurrentRunManager:
                 elif not bundled_files:
                     index_file.write_text(validation.normalized_html, encoding="utf-8")
 
+                fallback_suggestion = fallback_suggest_from_prompt(prompt, mode)
                 if mode == "redesign":
                     ver_res = await db.execute(
                         select(ProjectVersion).where(
@@ -1072,6 +1079,8 @@ class ConcurrentRunManager:
                     ver_row.referenced_hashes = json.dumps(validation.referenced_hashes)
                     ver_row.run_id = run_id
                     ver_row.prompt_summary = prompt[:180]
+                    ver_row.commit_message = ""
+                    ver_row.suggested_commit_message = fallback_suggestion
                 else:
                     ver_row = ProjectVersion(
                         project_id=project_id,
@@ -1082,8 +1091,11 @@ class ConcurrentRunManager:
                         referenced_hashes=json.dumps(validation.referenced_hashes),
                         run_id=run_id,
                         prompt_summary=prompt[:180],
+                        suggested_commit_message=fallback_suggestion,
                     )
                     db.add(ver_row)
+                await db.flush()
+                committed_version_id = ver_row.id
                 # Phase 5 (US-505): Explicitly reset session_id=None after MasterGo V1 commit
                 # so V2+ edits start fresh from committed HTML and never revert to V1 design facts.
                 persisted_session_id = None if mastergo_bundle_id else new_session_id
@@ -1119,6 +1131,17 @@ class ConcurrentRunManager:
                     )
                 await db.commit()
                 new_version_num = next_ver
+
+            schedule_ai_commit_suggestion(
+                version_id=committed_version_id,
+                run_id=run_id,
+                prompt=prompt,
+                assistant_summary=last_assistant_summary,
+                mode=mode,
+                gateway_url=gateway_url,
+                model_name=model_name,
+                api_key=api_key,
+            )
 
             bundle_note = (
                 f"已自动内联打包 {', '.join(bundled_files)} 为单文件离线 HTML；"

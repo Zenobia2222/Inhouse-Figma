@@ -9,7 +9,6 @@ import {
   Download,
   FileText,
   FileUp,
-  History,
   Loader2,
   Minus,
   Monitor,
@@ -41,6 +40,7 @@ import type {
   WorkspaceMode,
 } from '../types'
 import { buildVisualEditProbeScript } from '../utils/visualEditBridge'
+import { VersionDropdownPopover } from './VersionDropdownPopover'
 
 export interface PreviewCanvasHandle {
   savePendingPatches: () => Promise<boolean>
@@ -73,6 +73,7 @@ interface PreviewCanvasProps {
   workspaceMode: WorkspaceMode
   onPendingPatchCountChange?: (count: number) => void
   onSelectVersion: (v: number) => void
+  onUpdateCommitMessage?: (versionNum: number, commitMessage: string) => Promise<void>
   onSetBaseline: (v: number) => Promise<void>
   onOpenDeconstructModal: () => void
   onOpenImportHtml: () => void
@@ -146,6 +147,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
   workspaceMode,
   onPendingPatchCountChange,
   onSelectVersion,
+  onUpdateCommitMessage,
   onSetBaseline,
   onOpenDeconstructModal,
   onOpenImportHtml,
@@ -172,6 +174,13 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
   // Controlled by TopBar 3-mode switcher
   const visualEditMode = workspaceMode === 'edit'
   const isPresentMode = workspaceMode === 'present'
+  const [versionPopoverCloseSignal, setVersionPopoverCloseSignal] = useState(0)
+
+  useEffect(() => {
+    if (isPresentMode) {
+      setVersionPopoverCloseSignal((n) => n + 1)
+    }
+  }, [isPresentMode])
   // Floating inspector bar: draggable position + 3-level density (compact/normal/expanded).
   const [veBarPos, setVeBarPos] = useState<{ x: number; y: number } | null>(null)
   const [veBarScale, setVeBarScale] = useState<0.85 | 1 | 1.15>(() => {
@@ -489,6 +498,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
         }
       } else if (data.type === 've_canvas_pointerdown') {
         setContextMenu(null)
+        setVersionPopoverCloseSignal((n) => n + 1)
         iframeRef.current?.contentWindow?.postMessage(
           { channel: frameChannel, type: 've_preview_hover_id', pf_id: null },
           '*',
@@ -667,34 +677,15 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
   )
 
   const versionSelectEl = project && versions.length > 0 && (
-    <div
-      className="pf-btn flex items-center gap-1.5 px-2 py-1 shrink-0"
-      style={{
-        borderRadius:
-          shellLayout === 'floating-figma'
-            ? '9999px'
-            : shellLayout === 'clinical-console'
-              ? '2px'
-              : 'var(--pf-radius-sm)',
-      }}
-    >
-      <History className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
-      <select
-        value={selectedVersion ?? ''}
-        onChange={(e) => onSelectVersion(Number(e.target.value))}
-        aria-label="切换版本"
-        className="bg-transparent text-xs font-mono focus:outline-none cursor-pointer pr-1"
-        style={{ color: 'var(--pf-text)' }}
-      >
-        {versions.map((v) => (
-          <option key={v.id} value={v.version_num}>
-            V{v.version_num}
-            {v.parent_version > 0 ? ` (基于 V${v.parent_version})` : ' (首版)'}
-            {v.version_num === (activePage?.current_version ?? project.current_version) ? ' · 最新' : ''}
-          </option>
-        ))}
-      </select>
-    </div>
+    <VersionDropdownPopover
+      versions={versions}
+      selectedVersion={selectedVersion}
+      latestVersion={activePage?.current_version ?? project.current_version}
+      shellLayout={shellLayout}
+      closeSignal={versionPopoverCloseSignal}
+      onSelectVersion={onSelectVersion}
+      onUpdateCommitMessage={onUpdateCommitMessage}
+    />
   )
 
   const viewportGroupEl = (_compact = false) => (
@@ -873,6 +864,12 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
                     key={v.id}
                     type="button"
                     onClick={() => onSelectVersion(v.version_num)}
+                    title={
+                      v.commit_message?.trim() ||
+                      v.suggested_commit_message?.trim() ||
+                      v.prompt_summary?.trim() ||
+                      `V${v.version_num}`
+                    }
                     className="px-3 py-1.5 text-xs font-mono flex items-center gap-1.5 border border-b-0 rounded-t-md transition cursor-pointer whitespace-nowrap"
                     style={
                       active
@@ -1573,6 +1570,12 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
                     <button
                       type="button"
                       onClick={() => onSelectVersion(v.version_num)}
+                      title={
+                        v.commit_message?.trim() ||
+                        v.suggested_commit_message?.trim() ||
+                        v.prompt_summary?.trim() ||
+                        `V${v.version_num}`
+                      }
                       className={`px-2 py-1 text-[11px] font-mono rounded-[2px] border flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition ${
                         active ? 'pf-btn-accent-soft font-semibold' : 'pf-btn'
                       }`}
@@ -1612,7 +1615,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
       >
         <span className="truncate">
           {currentVerObj
-            ? `V${currentVerObj.version_num} · ${currentVerObj.prompt_summary || '交互原型快照'}`
+            ? `V${currentVerObj.version_num} · ${currentVerObj.commit_message || currentVerObj.prompt_summary || '交互原型快照'}`
             : '等待生成或导入已有 HTML · 所有产物经零外链校验门禁'}
         </span>
         <span className="shrink-0 font-mono">

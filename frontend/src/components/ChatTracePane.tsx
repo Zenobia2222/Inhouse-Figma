@@ -36,6 +36,7 @@ import type {
   Project,
   ProjectDesign,
   ProjectPage,
+  ProjectVersion,
   RunItem,
   RuntimeConfig,
   SelectedCanvasTarget,
@@ -102,6 +103,7 @@ interface ChatTracePaneProps {
   selectedSourcePageIds?: string[]
   onToggleSourcePage?: (pageId: string) => void
   runs: RunItem[]
+  versions?: ProjectVersion[]
   selectedVersion: number | null
   runtimeConfig: RuntimeConfig | null
   viewport: ViewportSpec
@@ -157,6 +159,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   selectedSourcePageIds = [],
   onToggleSourcePage,
   runs,
+  versions = [],
   selectedVersion,
   runtimeConfig,
   viewport,
@@ -535,10 +538,21 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                         )
                       : 0
 
+                const matchedVersion = run.result_version
+                  ? versions.find((v) => v.version_num === run.result_version)
+                  : undefined
+                const versionNote =
+                  matchedVersion?.commit_message?.trim() ||
+                  matchedVersion?.suggested_commit_message?.trim() ||
+                  ''
                 const versionPill = run.result_version && (
                   <button
                     onClick={() => onJumpToVersion(run.result_version!)}
-                    title={`点击切换画布至 V${run.result_version}`}
+                    title={
+                      versionNote
+                        ? `V${run.result_version}：${versionNote}（点击切换画布）`
+                        : `点击切换画布至 V${run.result_version}`
+                    }
                     className={`text-[11px] font-mono px-2 py-0.5 border whitespace-nowrap transition cursor-pointer ${
                       selectedVersion === run.result_version
                         ? 'pf-btn-accent-soft font-semibold'

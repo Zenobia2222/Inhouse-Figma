@@ -170,6 +170,7 @@ export default function App() {
   const splitContainerRef = useRef<HTMLDivElement | null>(null)
   const draggingRef = useRef(false)
   const sseUnsubRef = useRef<(() => void) | null>(null)
+  const commitOverridesRef = useRef<Map<string, string>>(new Map())
   const pageRequest = useRef(0)
   const previewRequest = useRef(0)
 
@@ -423,7 +424,18 @@ export default function App() {
             ])
             if (requestId !== pageRequest.current) return
             setProjects(freshProjects)
-            setVersions(freshVersions)
+            setVersions(
+              freshVersions.map((v) => {
+                const key = `${pageId}:${v.version_num}`
+                if (!commitOverridesRef.current.has(key)) return v
+                const localMsg = commitOverridesRef.current.get(key) ?? ''
+                if ((v.commit_message || '') === localMsg) {
+                  commitOverridesRef.current.delete(key)
+                  return v
+                }
+                return { ...v, commit_message: localMsg }
+              }),
+            )
             if (donePayload.status === 'success' && donePayload.result_version) {
               setSelectedVersion(donePayload.result_version)
               await loadVersionPreview(pageId, donePayload.result_version)
@@ -694,6 +706,30 @@ export default function App() {
     }
   }
 
+  const handleUpdateCommitMessage = async (versionNum: number, commitMessage: string) => {
+    const updated = effectivePageId
+      ? await api.updatePageVersionCommitMessage(effectivePageId, versionNum, commitMessage)
+      : activeProjectId
+        ? await api.updateProjectVersionCommitMessage(activeProjectId, versionNum, commitMessage)
+        : null
+    if (!updated) return
+    if (effectivePageId) {
+      commitOverridesRef.current.set(`${effectivePageId}:${versionNum}`, updated.commit_message || '')
+    }
+    setVersions((prev) =>
+      prev.map((v) =>
+        v.version_num === updated.version_num
+          ? {
+              ...v,
+              commit_message: updated.commit_message ?? '',
+              suggested_commit_message: updated.suggested_commit_message ?? v.suggested_commit_message,
+            }
+          : v,
+      ),
+    )
+    toast(updated.commit_message ? `已保存 V${versionNum} 版本摘要` : `已清空 V${versionNum} 版本摘要`, 'success')
+  }
+
   const handleSetBaseline = async (v: number) => {
     if (!effectivePageId) return
     try {
@@ -790,7 +826,9 @@ export default function App() {
         setActiveMasterGoBundle(null)
         setRecoverableMasterGoBundle(null)
       }
-      if (mode !== 'redesign') {
+      if (mode === 'redesign') {
+        commitOverridesRef.current.delete(`${activePage.id}:1`)
+      } else {
         setAttachedElements([])
         setAttachedPrivateAssets([])
         setSelectedCanvasTargets([])
@@ -1116,6 +1154,7 @@ export default function App() {
               workspaceMode={workspaceMode}
               onPendingPatchCountChange={setPendingPatchCount}
               onSelectVersion={handleSelectVersion}
+              onUpdateCommitMessage={handleUpdateCommitMessage}
               onSetBaseline={handleSetBaseline}
               onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
               onOpenImportHtml={() => setImportModalOpen(true)}
@@ -1194,6 +1233,7 @@ export default function App() {
                   selectedSourcePageIds={selectedSourcePageIds}
                   onToggleSourcePage={handleToggleSourcePage}
                   runs={runs}
+                  versions={versions}
                   selectedVersion={selectedVersion}
                   runtimeConfig={runtimeConfig}
                   viewport={viewport}

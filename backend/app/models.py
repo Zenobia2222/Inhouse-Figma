@@ -120,6 +120,8 @@ class ProjectVersion(Base):
     referenced_hashes: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # JSON array
     run_id: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     prompt_summary: Mapped[str] = mapped_column(String(240), default="", nullable=False)
+    commit_message: Mapped[str] = mapped_column(String(240), default="", nullable=False)
+    suggested_commit_message: Mapped[str] = mapped_column(String(240), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     project: Mapped["Project"] = relationship(back_populates="versions")

@@ -20,7 +20,7 @@ mimetypes.add_type("image/svg+xml", ".svg")
 mimetypes.add_type("application/wasm", ".wasm")
 
 import httpx
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, Path as ApiPath, Query, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -38,6 +38,7 @@ from app.auth import (
     set_session_cookie,
 )
 from app.config import settings
+from app.commit_suggester import suggest_for_html_import, suggest_for_visual_patch
 from app.interaction_doc import OrganizeRequirements, RequirementSection, organize_requirements
 from app.crypto import decrypt_api_key, encrypt_api_key, mask_api_key
 from app.logging_setup import request_id_var, setup_logging, shutdown_logging
@@ -82,6 +83,7 @@ from app.sanitizer import sanitize_text
 from app.schemas import (
     AsrTranscribeOut,
     AttachedElementSnapshot,
+    CommitMessageUpdate,
     CroppedAssetOut,
     DeconstructCropOut,
     DeconstructCropRequest,
@@ -376,6 +378,29 @@ def _serialize_element(e: SharedElement, current_user_ldap: str) -> ElementOut:
         is_preset=e.is_preset,
         created_at=_as_utc(e.created_at) or e.created_at,
         updated_at=_as_utc(e.updated_at) or e.updated_at,
+    )
+
+
+def _serialize_version(v: ProjectVersion, hashes: Optional[list[str]] = None) -> ProjectVersionOut:
+    if hashes is None:
+        try:
+            parsed = json.loads(v.referenced_hashes or "[]")
+            hashes = parsed if isinstance(parsed, list) else []
+        except Exception:
+            hashes = []
+    return ProjectVersionOut(
+        id=v.id,
+        project_id=v.project_id,
+        page_id=v.page_id,
+        version_num=v.version_num,
+        parent_version=getattr(v, "parent_version", 0),
+        referenced_hashes=hashes,
+        run_id=v.run_id,
+        prompt_summary=v.prompt_summary,
+        commit_message=getattr(v, "commit_message", "") or "",
+        suggested_commit_message=getattr(v, "suggested_commit_message", "") or "",
+        has_external_assets=len(hashes) > 0,
+        created_at=_as_utc(v.created_at) or v.created_at,
     )
 
 
@@ -2055,6 +2080,7 @@ async def import_existing_html(
         referenced_hashes=json.dumps(validation.referenced_hashes),
         run_id=None,
         prompt_summary=f"导入已有 HTML：{body.filename}",
+        suggested_commit_message=suggest_for_html_import(body.filename),
     )
     db.add(ver_row)
     proj.current_version = next_ver
@@ -2067,17 +2093,7 @@ async def import_existing_html(
 
     return ImportHtmlOut(
         project=_serialize_project(proj),
-        version=ProjectVersionOut(
-            id=ver_row.id,
-            project_id=ver_row.project_id,
-            version_num=ver_row.version_num,
-            parent_version=ver_row.parent_version,
-            referenced_hashes=validation.referenced_hashes,
-            run_id=None,
-            prompt_summary=ver_row.prompt_summary,
-            has_external_assets=len(validation.referenced_hashes) > 0,
-            created_at=_as_utc(ver_row.created_at) or ver_row.created_at,
-        ),
+        version=_serialize_version(ver_row, validation.referenced_hashes),
         warnings=validation.warnings,
     )
 
@@ -2173,26 +2189,42 @@ async def list_versions(
         .where(ProjectVersion.project_id == project_id)
         .order_by(ProjectVersion.version_num.desc())
     )
-    out: list[ProjectVersionOut] = []
-    for v in res.scalars().all():
-        try:
-            hashes = json.loads(v.referenced_hashes or "[]")
-        except Exception:
-            hashes = []
-        out.append(
-            ProjectVersionOut(
-                id=v.id,
-                project_id=v.project_id,
-                version_num=v.version_num,
-                parent_version=getattr(v, "parent_version", 0),
-                referenced_hashes=hashes,
-                run_id=v.run_id,
-                prompt_summary=v.prompt_summary,
-                has_external_assets=len(hashes) > 0,
-                created_at=v.created_at,
+    return [_serialize_version(v) for v in res.scalars().all()]
+
+
+@app.patch("/api/projects/{project_id}/versions/{version_num}/commit-message", response_model=ProjectVersionOut)
+async def update_project_version_commit_message(
+    project_id: str,
+    body: CommitMessageUpdate,
+    version_num: int = ApiPath(..., ge=1),
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = await _require_owned_project(db, project_id, user)
+    default_page = await _get_default_screen_page(db, proj)
+    res = await db.execute(
+        select(ProjectVersion).where(
+            ProjectVersion.project_id == proj.id,
+            ProjectVersion.page_id == default_page.id,
+            ProjectVersion.version_num == version_num,
+        )
+    )
+    ver = res.scalar_one_or_none()
+    if not ver:
+        res_null = await db.execute(
+            select(ProjectVersion).where(
+                ProjectVersion.project_id == proj.id,
+                ProjectVersion.page_id.is_(None),
+                ProjectVersion.version_num == version_num,
             )
         )
-    return out
+        ver = res_null.scalar_one_or_none()
+    if not ver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+    ver.commit_message = body.commit_message
+    await db.commit()
+    await db.refresh(ver)
+    return _serialize_version(ver)
 
 
 @app.get("/api/projects/{project_id}/versions/{version_num}/preview", response_class=HTMLResponse)
@@ -2333,6 +2365,7 @@ async def apply_version_visual_patch(
         referenced_hashes=json.dumps(validation.referenced_hashes),
         run_id=None,
         prompt_summary=summary_txt[:240],
+        suggested_commit_message=suggest_for_visual_patch(body.patches),
     )
     db.add(ver_row)
     proj.current_version = next_ver
@@ -2349,17 +2382,7 @@ async def apply_version_visual_patch(
 
     return ImportHtmlOut(
         project=_serialize_project(proj),
-        version=ProjectVersionOut(
-            id=ver_row.id,
-            project_id=ver_row.project_id,
-            version_num=ver_row.version_num,
-            parent_version=ver_row.parent_version,
-            referenced_hashes=validation.referenced_hashes,
-            run_id=None,
-            prompt_summary=ver_row.prompt_summary,
-            has_external_assets=len(validation.referenced_hashes) > 0,
-            created_at=_as_utc(ver_row.created_at) or ver_row.created_at,
-        ),
+        version=_serialize_version(ver_row, validation.referenced_hashes),
         warnings=validation.warnings,
     )
 
@@ -2716,6 +2739,7 @@ async def import_page_html(
         referenced_hashes=json.dumps(validation.referenced_hashes),
         run_id=None,
         prompt_summary=f"手动导入 HTML：{fname}",
+        suggested_commit_message=suggest_for_html_import(fname),
     )
     db.add(ver_row)
     pg.current_version = next_ver
@@ -2731,18 +2755,7 @@ async def import_page_html(
     return ImportHtmlOut(
         project=_serialize_project(proj, pages),
         page=_serialize_page(pg),
-        version=ProjectVersionOut(
-            id=ver_row.id,
-            project_id=ver_row.project_id,
-            page_id=ver_row.page_id,
-            version_num=ver_row.version_num,
-            parent_version=ver_row.parent_version,
-            referenced_hashes=validation.referenced_hashes,
-            run_id=None,
-            prompt_summary=ver_row.prompt_summary,
-            has_external_assets=len(validation.referenced_hashes) > 0,
-            created_at=_as_utc(ver_row.created_at) or ver_row.created_at,
-        ),
+        version=_serialize_version(ver_row, validation.referenced_hashes),
         warnings=validation.warnings,
     )
 
@@ -2759,27 +2772,31 @@ async def list_page_versions(
         .where(ProjectVersion.page_id == pg.id)
         .order_by(ProjectVersion.version_num.desc())
     )
-    out: list[ProjectVersionOut] = []
-    for v in res.scalars().all():
-        try:
-            hashes = json.loads(v.referenced_hashes or "[]")
-        except Exception:
-            hashes = []
-        out.append(
-            ProjectVersionOut(
-                id=v.id,
-                project_id=v.project_id,
-                page_id=v.page_id,
-                version_num=v.version_num,
-                parent_version=getattr(v, "parent_version", 0),
-                referenced_hashes=hashes,
-                run_id=v.run_id,
-                prompt_summary=v.prompt_summary,
-                has_external_assets=len(hashes) > 0,
-                created_at=v.created_at,
-            )
+    return [_serialize_version(v) for v in res.scalars().all()]
+
+
+@app.patch("/api/pages/{page_id}/versions/{version_num}/commit-message", response_model=ProjectVersionOut)
+async def update_page_version_commit_message(
+    page_id: str,
+    body: CommitMessageUpdate,
+    version_num: int = ApiPath(..., ge=1),
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    _, pg = await _require_owned_page(db, page_id, user)
+    res = await db.execute(
+        select(ProjectVersion).where(
+            ProjectVersion.page_id == pg.id,
+            ProjectVersion.version_num == version_num,
         )
-    return out
+    )
+    ver = res.scalar_one_or_none()
+    if not ver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+    ver.commit_message = body.commit_message
+    await db.commit()
+    await db.refresh(ver)
+    return _serialize_version(ver)
 
 
 @app.get("/api/pages/{page_id}/versions/{version_num}/preview", response_class=HTMLResponse)
@@ -2907,6 +2924,7 @@ async def apply_page_version_visual_patch(
         referenced_hashes=json.dumps(validation.referenced_hashes),
         run_id=None,
         prompt_summary=summary_txt[:240],
+        suggested_commit_message=suggest_for_visual_patch(body.patches),
     )
     db.add(ver_row)
     pg.current_version = next_ver
@@ -2926,18 +2944,7 @@ async def apply_page_version_visual_patch(
     return ImportHtmlOut(
         project=_serialize_project(proj, pages),
         page=_serialize_page(pg),
-        version=ProjectVersionOut(
-            id=ver_row.id,
-            project_id=ver_row.project_id,
-            page_id=ver_row.page_id,
-            version_num=ver_row.version_num,
-            parent_version=ver_row.parent_version,
-            referenced_hashes=validation.referenced_hashes,
-            run_id=None,
-            prompt_summary=ver_row.prompt_summary,
-            has_external_assets=len(validation.referenced_hashes) > 0,
-            created_at=_as_utc(ver_row.created_at) or ver_row.created_at,
-        ),
+        version=_serialize_version(ver_row, validation.referenced_hashes),
         warnings=validation.warnings,
     )
 
