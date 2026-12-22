@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shutil
 import time
 from datetime import datetime, timezone
@@ -667,29 +668,40 @@ class ConcurrentRunManager:
         # Prepare runtime snapshot parameters: per-user BYOK settings override root .env defaults
         from app.harness import clean_gateway_url, parse_harness
 
-        harness = parse_harness(user_setting.harness_json if user_setting else None)
-        engine_type = "cc_cli"
-        protocol = "anthropic-messages"
-        model_name = (
-            (user_setting.preferred_model if user_setting and user_setting.preferred_model else None)
-            or settings.locked_model_id
-            or "claude-sonnet-4-6"
-        ).strip()
+        engine_type = os.getenv("PROTOFORGE_RUNNER_ENGINE", "codex_cli").strip() or "codex_cli"
         gateway_url = (
             clean_gateway_url(user_setting.gateway_base_url if user_setting else None)
             or settings.llm_gateway_base_url
         )
-        allowed_tools = (harness.gen_allowed_tools or settings.agent_allowed_tools or "Read,Write,Edit,Glob,Grep").strip()
-        max_tokens = harness.gen_max_output_tokens
-        timeout_seconds = harness.gen_timeout_seconds
         temperature: Optional[float] = 0.4
-        harness_opts = {
-            "file_layout": harness.gen_file_layout,
-            "early_stop": harness.gen_early_stop,
-            "thinking_tokens": harness.gen_thinking_tokens,
-            "small_model": harness.gen_small_model.strip(),
-            "extra_prompt": harness.gen_extra_prompt,
-        }
+        if engine_type == "codex_cli":
+            protocol = "openai-responses"
+            model_name = (
+                (user_setting.preferred_model if user_setting and user_setting.preferred_model else None)
+                or "GPT-6.3-Astra"
+            ).strip()
+            allowed_tools = ""
+            max_tokens = 32768
+            timeout_seconds = settings.run_timeout_seconds
+            harness_opts = {}
+        else:
+            harness = parse_harness(user_setting.harness_json if user_setting else None)
+            protocol = "anthropic-messages"
+            model_name = (
+                (user_setting.preferred_model if user_setting and user_setting.preferred_model else None)
+                or settings.locked_model_id
+                or "claude-sonnet-4-6"
+            ).strip()
+            allowed_tools = (harness.gen_allowed_tools or settings.agent_allowed_tools or "Read,Write,Edit,Glob,Grep").strip()
+            max_tokens = harness.gen_max_output_tokens
+            timeout_seconds = harness.gen_timeout_seconds
+            harness_opts = {
+                "file_layout": harness.gen_file_layout,
+                "early_stop": harness.gen_early_stop,
+                "thinking_tokens": harness.gen_thinking_tokens,
+                "small_model": harness.gen_small_model.strip(),
+                "extra_prompt": harness.gen_extra_prompt,
+            }
 
         elem_dicts = [
             {
