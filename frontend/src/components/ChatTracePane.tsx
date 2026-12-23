@@ -524,8 +524,8 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
               </div>
             ) : (
               runs.map((run) => {
-                const eventSumSec = Math.round(
-                  run.events.reduce((sum, e) => sum + (e.duration_ms > 0 ? e.duration_ms : 0), 0) / 1000,
+                const eventMaxSec = Math.round(
+                  run.events.reduce((mx, e) => Math.max(mx, e.duration_ms > 0 ? e.duration_ms : 0), 0) / 1000,
                 )
                 const wallSec = run.finished_at
                   ? Math.max(
@@ -538,9 +538,9 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 const elapsedSec =
                   run.status === 'running'
                     ? Math.max(0, Math.floor((nowMs - parseUtcMs(run.created_at)) / 1000))
-                    : eventSumSec > 0
-                      ? eventSumSec
-                      : wallSec
+                    : wallSec > 0
+                      ? wallSec
+                      : eventMaxSec
 
                 const matchedVersion = run.result_version
                   ? versions.find((v) => v.version_num === run.result_version)

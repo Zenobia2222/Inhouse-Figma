@@ -276,10 +276,10 @@ export const TraceStream: React.FC<TraceStreamProps> = ({
   const readCount = visibleEvents.filter((e) => e.card_type === 'read').length
   const hasErr = visibleEvents.some((e) => e.status === 'error')
   const showErrSummary = hasErr && runStatus !== 'success'
-  const eventSumSec = Math.round(
-    visibleEvents.reduce((sum, e) => sum + (e.duration_ms > 0 ? e.duration_ms : 0), 0) / 1000,
+  const eventMaxSec = Math.round(
+    visibleEvents.reduce((mx, e) => Math.max(mx, e.duration_ms > 0 ? e.duration_ms : 0), 0) / 1000,
   )
-  const displayElapsedSec = elapsedSec > 0 ? elapsedSec : eventSumSec
+  const displayElapsedSec = elapsedSec > 0 ? elapsedSec : eventMaxSec
 
   // Style A: Figma UI3 Collapsible Summary Pill (default collapsed when finished!)
   if (traceStyle === 'summary-pill') {
