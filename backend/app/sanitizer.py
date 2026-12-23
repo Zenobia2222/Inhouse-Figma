@@ -41,6 +41,14 @@ def humanize_error(exc_or_msg: Exception | str) -> str:
     else:
         raw = str(exc_or_msg).strip() or "UnknownError"
     lower = raw.lower()
+    if (
+        "concurrency limit" in lower
+        or "rate limit" in lower
+        or "gateway_concurrency_limit" in lower
+        or "too many requests" in lower
+        or "429" in lower
+    ):
+        return "LLM 账号并发数已达上限，请关闭其他占用会话或稍后重试（上一版本已完好保留）。"
     if "readtimeout" in lower or "timeout" in lower or "timed out" in lower or ("180" in lower and "超时" in raw):
         return "内网模型网关响应超时（已触发超时保护），系统已安全终止任务并自动保留上一版本完好，可点击「一键重试」。"
     if "insufficient_quota" in lower or "credit balance" in lower:

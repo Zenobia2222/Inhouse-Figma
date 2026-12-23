@@ -1,11 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react'
-import { CheckCircle2, Cpu, KeyRound, Loader2, RefreshCw, SlidersHorizontal, Trash2, X, Zap } from 'lucide-react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, CheckCircle2, Cpu, KeyRound, Loader2, RefreshCw, SlidersHorizontal, Trash2, X, Zap } from 'lucide-react'
 import { api } from '../api'
 import type { HarnessSettings, ModelProbeOut, UserApiKeyStatus } from '../types'
 
 interface Props {
   open: boolean
   status: UserApiKeyStatus | null
+  focusSection?: 'mastergo' | null
   onClose: () => void
   onUpdated: (next: UserApiKeyStatus) => void
 }
@@ -87,13 +88,16 @@ const Toggle: React.FC<{ checked: boolean; onChange: (v: boolean) => void; text:
   </label>
 )
 
-export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated }) => {
+export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClose, onUpdated }) => {
   const [tab, setTab] = useState<TabId>('conn')
+  const [highlightMg, setHighlightMg] = useState(false)
+  const mgSectionRef = useRef<HTMLElement | null>(null)
   const [apiKeyInput, setApiKeyInput] = useState('')
   const [gatewayInput, setGatewayInput] = useState('')
   const [genModel, setGenModel] = useState('')
   const [dcKeyInput, setDcKeyInput] = useState('')
   const [dcModel, setDcModel] = useState('')
+  const [mgTokenInput, setMgTokenInput] = useState('')
   const [h, setH] = useState<HarnessSettings>(FALLBACK_HARNESS)
   const [genModels, setGenModels] = useState<string[]>([])
   const [dcModels, setDcModels] = useState<string[]>([])
@@ -113,6 +117,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
       setTab('conn')
       setApiKeyInput('')
       setDcKeyInput('')
+      setMgTokenInput('')
       setGatewayInput(status?.gateway_base_url || '')
       setGenModel(status?.preferred_model || status?.locked_model || '')
       setDcModel(status?.deconstruct_model || '')
@@ -124,9 +129,18 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
       setDcProbeMsg(null)
       setError('')
       setSuccessMsg('')
+      if (focusSection === 'mastergo') {
+        setHighlightMg(true)
+        window.setTimeout(() => {
+          mgSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        }, 60)
+        window.setTimeout(() => setHighlightMg(false), 2600)
+      } else {
+        setHighlightMg(false)
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
+  }, [open, focusSection])
 
   const toolSet = useMemo(() => new Set(h.gen_allowed_tools.split(',').map((t) => t.trim()).filter(Boolean)), [h.gen_allowed_tools])
 
@@ -183,8 +197,9 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     const trimmed = apiKeyInput.trim()
-    if (!status?.configured && trimmed.length < 8) {
-      setError('首次保存请输入有效的个人 API Key（至少 8 位字符）')
+    const mgTrimmed = mgTokenInput.trim()
+    if (!status?.configured && trimmed.length < 8 && !mgTrimmed) {
+      setError('首次保存请输入有效的个人 API Key（至少 8 位字符）或 MasterGo 令牌')
       setTab('conn')
       return
     }
@@ -199,6 +214,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
       const updated = await api.saveUserApiKey({
         ...(trimmed ? { api_key: trimmed } : {}),
         ...(dcKeyInput.trim() ? { deconstruct_api_key: dcKeyInput.trim() } : {}),
+        ...(mgTrimmed ? { mastergo_token: mgTrimmed } : {}),
         preferred_model: genModel.trim(),
         deconstruct_model: dcModel.trim(),
         gateway_base_url: gatewayInput.trim(),
@@ -207,9 +223,10 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
       onUpdated(updated)
       setApiKeyInput('')
       setDcKeyInput('')
+      setMgTokenInput('')
       setH({ ...FALLBACK_HARNESS, ...(updated.harness || {}) })
       setSuccessMsg(
-        `已保存 · 网关=${updated.effective_gateway_base_url} · 生成模型=${updated.locked_model} · 拆图元=${updated.deconstruct_model}`,
+        `已保存 · 网关=${updated.effective_gateway_base_url} · 生成模型=${updated.locked_model} · 拆图元=${updated.deconstruct_model} · MasterGo=${updated.mastergo_token_configured ? '已配置' : '未配置'}`,
       )
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败，请重试')
@@ -241,6 +258,21 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
       const updated = await api.saveUserApiKey({ clear_deconstruct_key: true })
       onUpdated(updated)
       setSuccessMsg('已清除拆图元独立 Key，将回退使用主 Key')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '清除失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const clearMgToken = async () => {
+    setSaving(true)
+    setError('')
+    try {
+      const updated = await api.saveUserApiKey({ clear_mastergo_token: true })
+      onUpdated(updated)
+      setMgTokenInput('')
+      setSuccessMsg('已清除个人 MasterGo 访问令牌')
     } catch (err) {
       setError(err instanceof Error ? err.message : '清除失败')
     } finally {
@@ -352,19 +384,33 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
             {tab === 'conn' && (
               <>
                 <div
-                  className="p-3 rounded-lg border flex items-center justify-between gap-2"
+                  className="p-3 rounded-lg border flex flex-wrap items-center justify-between gap-2"
                   style={{ backgroundColor: 'var(--pf-bg-subtle)', borderColor: 'var(--pf-border)' }}
                 >
-                  <div className="min-w-0 text-xs">
-                    <span style={muted}>当前个人密钥：</span>
-                    {status?.configured ? (
-                      <span className="font-mono inline-flex items-center gap-1" style={{ color: 'var(--pf-success-text)' }}>
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        {status.masked_key}
-                      </span>
-                    ) : (
-                      <span style={{ color: 'var(--pf-warn-text)' }}>尚未配置（提交生成前需先配置）</span>
-                    )}
+                  <div className="flex flex-wrap items-center gap-2 min-w-0 text-[11px]">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono ${
+                        status?.configured ? 'pf-pill-success' : 'pf-pill-warn'
+                      }`}
+                    >
+                      {status?.configured ? <CheckCircle2 className="w-3 h-3" /> : null}
+                      LLM Key: {status?.configured ? status.masked_key : '未配置'}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono ${
+                        status?.deconstruct_key_masked || status?.configured ? 'pf-pill-success' : 'pf-pill-warn'
+                      }`}
+                    >
+                      拆图元: {status?.deconstruct_key_masked || (status?.configured ? '复用主 Key' : '未配置')}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono ${
+                        status?.mastergo_token_configured ? 'pf-pill-success' : 'pf-pill-warn'
+                      }`}
+                    >
+                      {status?.mastergo_token_configured ? <CheckCircle2 className="w-3 h-3" /> : null}
+                      MasterGo: {status?.mastergo_token_configured ? (status.mastergo_token_masked || '已配置') : '未配置'}
+                    </span>
                   </div>
                   {status?.configured && (
                     <button
@@ -515,12 +561,78 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
                     </div>
                   )}
                 </section>
+
+                {/* MasterGo Personal Access Token (Phase 5) */}
+                <section
+                  ref={mgSectionRef}
+                  className={`pf-card p-3.5 space-y-3 transition-shadow ${
+                    highlightMg ? 'ring-2 ring-[var(--pf-accent)]' : ''
+                  }`}
+                >
+                  <div className="text-xs font-semibold flex items-center justify-between gap-2" style={{ color: 'var(--pf-text)' }}>
+                    <span className="flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+                      ③ MasterGo 个人访问令牌（直连导入设计稿）
+                    </span>
+                    {status?.mastergo_token_configured && (
+                      <span
+                        className="text-[10px] font-mono px-2 py-0.5 rounded-full"
+                        style={{ backgroundColor: 'var(--pf-accent-soft)', color: 'var(--pf-accent)' }}
+                      >
+                        已配置 {status.mastergo_token_masked || '****'}
+                      </span>
+                    )}
+                  </div>
+                  <FieldBox
+                    title={
+                      status?.mastergo_token_configured
+                        ? '更新个人令牌（留空保持当前已加密令牌不变）'
+                        : 'MasterGo 个人访问令牌（Fernet 加密保存，绝不回显明文）'
+                    }
+                    hint="获取方式：登录 MasterGo → 个人设置 → 安全设置 → 生成个人访问令牌（Personal Access Token）。"
+                  >
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={mgTokenInput}
+                      onChange={(e) => setMgTokenInput(e.target.value)}
+                      placeholder="粘贴您的 MasterGo Personal Access Token"
+                      className="pf-input w-full px-3 py-2 text-xs font-mono"
+                    />
+                    {status?.mastergo_token_configured && (
+                      <button
+                        type="button"
+                        onClick={clearMgToken}
+                        disabled={saving}
+                        className="text-[10px] cursor-pointer underline"
+                        style={{ color: 'var(--pf-danger-text)' }}
+                      >
+                        清空 MasterGo 令牌
+                      </button>
+                    )}
+                  </FieldBox>
+                </section>
               </>
             )}
 
             {/* ===== Tab 2: generation harness ===== */}
             {tab === 'gen' && (
               <section className="space-y-4">
+                {status?.engine_type === 'codex_cli' && (
+                  <div
+                    className="flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs leading-relaxed"
+                    style={{
+                      backgroundColor: 'var(--pf-warn-bg)',
+                      borderColor: 'var(--pf-warn-border)',
+                      color: 'var(--pf-warn-text)',
+                    }}
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      当前后端运行在 Codex CLI 零 Harness 冻结模式，本页 Claude Code 原型生成 Harness 参数暂不生效；提示词规则请在「提示词配置中心」查看只读冻结版本。
+                    </span>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <FieldBox title="单步最大输出 tokens" hint="写入 CLAUDE_CODE_MAX_OUTPUT_TOKENS（上限 128000，受模型/网关硬顶限制）">
                     <NumInput value={h.gen_max_output_tokens} min={1024} max={128000} step={1024} onChange={(n) => setHK('gen_max_output_tokens', n)} />
@@ -594,7 +706,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
               </button>
               <button
                 type="submit"
-                disabled={saving || (!status?.configured && !apiKeyInput.trim())}
+                disabled={saving || (!status?.configured && !apiKeyInput.trim() && !mgTokenInput.trim())}
                 className="pf-btn-primary px-4 py-2 text-xs font-medium disabled:opacity-45 cursor-pointer whitespace-nowrap"
               >
                 {saving ? '保存中...' : '保存全部配置'}

@@ -17,6 +17,8 @@ import type {
   HtmlStateIn,
   HtmlVersionImportOut,
   ImportHtmlOut,
+  MasterGoBundleOut,
+  MasterGoPagesOut,
   ModelProbeOut,
   PrivateAssetIn,
   Project,
@@ -248,6 +250,7 @@ export const api = {
       reference_image_hashes?: string[]
       source_page_ids?: string[]
       target_components?: SelectedCanvasTarget[]
+      mastergo_bundle_id?: string | null
     },
   ) =>
     request<RunItem>(`/api/pages/${pageId}/runs`, {
@@ -266,8 +269,37 @@ export const api = {
         mode: opts?.mode ?? 'auto',
         viewport_width: opts?.viewport_width ?? 1920,
         viewport_height: opts?.viewport_height ?? 1200,
+        ...(opts?.mastergo_bundle_id ? { mastergo_bundle_id: opts.mastergo_bundle_id } : {}),
       }),
     }),
+
+  // Phase 5: MasterGo MCP Direct Import
+  listMasterGoPages: (projectId: string, url: string) =>
+    request<MasterGoPagesOut>(`/api/projects/${projectId}/mastergo/pages`, {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
+  startMasterGoImport: (
+    projectId: string,
+    payload: {
+      url: string
+      page_id: string
+      layer_id?: string
+      optional_reference_image_hash?: string
+    },
+  ) =>
+    request<MasterGoBundleOut>(`/api/projects/${projectId}/mastergo/import`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getMasterGoBundle: (projectId: string, bundleId: string) =>
+    request<MasterGoBundleOut>(`/api/projects/${projectId}/mastergo/bundles/${bundleId}`),
+  cancelMasterGoBundle: (projectId: string, bundleId: string) =>
+    request<MasterGoBundleOut>(`/api/projects/${projectId}/mastergo/bundles/${bundleId}/cancel`, {
+      method: 'POST',
+    }),
+  getLatestPageMasterGoBundle: (pageId: string) =>
+    request<MasterGoBundleOut | null>(`/api/pages/${pageId}/mastergo/latest-bundle`),
   listPageVersions: (pageId: string) =>
     request<ProjectVersion[]>(`/api/pages/${pageId}/versions`),
   updatePageVersionCommitMessage: (pageId: string, versionNum: number, commitMessage: string) =>

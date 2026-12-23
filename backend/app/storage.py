@@ -556,6 +556,42 @@ def get_nas_deconstruct_asset_path(
     return _assert_within(base, base / f"{image_hash}.png")
 
 
+_WORK_ASSET_FILENAME_RE = re.compile(r"^[0-9a-f]{64}\.(png|svg)$")
+_MAX_WORK_ASSET_SYNC_BYTES = 10 * 1024 * 1024
+
+
+def sync_workdir_assets_to_project_crops(user_ldap: str, project_id: str, workdir: Path) -> int:
+    """
+    Copy valid newly generated/split assets from `<workdir>/assets/` back into the
+    project NAS `deconstruct/crops/` directory so preflight checks, preview endpoints,
+    and offline ZIP exports can resolve them seamlessly.
+    """
+    assets_dir = workdir / "assets"
+    if assets_dir.is_symlink() or not assets_dir.is_dir():
+        return 0
+
+    crops_dir: Optional[Path] = None
+    synced = 0
+    for entry in assets_dir.iterdir():
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        if not _WORK_ASSET_FILENAME_RE.fullmatch(entry.name):
+            continue
+        try:
+            src_path = _assert_within(assets_dir, entry)
+            if src_path.stat().st_size > _MAX_WORK_ASSET_SYNC_BYTES:
+                continue
+        except (OSError, ValueError):
+            continue
+        if crops_dir is None:
+            crops_dir = get_nas_deconstruct_dir(user_ldap, project_id, "crops")
+        dst_path = _assert_within(crops_dir, crops_dir / entry.name)
+        if not dst_path.exists():
+            shutil.copyfile(src_path, dst_path)
+            synced += 1
+    return synced
+
+
 def resolve_project_asset_image_path_and_ext(
     user_ldap: str,
     project_id: str,
@@ -776,6 +812,13 @@ def prepare_flow_source_snapshot(
     return mounted, inherited_hashes
 
 
+def clear_workdir_mastergo_context(workdir: Path) -> None:
+    """Always wipe `<workdir>/.context/mastergo/` without touching `.context/elements/`."""
+    mg_ctx = workdir / ".context" / "mastergo"
+    if mg_ctx.exists():
+        shutil.rmtree(mg_ctx, ignore_errors=True)
+
+
 def prepare_run_element_snapshot(
     user_ldap: str,
     project_id: str,
@@ -786,6 +829,7 @@ def prepare_run_element_snapshot(
     page_id: Optional[str] = None,
     source_pages: Optional[list[dict]] = None,
     inherited_asset_hashes: Optional[list[str]] = None,
+    mastergo_bundle_id: Optional[str] = None,
 ) -> tuple[Path, dict]:
     """
     Snapshot selected elements (shared PNG/SVG or project-private crops) and reference designs into:
@@ -793,8 +837,46 @@ def prepare_run_element_snapshot(
       <workdir>/.context/elements/<hash>.<png|svg>
       <workdir>/.context/elements/ref_01.png, ref_02.png, ...
     Isolated from subsequent edits or soft-deletes in the shared library.
+    Always clears `<workdir>/.context/mastergo/` first; mounts MasterGo IR ONLY when `mastergo_bundle_id` is explicitly passed.
     """
     workdir = get_project_workdir(user_ldap, project_id, page_id=page_id)
+    clear_workdir_mastergo_context(workdir)
+
+    if mastergo_bundle_id:
+        u = _assert_safe_segment(user_ldap, "user_ldap")
+        p = _assert_safe_segment(project_id, "project_id")
+        bid = _assert_safe_segment(mastergo_bundle_id, "mastergo_bundle_id")
+        src_bundle = _assert_within(
+            settings.nas_path,
+            settings.nas_path / "workspaces" / u / p / "deconstruct" / "mastergo" / bid,
+        )
+        if not src_bundle.exists() or not (src_bundle / "index.json").exists():
+            raise FileNotFoundError(f"MasterGo 离线设计快照目录不存在或已失效：{bid}")
+        dst_mg = workdir / ".context" / "mastergo"
+        shutil.copytree(src_bundle, dst_mg)
+        # Materialize localized ./assets/<hash>.(png|svg) into <workdir>/assets/ so CLI agents can inspect directly
+        try:
+            mg_index = json.loads((dst_mg / "index.json").read_text(encoding="utf-8"))
+            loc_assets = mg_index.get("localized_assets") if isinstance(mg_index, dict) else []
+            if isinstance(loc_assets, list) and loc_assets:
+                crops_dir = get_nas_deconstruct_dir(user_ldap, project_id, "crops")
+                dst_assets_dir = workdir / "assets"
+                dst_assets_dir.mkdir(parents=True, exist_ok=True)
+                asset_re = re.compile(r"^\./assets/([a-f0-9]{64})\.(png|svg)$", re.IGNORECASE)
+                for entry in loc_assets:
+                    if not isinstance(entry, dict):
+                        continue
+                    m = asset_re.match(str(entry.get("path") or "").strip())
+                    if not m:
+                        continue
+                    ahash, aext = m.group(1).lower(), m.group(2).lower()
+                    src_f = _assert_within(crops_dir, crops_dir / f"{ahash}.{aext}")
+                    dst_f = _assert_within(dst_assets_dir, dst_assets_dir / f"{ahash}.{aext}")
+                    if src_f.exists() and not dst_f.exists():
+                        shutil.copyfile(src_f, dst_f)
+        except Exception:
+            pass
+
     ctx_dir = workdir / ".context" / "elements"
     if ctx_dir.exists():
         shutil.rmtree(ctx_dir, ignore_errors=True)

@@ -169,6 +169,7 @@ async def init_db() -> None:
                     ("error_code", "VARCHAR(64)"),
                     ("page_id", "VARCHAR(40)"),
                     ("source_page_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("mastergo_bundle_id", "VARCHAR(48)"),
                 ],
                 "project_designs": [
                     ("page_id", "VARCHAR(40)"),
@@ -182,6 +183,8 @@ async def init_db() -> None:
                     ("gateway_base_url", "VARCHAR(256)"),
                     ("deconstruct_api_key_encrypted", "TEXT"),
                     ("deconstruct_api_key_masked", "VARCHAR(32)"),
+                    ("mastergo_token_encrypted", "TEXT"),
+                    ("mastergo_token_masked", "VARCHAR(32)"),
                     ("harness_json", "TEXT"),
                 ],
             }
@@ -255,6 +258,8 @@ async def init_db() -> None:
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS mode VARCHAR(24) NOT NULL DEFAULT 'auto';",
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS source_page_ids_json TEXT NOT NULL DEFAULT '[]';",
+                "ALTER TABLE runs ADD COLUMN IF NOT EXISTS mastergo_bundle_id VARCHAR(48);",
+                "CREATE INDEX IF NOT EXISTS ix_runs_mastergo_bundle_id ON runs (mastergo_bundle_id);",
                 "ALTER TABLE project_designs ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",
                 "ALTER TABLE sfs_runs ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",
                 "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS preferred_model VARCHAR(120);",
@@ -262,6 +267,8 @@ async def init_db() -> None:
                 "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS gateway_base_url VARCHAR(256);",
                 "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS deconstruct_api_key_encrypted TEXT;",
                 "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS deconstruct_api_key_masked VARCHAR(32);",
+                "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS mastergo_token_encrypted TEXT;",
+                "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS mastergo_token_masked VARCHAR(32);",
                 "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS harness_json TEXT;",
             ]
             for ddl in pg_ddls:

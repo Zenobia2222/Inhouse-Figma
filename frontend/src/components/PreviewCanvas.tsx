@@ -9,6 +9,7 @@ import {
   Download,
   FileText,
   FileUp,
+  Layers,
   Loader2,
   Minus,
   Monitor,
@@ -77,6 +78,7 @@ interface PreviewCanvasProps {
   onSetBaseline: (v: number) => Promise<void>
   onOpenDeconstructModal: () => void
   onOpenImportHtml: () => void
+  onOpenMasterGoModal?: () => void
   onRepairRuntimeError: (errorMsg: string) => void
   onVisualPatched?: (res: ImportHtmlOut) => Promise<void> | void
   onSelectedTargetsChange?: (targets: SelectedCanvasTarget[]) => void
@@ -151,6 +153,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
   onSetBaseline,
   onOpenDeconstructModal,
   onOpenImportHtml,
+  onOpenMasterGoModal,
   onRepairRuntimeError,
   onVisualPatched,
   onSelectedTargetsChange,
@@ -1452,8 +1455,23 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
             </div>
           )}
         </div>
+      ) : activePage?.page_type === 'flow' ? (
+        <div className="w-full max-w-2xl mx-auto space-y-6 py-4 overflow-y-auto max-h-full px-2 text-center">
+          <div className="text-center space-y-2.5">
+            <div className="pf-btn-accent-soft inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs">
+              <Sparkles className="w-3.5 h-3.5" />
+              联调原型（Flow）· 逻辑画布 {viewport.width}×{viewport.height}
+            </div>
+            <h2 className="text-3xl font-semibold tracking-tight" style={{ color: 'var(--pf-text)' }}>
+              串联多屏交互流程
+            </h2>
+            <p className="text-base max-w-lg mx-auto leading-relaxed" style={{ color: 'var(--pf-text-secondary)' }}>
+              在右侧勾选已孵化的普通页面（V1 及以上），用自然语言描述页面跳转与状态流转，生成可演示的多屏联调原型。
+            </p>
+          </div>
+        </div>
       ) : (
-        <div className="w-full max-w-2xl mx-auto space-y-8 py-4 overflow-y-auto max-h-full px-2 text-center">
+        <div className="w-full max-w-3xl mx-auto space-y-8 py-4 overflow-y-auto max-h-full px-2 text-center">
           <div className="text-center space-y-2.5">
             <div className="pf-btn-accent-soft inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs">
               <Sparkles className="w-3.5 h-3.5" />
@@ -1463,24 +1481,28 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
               创建交互原型
             </h2>
             <p className="text-base max-w-lg mx-auto leading-relaxed" style={{ color: 'var(--pf-text-secondary)' }}>
-              {workspaceMode === 'define' ? '在右侧「AI 原型设计助手」中' : '切换到「交互定义」，在右侧'}描述页面布局和交互行为，点击「生成」即可预览原型。也可以上传设计稿或导入 HTML 原型作为参考。
+              {workspaceMode === 'define' ? '在右侧「AI 原型设计助手」中' : '切换到「交互定义」，在右侧'}描述页面布局和交互行为，点击「生成」即可预览原型。也可以导入 MasterGo 设计快照、拆图元或导入已有 HTML。
             </p>
           </div>
-          <div className="flex flex-wrap items-start justify-center gap-3">
-          {[
-            { label: '导入已有 HTML 继续修改', icon: FileUp, action: onOpenImportHtml },
-            { label: '拆图元', icon: Scissors, action: onOpenDeconstructModal },
-          ].map(({ label, icon: Icon, action }) => (
+          <div className={`grid grid-cols-1 gap-3 mx-auto ${onOpenMasterGoModal ? 'sm:grid-cols-3 max-w-3xl' : 'sm:grid-cols-2 max-w-xl'}`}>
+            {[
+              ...(onOpenMasterGoModal
+                ? [{ label: '从 MasterGo 导入设计稿', icon: Layers, action: onOpenMasterGoModal }]
+                : []),
+              { label: '拆图元', icon: Scissors, action: onOpenDeconstructModal },
+              { label: '导入已有 HTML 继续修改', icon: FileUp, action: onOpenImportHtml },
+            ].map(({ label, icon: Icon, action }) => (
               <button
+                key={label}
                 type="button"
                 onClick={action}
                 disabled={isRunning}
-                className="pf-btn inline-flex w-72 max-w-full items-center justify-center gap-2 px-4 py-3 text-base font-semibold shadow-sm cursor-pointer disabled:opacity-40"
+                className="pf-btn inline-flex w-full items-center justify-center gap-2 px-3 py-3 text-sm font-semibold shadow-sm cursor-pointer disabled:opacity-40 whitespace-nowrap"
               >
-                <Icon className="size-5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
-                {label}
+                <Icon className="size-4 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+                <span className="truncate">{label}</span>
               </button>
-          ))}
+            ))}
           </div>
         </div>
       )}

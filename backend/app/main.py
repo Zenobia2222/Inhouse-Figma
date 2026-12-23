@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import os
 import re
 import time
 import uuid
@@ -51,9 +52,16 @@ from app.deconstruct import (
     normalize_design_image,
 )
 from app.runners.cc_cli import _GEN_SECURITY_CONTRACT, _default_gen_rules_prompt
+from app.runners.codex_cli import CODEX_FROZEN_PROMPT_CONTRACT
 from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness
 from app.llm_probe import list_gateway_models, ping_model
-from app.models import Project, ProjectDesign, ProjectPage, ProjectVersion, Run, SharedElement, SfsRun, UserSetting, utcnow
+from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, SharedElement, SfsRun, UserSetting, utcnow
+from app.mastergo_mcp import MasterGoError, MasterGoMCPClient, MasterGoUrlError, parse_mastergo_url
+from app.mastergo_pipeline import (
+    cleanup_expired_and_finished_bundles,
+    mastergo_import_manager,
+    serialize_bundle_out,
+)
 from app import html_routes
 from app.sfs_manager import (
     sfs_manager,
@@ -94,6 +102,11 @@ from app.schemas import (
     ImportHtmlOut,
     ImportHtmlRequest,
     LoginRequest,
+    MasterGoBundleOut,
+    MasterGoImportRequest,
+    MasterGoLayerItem,
+    MasterGoPagesOut,
+    MasterGoPagesRequest,
     ModelProbeOut,
     ModelProbeRequest,
     OpsMetricsOut,
@@ -149,6 +162,10 @@ async def lifespan(_app: FastAPI):
     await init_db()
     await run_manager.recover_orphaned_runs()
     await sfs_manager.recover_orphaned_runs()
+    try:
+        await cleanup_expired_and_finished_bundles()
+    except Exception:
+        logger.exception("Failed to run startup MasterGo bundle cleanup")
     async with async_session_factory() as db:
         await seed_preset_elements(db)
         # Seed encrypted BYOK key for demo user (e.g. zhangsan) on first boot if configured,
@@ -427,6 +444,7 @@ def _serialize_run(r: Run) -> RunOut:
         element_ids=elem_ids,
         attached_elements=attached,
         source_page_ids=src_page_ids,
+        mastergo_bundle_id=getattr(r, "mastergo_bundle_id", None),
         baseline_version=r.baseline_version,
         result_version=r.result_version,
         status=r.status,  # type: ignore[arg-type]
@@ -566,29 +584,34 @@ def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
         or (settings.deconstruct_model_id or "").strip()
         or eff_model
     )
+    engine_type = settings.protoforge_runner_engine
+    is_codex = engine_type == "codex_cli"
     return UserApiKeyOut(
-        configured=row is not None,
-        masked_key=row.api_key_masked if row else None,
+        configured=bool(row and row.api_key_encrypted),
+        masked_key=(row.api_key_masked or None) if row else None,
         locked_model=eff_model,
         preferred_model=row.preferred_model if row else None,
         deconstruct_model=eff_dc,
         gateway_base_url=row.gateway_base_url if row else None,
         effective_gateway_base_url=_resolve_gateway(row),
         deconstruct_key_masked=row.deconstruct_api_key_masked if row else None,
+        mastergo_token_configured=bool(row and row.mastergo_token_encrypted),
+        mastergo_token_masked=row.mastergo_token_masked if row else None,
         harness=harness.model_dump(),
         harness_defaults=HarnessSettings().model_dump(),
         dc_default_guidance_prompt=DEFAULT_DC_GUIDANCE_PROMPT,
         dc_contract_prompt=_DC_CONTRACT_PROMPT,
-        gen_default_rules_prompt=_default_gen_rules_prompt(),
-        gen_contract_prompt=_GEN_SECURITY_CONTRACT,
+        gen_default_rules_prompt="" if is_codex else _default_gen_rules_prompt(),
+        gen_contract_prompt=CODEX_FROZEN_PROMPT_CONTRACT if is_codex else _GEN_SECURITY_CONTRACT,
         sfs_default_rules_prompt=SFS_DEFAULT_RULES_PROMPT,
         sfs_contract_prompt=SFS_FROZEN_CONTRACT,
-        engine_type="cc_cli",
+        engine_type=engine_type,
         updated_at=_as_utc(row.updated_at) if row else None,
     )
 
 
 @app.get("/api/user/api-key", response_model=UserApiKeyOut)
+@app.get("/api/settings", response_model=UserApiKeyOut)
 async def get_user_api_key(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -597,15 +620,17 @@ async def get_user_api_key(
 
 
 @app.put("/api/user/api-key", response_model=UserApiKeyOut)
+@app.put("/api/settings", response_model=UserApiKeyOut)
 async def save_user_api_key(
     body: UserApiKeyUpdate,
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Save per-user BYOK connection + model choices + tunable harness (all optional / partial update)."""
+    """Save per-user BYOK connection + model choices + MasterGo token + tunable harness."""
     row = await db.get(UserSetting, user.ldap_username)
     raw_key = (body.api_key or "").strip()
-    if not row and not raw_key:
+    has_mg_update = body.mastergo_token is not None or body.clear_mastergo_token
+    if not row and not raw_key and not has_mg_update:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="首次保存请先输入您的个人 API Key")
 
     try:
@@ -620,8 +645,8 @@ async def save_user_api_key(
     if not row:
         row = UserSetting(
             user_ldap=user.ldap_username,
-            api_key_encrypted=encrypt_api_key(raw_key),
-            api_key_masked=mask_api_key(raw_key),
+            api_key_encrypted=encrypt_api_key(raw_key) if raw_key else "",
+            api_key_masked=mask_api_key(raw_key) if raw_key else "",
         )
         db.add(row)
     elif raw_key:
@@ -641,6 +666,13 @@ async def save_user_api_key(
         dk = body.deconstruct_api_key.strip()
         row.deconstruct_api_key_encrypted = encrypt_api_key(dk)
         row.deconstruct_api_key_masked = mask_api_key(dk)
+    if body.clear_mastergo_token or (body.mastergo_token is not None and not body.mastergo_token.strip()):
+        row.mastergo_token_encrypted = None
+        row.mastergo_token_masked = None
+    elif body.mastergo_token and body.mastergo_token.strip():
+        mgt = body.mastergo_token.strip()
+        row.mastergo_token_encrypted = encrypt_api_key(mgt)
+        row.mastergo_token_masked = mask_api_key(mgt)
     if body.reset_harness:
         row.harness_json = None
     elif new_harness_json is not None:
@@ -698,7 +730,7 @@ async def get_runtime_config(
     _user: UserInfo = Depends(get_current_user),
 ):
     return RuntimeConfigOut(
-        engine_type="cc_cli",
+        engine_type=settings.protoforge_runner_engine,
         locked_model=_effective_locked_model(),
         task_timeout_sec=settings.run_timeout_seconds,
         max_concurrent_runs=settings.max_concurrent_runs,
@@ -774,7 +806,7 @@ async def get_ops_metrics(
         total_versions=total_versions,
         total_runs=total_runs,
         success_rate=overall_rate,
-        engine_type="cc_cli",
+        engine_type=settings.protoforge_runner_engine,
         locked_model=_effective_locked_model(),
         claude_cli_available=bool(_shutil.which("claude")),
         loaded_profiles=len(list_experiment_profiles()),
@@ -1879,6 +1911,7 @@ async def create_run(
         reference_image_hash=body.reference_image_hash,
         reference_image_hashes=body.reference_image_hashes or None,
         target_components=[item.model_dump() for item in body.target_components] if body.target_components else None,
+        mastergo_bundle_id=body.mastergo_bundle_id,
     )
     res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == run.id))
     return _serialize_run(res.scalar_one())
@@ -1896,6 +1929,27 @@ async def retry_run(
     if not orig or orig.user_ldap != user.ldap_username:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="任务不存在或无权重试")
     retry_page = await db.get(ProjectPage, orig.page_id) if orig.page_id else None
+    orig_mg_bundle_id = getattr(orig, "mastergo_bundle_id", None)
+    if orig_mg_bundle_id:
+        if retry_page and retry_page.current_version > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="该页面已成功生成 V1，不允许重新执行首次 MasterGo 生成任务。",
+            )
+        new_run = await run_manager.start_run(
+            db=db,
+            user_ldap=user.ldap_username,
+            project_id=orig.project_id,
+            prompt=orig.prompt,
+            element_ids=[],
+            mode="create",
+            page_id=orig.page_id,
+            base_version=0,
+            auto_match_elements=False,
+            mastergo_bundle_id=orig_mg_bundle_id,
+        )
+        res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == new_run.id))
+        return _serialize_run(res.scalar_one())
 
     try:
         orig_ids = json.loads(orig.element_ids or "[]")
@@ -2601,6 +2655,7 @@ async def create_page_run(
         reference_image_hashes=body.reference_image_hashes,
         source_page_ids=body.source_page_ids,
         target_components=[tc.model_dump() for tc in body.target_components],
+        mastergo_bundle_id=body.mastergo_bundle_id,
     )
     res = await db.execute(
         select(Run).options(selectinload(Run.events)).where(Run.id == run.id)
@@ -2972,6 +3027,214 @@ async def export_page_version_offline(
             "Content-Disposition": f"attachment; filename=\"prototype_V{version_num}{Path(filename).suffix}\"; filename*=UTF-8''{encoded}",
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 5: MasterGo MCP Direct Import Endpoints
+# ---------------------------------------------------------------------------
+async def _require_mastergo_token(db: AsyncSession, user: UserInfo) -> str:
+    row = await db.get(UserSetting, user.ldap_username)
+    if not row or not row.mastergo_token_encrypted:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="尚未配置 MasterGo 个人访问令牌，请先点击右上角「设置」保存您的 MasterGo Token。",
+        )
+    try:
+        token = decrypt_api_key(row.mastergo_token_encrypted).strip()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="MasterGo 令牌解密失败，请在设置中重新保存。",
+        ) from exc
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="MasterGo 个人访问令牌为空，请在设置中重新保存。",
+        )
+    return token
+
+
+@app.post("/api/projects/{project_id}/mastergo/pages", response_model=MasterGoPagesOut)
+async def list_mastergo_page_layers(
+    project_id: str,
+    body: MasterGoPagesRequest,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    try:
+        parsed = parse_mastergo_url(body.url)
+    except MasterGoUrlError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message) from exc
+
+    if parsed.resolved_layer_id:
+        return MasterGoPagesOut(
+            file_id=parsed.file_id,
+            page_id=parsed.page_id,
+            resolved_layer_id=parsed.resolved_layer_id,
+            layers=[
+                MasterGoLayerItem(
+                    id=parsed.resolved_layer_id,
+                    name=f"目标画板 ({parsed.resolved_layer_id})",
+                    type="FRAME",
+                )
+            ],
+        )
+
+    token = await _require_mastergo_token(db, user)
+    try:
+        async with MasterGoMCPClient(token) as client:
+            raw_layers = await client.list_page_layers(parsed.file_id, parsed.page_id or "")
+    except MasterGoError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message) from exc
+
+    return MasterGoPagesOut(
+        file_id=parsed.file_id,
+        page_id=parsed.page_id,
+        resolved_layer_id=None,
+        layers=[MasterGoLayerItem(**item) for item in raw_layers],
+    )
+
+
+@app.post(
+    "/api/projects/{project_id}/mastergo/import",
+    response_model=MasterGoBundleOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def start_mastergo_import(
+    project_id: str,
+    body: MasterGoImportRequest,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = await _require_owned_project(db, project_id, user)
+    pg = await db.get(ProjectPage, body.page_id)
+    if not pg or pg.project_id != proj.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标页面不存在或无权访问")
+    if pg.page_type != "screen" or pg.current_version != 0 or pg.baseline_version != 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="仅允许在空白普通页面（screen）导入 MasterGo 生成 V1；已有版本页面或联调原型页不支持导入。",
+        )
+    if pg.is_running:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该页面有正在运行中的生成任务，请稍后再导入 MasterGo。",
+        )
+
+    try:
+        parsed = parse_mastergo_url(body.url)
+    except MasterGoUrlError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message) from exc
+
+    target_layer_id = (body.layer_id or "").strip() or parsed.resolved_layer_id
+    if not target_layer_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="缺少目标画板 layer_id，请先选择要导入的画板。",
+        )
+
+    token = await _require_mastergo_token(db, user)
+    if mastergo_import_manager.has_active_import(user.ldap_username):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="您当前已有进行中的 MasterGo 导入任务，请等待完成或先取消后再发起新导入。",
+        )
+
+    bundle = MasterGoBundle(
+        project_id=proj.id,
+        page_id=pg.id,
+        user_ldap=user.ldap_username,
+        state="QUEUED",
+        file_id=parsed.file_id,
+        page_node_id=parsed.page_id,
+        layer_id=target_layer_id,
+    )
+    db.add(bundle)
+    await db.commit()
+    await db.refresh(bundle)
+
+    mastergo_import_manager.start_background_import(
+        bundle_id=bundle.id,
+        user_ldap=user.ldap_username,
+        project_id=proj.id,
+        file_id=parsed.file_id,
+        layer_id=target_layer_id,
+        decrypted_token=token,
+        optional_reference_image_hash=(body.optional_reference_image_hash or "").strip().lower() or None,
+    )
+    return serialize_bundle_out(bundle)
+
+
+@app.get("/api/projects/{project_id}/mastergo/bundles/{bundle_id}", response_model=MasterGoBundleOut)
+async def get_mastergo_bundle(
+    project_id: str,
+    bundle_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    bundle = await db.get(MasterGoBundle, bundle_id)
+    if not bundle or bundle.project_id != project_id or bundle.user_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="MasterGo 快照不存在或无权访问")
+    if (
+        bundle.state == "READY"
+        and bundle.expires_at is not None
+        and (_as_utc(bundle.expires_at) or bundle.expires_at) < utcnow()
+    ):
+        bundle.state = "EXPIRED"
+        bundle.updated_at = utcnow()
+        await db.commit()
+        await db.refresh(bundle)
+    return serialize_bundle_out(bundle)
+
+
+@app.post("/api/projects/{project_id}/mastergo/bundles/{bundle_id}/cancel", response_model=MasterGoBundleOut)
+async def cancel_mastergo_bundle(
+    project_id: str,
+    bundle_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_owned_project(db, project_id, user)
+    bundle = await db.get(MasterGoBundle, bundle_id)
+    if not bundle or bundle.project_id != project_id or bundle.user_ldap != user.ldap_username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="MasterGo 快照不存在或无权访问")
+    if bundle.state in ("QUEUED", "FETCHING", "LOCALIZING"):
+        await mastergo_import_manager.cancel_import(bundle.id, user.ldap_username, project_id)
+        await db.refresh(bundle)
+    return serialize_bundle_out(bundle)
+
+
+@app.get("/api/pages/{page_id}/mastergo/latest-bundle", response_model=Optional[MasterGoBundleOut])
+async def get_page_latest_mastergo_bundle(
+    page_id: str,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj, pg = await _require_owned_page(db, page_id, user)
+    if pg.page_type != "screen" or pg.current_version != 0 or pg.baseline_version != 0:
+        return None
+    res = await db.execute(
+        select(MasterGoBundle)
+        .where(
+            MasterGoBundle.project_id == proj.id,
+            MasterGoBundle.page_id == pg.id,
+            MasterGoBundle.user_ldap == user.ldap_username,
+            MasterGoBundle.state == "READY",
+        )
+        .order_by(MasterGoBundle.created_at.desc())
+        .limit(1)
+    )
+    bundle = res.scalar_one_or_none()
+    if not bundle:
+        return None
+    if bundle.expires_at is not None and (_as_utc(bundle.expires_at) or bundle.expires_at) < utcnow():
+        bundle.state = "EXPIRED"
+        bundle.updated_at = utcnow()
+        await db.commit()
+        return None
+    return serialize_bundle_out(bundle)
 
 
 # ---------------------------------------------------------------------------

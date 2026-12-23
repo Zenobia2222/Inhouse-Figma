@@ -28,6 +28,8 @@ export interface UserApiKeyStatus {
   gateway_base_url?: string | null
   effective_gateway_base_url?: string
   deconstruct_key_masked?: string | null
+  mastergo_token_configured?: boolean
+  mastergo_token_masked?: string | null
   harness?: HarnessSettings
   harness_defaults?: HarnessSettings
   dc_default_guidance_prompt?: string
@@ -47,6 +49,8 @@ export interface UserSettingsUpdate {
   gateway_base_url?: string
   deconstruct_api_key?: string
   clear_deconstruct_key?: boolean
+  mastergo_token?: string
+  clear_mastergo_token?: boolean
   harness?: Partial<HarnessSettings>
   reset_harness?: boolean
 }
@@ -359,6 +363,7 @@ export interface RunItem {
   element_ids: string[]
   attached_elements: AttachedElementSnapshot[]
   source_page_ids?: string[]
+  mastergo_bundle_id?: string | null
   baseline_version: number
   result_version: number | null
   status: RunStatus
@@ -591,4 +596,59 @@ export interface ProjectDesign {
   sort_order: number
   image_url: string
   created_at: string
+}
+
+export type MasterGoBundleState =
+  | 'QUEUED'
+  | 'FETCHING'
+  | 'LOCALIZING'
+  | 'READY'
+  | 'GENERATING'
+  | 'CONSUMED'
+  | 'FAILED'
+  | 'CANCELLED'
+  | 'EXPIRED'
+  | 'CLEANED'
+
+export interface MasterGoLayerItem {
+  id: string
+  name: string
+  type: string
+  width: number
+  height: number
+}
+
+export interface MasterGoPagesOut {
+  file_id: string
+  page_id: string | null
+  resolved_layer_id: string | null
+  layers: MasterGoLayerItem[]
+}
+
+export interface MasterGoBundleOut {
+  id: string
+  project_id: string
+  page_id: string
+  state: MasterGoBundleState
+  file_id: string
+  page_node_id: string | null
+  layer_id: string
+  frame_name: string
+  canvas_width: number
+  canvas_height: number
+  reference_image_hash: string | null
+  reference_source: 'none' | 'mcp_render' | 'user_upload'
+  section_count: number
+  asset_count: number
+  png_count: number
+  svg_count: number
+  missing_fonts: string[]
+  degraded_warnings: string[]
+  prefill_prompt: string
+  manifest_digest: string | null
+  error_code: string | null
+  error_message: string | null
+  expires_at: string | null
+  created_at: string
+  updated_at: string
 }

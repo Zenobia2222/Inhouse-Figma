@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Literal, Optional
-from pydantic import PositiveInt
+from pydantic import Field, PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -72,7 +72,15 @@ class Settings(BaseSettings):
     cc_home_root: str = str((BASE_DIR / "local_ssd_data" / "cc_home").resolve())
     plugins_dir: str = str((BASE_DIR.parent / "plugins").resolve())
 
-    # Claude Code + Claude Sonnet (Single Locked Runtime Stack, configured via root .env)
+    # Claude Code + Claude Sonnet / Codex CLI auto-routing (configured via root .env)
+    protoforge_runner_engine: Literal["auto", "cc_cli", "codex_cli"] = Field(
+        default="auto",
+        validation_alias="PROTOFORGE_RUNNER_ENGINE",
+    )
+    codex_model_id: str = Field(
+        default="uih-oa-6.3",
+        validation_alias="CODEX_MODEL_ID",
+    )
     llm_gateway_base_url: str = "http://localhost:3000/v1"
     llm_api_key: str = ""
     llm_default_engine: Literal["cc_cli"] = "cc_cli"
@@ -97,6 +105,14 @@ class Settings(BaseSettings):
     log_retention_days: int = 14
     max_concurrent_runs: int = 10
     max_agent_steps: int = 10
+
+    # Phase 5: MasterGo MCP Adapter
+    mastergo_node_bin: str = "/usr/bin/node"
+    mastergo_mcp_entry: str = str(
+        (BASE_DIR / "mastergo-adapter" / "node_modules" / "@mastergo" / "magic-mcp" / "dist" / "index.js").resolve()
+    )
+    mastergo_max_concurrent_imports: int = 2
+    mastergo_bundle_ttl_hours: int = 24
 
     # Optional built frontend dist directory for single-package serving
     frontend_dist_dir: str = str((BASE_DIR.parent / "frontend" / "dist").resolve())

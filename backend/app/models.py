@@ -171,6 +171,7 @@ class Run(Base):
     element_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # JSON array of IDs
     element_snapshots_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # Frozen display info
     source_page_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # Flow assembly source pages
+    mastergo_bundle_id: Mapped[Optional[str]] = mapped_column(String(48), nullable=True, index=True)
     baseline_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     result_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="running", index=True, nullable=False)
@@ -268,6 +269,8 @@ class UserSetting(Base):
     gateway_base_url: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
     deconstruct_api_key_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     deconstruct_api_key_masked: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    mastergo_token_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    mastergo_token_masked: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     harness_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
@@ -295,3 +298,39 @@ class ProjectDesign(Base):
 
     project: Mapped["Project"] = relationship(back_populates="designs")
     page: Mapped[Optional["ProjectPage"]] = relationship(back_populates="designs")
+
+
+class MasterGoBundle(Base):
+    """Phase 5: Immutable offline compiled design snapshot from MasterGo MCP."""
+
+    __tablename__ = "mastergo_bundles"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: new_id("mgb"))
+    project_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    page_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("project_pages.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    user_ldap: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    state: Mapped[str] = mapped_column(String(24), default="QUEUED", index=True, nullable=False)
+    file_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    page_node_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    layer_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    frame_name: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    canvas_width: Mapped[int] = mapped_column(Integer, default=1920, nullable=False)
+    canvas_height: Mapped[int] = mapped_column(Integer, default=1200, nullable=False)
+    reference_image_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    reference_source: Mapped[str] = mapped_column(String(24), default="none", nullable=False)
+    section_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    asset_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    asset_hashes_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    missing_fonts_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    manifest_digest: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    error_code: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )

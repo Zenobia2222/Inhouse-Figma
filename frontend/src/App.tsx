@@ -7,6 +7,7 @@ import { ChatTracePane } from './components/ChatTracePane'
 import { DesignDeconstructModal } from './components/DesignDeconstructModal'
 import { ElementLibraryModal } from './components/ElementLibraryModal'
 import { ImportHtmlModal } from './components/ImportHtmlModal'
+import { MasterGoImportModal } from './components/MasterGoImportModal'
 import { SfsGeneratorModal } from './components/SfsGeneratorModal'
 import { showLegacySfs } from './documentFeatures'
 import { HtmlStudioHost } from './components/HtmlStudioHost'
@@ -19,6 +20,7 @@ import {
   VIEWPORT_PRESETS,
   type CroppedAssetOut,
   type ImportHtmlOut,
+  type MasterGoBundleOut,
   type PageControlItem,
   type Project,
   type ProjectDesign,
@@ -121,7 +123,40 @@ export default function App() {
   const [loadingPreview, setLoadingPreview] = useState(false)
   const [runs, setRuns] = useState<RunItem[]>([])
 
-  const viewport: ViewportSpec = VIEWPORT_PRESETS[0]
+  const [viewport, setViewport] = useState<ViewportSpec>(VIEWPORT_PRESETS[0])
+
+  const readStoredPageViewport = useCallback((pageId: string | null | undefined): ViewportSpec => {
+    if (!pageId) return VIEWPORT_PRESETS[0]
+    try {
+      const raw = localStorage.getItem(`pf_page_viewport:${pageId}`)
+      if (raw) {
+        const parsed = JSON.parse(raw) as { width?: number; height?: number }
+        const w = Math.round(Number(parsed?.width))
+        const h = Math.round(Number(parsed?.height))
+        if (Number.isFinite(w) && Number.isFinite(h) && w >= 120 && h >= 120 && w <= 7680 && h <= 7680) {
+          return { id: 'widescreen', label: `${w}×${h}`, width: w, height: h }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return VIEWPORT_PRESETS[0]
+  }, [])
+
+  const applyAndPersistPageViewport = useCallback((pageId: string | null | undefined, width: number, height: number) => {
+    const w = Math.round(Number(width))
+    const h = Math.round(Number(height))
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w < 120 || h < 120 || w > 7680 || h > 7680) return
+    const next: ViewportSpec = { id: 'widescreen', label: `${w}×${h}`, width: w, height: h }
+    setViewport(next)
+    if (pageId) {
+      try {
+        localStorage.setItem(`pf_page_viewport:${pageId}`, JSON.stringify({ width: w, height: h }))
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [])
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('define')
   const [lastNonPresentMode, setLastNonPresentMode] = useState<'define' | 'edit'>('define')
   const [pendingPatchCount, setPendingPatchCount] = useState(0)
@@ -150,7 +185,11 @@ export default function App() {
   const [createFormOpen, setCreateFormOpen] = useState(false)
   const [elementModalMode, setElementModalMode] = useState<'pick' | 'manage' | null>(null)
   const [deconstructModalOpen, setDeconstructModalOpen] = useState(false)
+  const [masterGoModalOpen, setMasterGoModalOpen] = useState(false)
+  const [activeMasterGoBundle, setActiveMasterGoBundle] = useState<MasterGoBundleOut | null>(null)
+  const [recoverableMasterGoBundle, setRecoverableMasterGoBundle] = useState<MasterGoBundleOut | null>(null)
   const [byokModalOpen, setByokModalOpen] = useState(false)
+  const [byokFocusSection, setByokFocusSection] = useState<'mastergo' | null>(null)
   const [promptModalOpen, setPromptModalOpen] = useState(false)
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false)
   const [importModalOpen, setImportModalOpen] = useState(false)
@@ -432,13 +471,31 @@ export default function App() {
               }),
             )
             if (donePayload.status === 'success' && donePayload.result_version) {
+              setRecoverableMasterGoBundle(null)
               setSelectedVersion(donePayload.result_version)
               await loadVersionPreview(pageId, donePayload.result_version)
               toast(`已生成并落盘新版本 V${donePayload.result_version}`, 'success')
-            } else if (donePayload.status === 'timeout') {
-              toast('任务超过硬超时限制，已自动还原上一版', 'error')
-            } else if (donePayload.status === 'failed') {
-              toast('生成校验未通过，上一版本已自动保留完好', 'error')
+            } else {
+              const targetPg = freshProjects
+                .flatMap((p) => p.pages || [])
+                .find((pg) => pg.id === pageId)
+              if (targetPg && targetPg.page_type === 'screen' && targetPg.current_version === 0) {
+                api
+                  .getLatestPageMasterGoBundle(pageId)
+                  .then((latestBundle) => {
+                    if (latestBundle && latestBundle.state === 'READY') {
+                      setRecoverableMasterGoBundle(latestBundle)
+                    }
+                  })
+                  .catch(() => {
+                    // ignore
+                  })
+              }
+              if (donePayload.status === 'timeout') {
+                toast('任务超过硬超时限制，已自动还原上一版', 'error')
+              } else if (donePayload.status === 'failed') {
+                toast(donePayload.error_message_safe || '生成失败，上一版本已自动保留完好', 'error')
+              }
             }
           } catch {
             // ignore secondary refresh error
@@ -519,6 +576,7 @@ export default function App() {
   const effectivePageId = activePage?.id ?? null
 
   useEffect(() => {
+    setViewport(readStoredPageViewport(effectivePageId))
     setSfsTargets(null)
     setHtmlStudioOpen(false)
     setVersions([])
@@ -526,7 +584,33 @@ export default function App() {
     setSelectedVersion(null)
     setPreviewHtml('')
     setLoadingPreview(false)
+    setActiveMasterGoBundle(null)
+    setRecoverableMasterGoBundle(null)
   }, [activeProjectId, effectivePageId])
+
+  useEffect(() => {
+    let cancelled = false
+    if (
+      activePage &&
+      activePage.page_type === 'screen' &&
+      activePage.current_version === 0 &&
+      activePage.baseline_version === 0
+    ) {
+      api
+        .getLatestPageMasterGoBundle(activePage.id)
+        .then((bundle) => {
+          if (!cancelled && bundle && bundle.state === 'READY') {
+            setRecoverableMasterGoBundle(bundle)
+          }
+        })
+        .catch(() => {
+          // ignore
+        })
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [activePage?.id, activePage?.page_type, activePage?.current_version, activePage?.baseline_version])
 
   useEffect(() => {
     if (activeProjectId && effectivePageId) {
@@ -738,33 +822,38 @@ export default function App() {
         overrides && 'referenceImageHash' in overrides
           ? overrides.referenceImageHash ?? null
           : referenceImage?.hash ?? null
+      const isMasterGo = Boolean(activeMasterGoBundle && !isFlow)
       const hasExplicitAssets =
-        Boolean(overrides?.skipAutoMatch) || elementIds.length > 0 || effectivePrivate.length > 0
-      const newRun = await api.createPageRun(activePage.id, prompt, elementIds, {
-        mode,
-        viewport_width: viewport.width,
-        viewport_height: viewport.height,
-        base_version: baseVer,
-        auto_match_elements: !hasExplicitAssets,
-        private_assets: effectivePrivate.map((pa) => ({
-          crop_hash: pa.crop_hash,
-          name: pa.name,
-          category: pa.category,
-          appearance_desc: pa.appearance_desc,
-          effect_desc: pa.effect_desc,
-          interaction_desc: pa.interaction_desc,
-          base_width: pa.base_width,
-          base_height: pa.base_height,
-          bbox_rel: pa.bbox_rel,
-        })),
-        reference_image_hash: isFlow ? null : effectiveRefHash,
-        reference_image_hashes: isFlow
+        isMasterGo || Boolean(overrides?.skipAutoMatch) || elementIds.length > 0 || effectivePrivate.length > 0
+      const newRun = await api.createPageRun(activePage.id, prompt, isMasterGo ? [] : elementIds, {
+        mode: isMasterGo ? 'create' : mode,
+        viewport_width: isMasterGo ? activeMasterGoBundle!.canvas_width : viewport.width,
+        viewport_height: isMasterGo ? activeMasterGoBundle!.canvas_height : viewport.height,
+        base_version: isMasterGo ? 0 : baseVer,
+        auto_match_elements: isMasterGo ? false : !hasExplicitAssets,
+        private_assets: isMasterGo
           ? []
-          : projectDesigns
-              .filter((d) => selectedDesignIds.includes(d.id))
-              .map((d) => d.image_hash),
+          : effectivePrivate.map((pa) => ({
+              crop_hash: pa.crop_hash,
+              name: pa.name,
+              category: pa.category,
+              appearance_desc: pa.appearance_desc,
+              effect_desc: pa.effect_desc,
+              interaction_desc: pa.interaction_desc,
+              base_width: pa.base_width,
+              base_height: pa.base_height,
+              bbox_rel: pa.bbox_rel,
+            })),
+        reference_image_hash: isFlow || isMasterGo ? null : effectiveRefHash,
+        reference_image_hashes:
+          isFlow || isMasterGo
+            ? []
+            : projectDesigns
+                .filter((d) => selectedDesignIds.includes(d.id))
+                .map((d) => d.image_hash),
         source_page_ids: isFlow ? selectedSourcePageIds : [],
-        target_components: selectedCanvasTargets,
+        target_components: isMasterGo ? [] : selectedCanvasTargets,
+        mastergo_bundle_id: isMasterGo ? activeMasterGoBundle!.id : null,
       })
       const runForDisplay =
         !isFlow && effectiveRefHash && !newRun.attached_elements.some((item) => item.source === 'reference_design')
@@ -786,6 +875,9 @@ export default function App() {
             }
           : newRun
       setPromptDraft('')
+      if (isMasterGo) {
+        setActiveMasterGoBundle(null)
+      }
       if (mode === 'redesign') {
         commitOverridesRef.current.delete(`${activePage.id}:1`)
       } else {
@@ -1118,6 +1210,7 @@ export default function App() {
               onSetBaseline={handleSetBaseline}
               onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
               onOpenImportHtml={() => setImportModalOpen(true)}
+              onOpenMasterGoModal={() => setMasterGoModalOpen(true)}
               onRepairRuntimeError={handleRepairRuntimeError}
               onVisualPatched={async (res) => {
                 setProjects((prev) => prev.map((p) => (p.id === res.project.id ? res.project : p)))
@@ -1239,6 +1332,17 @@ export default function App() {
               onVoiceError={(msg) => toast(msg, 'error')}
               pickForChatActive={pickForChatActive}
               onTogglePickForChat={() => setPickForChatActive((v) => !v)}
+              activeMasterGoBundle={activeMasterGoBundle}
+              recoverableMasterGoBundle={recoverableMasterGoBundle}
+              onClearMasterGoBundle={() => setActiveMasterGoBundle(null)}
+              onRecoverMasterGoBundle={(bundle) => {
+                setActiveMasterGoBundle(bundle)
+                applyAndPersistPageViewport(effectivePageId, bundle.canvas_width, bundle.canvas_height)
+                if (!promptDraft.trim() && bundle.prefill_prompt) {
+                  setPromptDraft(bundle.prefill_prompt)
+                }
+                toast(`已恢复 MasterGo 快照「${bundle.frame_name || bundle.layer_id}」`, 'success')
+              }}
             />
               </div>
             </>
@@ -1429,10 +1533,42 @@ export default function App() {
         onToast={toast}
       />
 
+      <MasterGoImportModal
+        open={masterGoModalOpen}
+        projectId={activeProjectId}
+        pageId={effectivePageId}
+        masterGoTokenConfigured={Boolean(byokStatus?.mastergo_token_configured)}
+        initialBundle={activeMasterGoBundle || recoverableMasterGoBundle}
+        onClose={() => setMasterGoModalOpen(false)}
+        onOpenSettings={() => {
+          setByokFocusSection('mastergo')
+          setByokModalOpen(true)
+        }}
+        onApplyBundleToChat={(bundle) => {
+          setActiveMasterGoBundle(bundle)
+          setRecoverableMasterGoBundle(bundle)
+          applyAndPersistPageViewport(effectivePageId, bundle.canvas_width, bundle.canvas_height)
+          setAttachedElements([])
+          setAttachedPrivateAssets([])
+          setSelectedCanvasTargets([])
+          setReferenceImage(null)
+          setSelectedDesignIds([])
+          if (bundle.prefill_prompt) {
+            setPromptDraft(bundle.prefill_prompt)
+          }
+          toast(`已将 MasterGo 快照「${bundle.frame_name || bundle.layer_id}」填入对话，请确认或补充业务说明后发送`, 'success')
+        }}
+        onToast={toast}
+      />
+
       <ApiKeyModal
         open={byokModalOpen}
         status={byokStatus}
-        onClose={() => setByokModalOpen(false)}
+        focusSection={byokFocusSection}
+        onClose={() => {
+          setByokModalOpen(false)
+          setByokFocusSection(null)
+        }}
         onUpdated={(next) => setByokStatus(next)}
       />
 

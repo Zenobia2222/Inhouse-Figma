@@ -1,0 +1,9 @@
+{
+  "name": "protoforge-mastergo-adapter",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pinned @mastergo/magic-mcp runtime adapter for ProtoForge Phase 5",
+  "dependencies": {
+    "@mastergo/magic-mcp": "0.2.26"
+  }
+}
