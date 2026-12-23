@@ -35,6 +35,7 @@ from app.crypto import encrypt_api_key, mask_api_key
 from app.database import async_session_factory, engine, init_db
 from app.main import app
 from app.models import UserSetting
+from app.harness import HarnessSettings
 from app.run_manager import determine_generation_mode
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
 from app.runners.cc_cli import _GEN_SECURITY_CONTRACT, _build_cc_prompt
@@ -264,7 +265,9 @@ async def test_m2_run_manager_dual_track_and_revert_note_integration():
                 return "11111111-2222-3333-4444-555555555555"
 
         runner = CapturingRunner()
-        with patch("app.run_manager.get_agent_runner", return_value=runner):
+        with patch("app.run_manager.get_agent_runner", return_value=runner), patch(
+            "app.run_manager.parse_harness", return_value=HarnessSettings(gen_v0_rsi_max_rounds=0)
+        ):
             r1 = await client.post(
                 f"/api/projects/{pid}/runs",
                 json={"prompt": "生成主框架", "element_ids": [], "reference_image_hashes": [designs[0]["image_hash"]]},

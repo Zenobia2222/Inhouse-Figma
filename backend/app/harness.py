@@ -6,10 +6,13 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from app.config import settings
+from app.crypto import decrypt_api_key
+from app.models import UserSetting
 
 # Tools a user may toggle for the Claude Code harness. Bash / Web tools are intentionally NOT offered.
 SAFE_CC_TOOLS = ("Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "LS", "TodoWrite")
 DEFAULT_CC_TOOLS = "Read,Write,Edit,Glob,Grep"
+DEFAULT_FIDELITY_TARGET = 85
 
 
 def _clean_url(v: str) -> str:
@@ -25,13 +28,17 @@ class HarnessSettings(BaseModel):
     """Per-user tunable harness for (A) Claude Code prototype generation and (B) design-draft deconstruction."""
 
     # --- A. Prototype generation (Claude Code CLI) ---
-    gen_max_output_tokens: int = Field(default=32768, ge=1024, le=128000)
+    gen_max_output_tokens: int = Field(default=128000, ge=1024, le=128000)
     gen_timeout_seconds: int = Field(default_factory=lambda: settings.run_timeout_seconds, ge=30, le=7200)
     gen_allowed_tools: str = DEFAULT_CC_TOOLS
     gen_file_layout: Literal["four_files", "single_file"] = "four_files"
     gen_early_stop: bool = True
     gen_thinking_tokens: int = Field(default=0, ge=0, le=64000)
     gen_small_model: str = Field(default="", max_length=120)
+    # V0 Visual RSI Constraint Loop: 0=off, 1=audit-only benchmark, 2..6=bounded visual refinement
+    gen_v0_rsi_max_rounds: int = Field(default=3, ge=0, le=6)
+    # Target composite fidelity score (0-100%) required for early convergence
+    gen_v0_rsi_target_score: int = Field(default=DEFAULT_FIDELITY_TARGET, ge=70, le=99)
     # Full replacement for the editable guidance-rules portion of the generation prompt
     # (anti-truncation file layout + asset-priority + viewport fidelity rules). Empty string
     # means "use the backend default" (see `_default_gen_rules_prompt` in runners/cc_cli.py).
@@ -88,3 +95,30 @@ def merge_harness(existing: HarnessSettings, patch: dict[str, Any]) -> HarnessSe
 
 def clean_gateway_url(v: Optional[str]) -> str:
     return _clean_url(v or "")
+
+
+def resolve_deconstruct(row: Optional[UserSetting], harness: HarnessSettings, main_key: str) -> tuple[str, str, str]:
+    user_model = row.deconstruct_model if row and row.deconstruct_model else None
+    model_id = (
+        user_model
+        or settings.deconstruct_model_id
+        or (row.preferred_model if row and row.preferred_model else None)
+        or settings.locked_model_id
+        or "claude-sonnet-4-6"
+    ).strip()
+    key = ""
+    if row and row.deconstruct_api_key_encrypted:
+        try:
+            key = decrypt_api_key(row.deconstruct_api_key_encrypted)
+        except ValueError:
+            key = ""
+    if (
+        not key
+        and settings.deconstruct_api_key
+        and not user_model
+        and settings.deconstruct_model_id
+        and model_id == settings.deconstruct_model_id.strip()
+    ):
+        key = settings.deconstruct_api_key
+    gateway = harness.dc_gateway_base_url or clean_gateway_url(row.gateway_base_url if row else None) or settings.llm_gateway_base_url
+    return model_id, (key or main_key).strip(), gateway

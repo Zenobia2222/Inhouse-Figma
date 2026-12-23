@@ -30,6 +30,7 @@ import {
   type RuntimeConfig,
   type SelectedCanvasTarget,
   type SharedElement,
+  type SharedPlacement,
   type ShellTheme,
   type UserApiKeyStatus,
   type UserInfo,
@@ -176,7 +177,17 @@ export default function App() {
     hash: string
     url: string
     linkedIds: string[]
+    placements: SharedPlacement[]
   } | null>(null)
+  const updateSharedSelection = (selected: SharedElement[]) => {
+    const ids = new Set(selected.map(item => item.id))
+    setAttachedElements(selected)
+    setReferenceImage(current => current && ({
+      ...current,
+      linkedIds: current.linkedIds.filter(id => ids.has(id)),
+      placements: current.placements.filter(item => ids.has(item.element_id)),
+    }))
+  }
   const [projectDesigns, setProjectDesigns] = useState<ProjectDesign[]>([])
   const [uploadingDesigns, setUploadingDesigns] = useState(false)
   const [sseState, setSseState] = useState<'idle' | 'connected' | 'reconnecting'>('idle')
@@ -840,12 +851,16 @@ export default function App() {
           ? overrides.referenceImageHash ?? null
           : referenceImage?.hash ?? null
       const isMasterGo = Boolean(activeMasterGoBundle && !isFlow)
+      const usePngCanvas = !isFlow && !isMasterGo && Boolean(effectiveRefHash || effectivePrivate.length)
+      const runViewport = isMasterGo
+        ? { width: activeMasterGoBundle!.canvas_width, height: activeMasterGoBundle!.canvas_height }
+        : usePngCanvas ? VIEWPORT_PRESETS[0] : viewport
       const hasExplicitAssets =
         isMasterGo || Boolean(overrides?.skipAutoMatch) || elementIds.length > 0 || effectivePrivate.length > 0
       const newRun = await api.createPageRun(activePage.id, prompt, isMasterGo ? [] : elementIds, {
         mode: isMasterGo ? 'create' : mode,
-        viewport_width: isMasterGo ? activeMasterGoBundle!.canvas_width : viewport.width,
-        viewport_height: isMasterGo ? activeMasterGoBundle!.canvas_height : viewport.height,
+        viewport_width: runViewport.width,
+        viewport_height: runViewport.height,
         base_version: isMasterGo ? 0 : baseVer,
         auto_match_elements: !hasExplicitAssets,
         private_assets: isMasterGo
@@ -860,7 +875,11 @@ export default function App() {
               base_width: pa.base_width,
               base_height: pa.base_height,
               bbox_rel: pa.bbox_rel,
+              element_kind: pa.element_kind,
             })),
+        shared_placements: usePngCanvas && referenceImage && effectiveRefHash === referenceImage.hash
+          ? referenceImage.placements.filter(item => elementIds.includes(item.element_id))
+          : [],
         reference_image_hash: isFlow || isMasterGo ? null : effectiveRefHash,
         source_page_ids: isFlow ? selectedSourcePageIds : [],
         target_components: isMasterGo ? [] : selectedCanvasTargets,
@@ -886,6 +905,7 @@ export default function App() {
             }
           : newRun
       setPromptDraft('')
+      if (usePngCanvas) applyAndPersistPageViewport(activePage.id, runViewport.width, runViewport.height)
       if (isMasterGo) {
         setActiveMasterGoBundle(null)
       }
@@ -962,7 +982,7 @@ export default function App() {
       setAttachedElements(items => items.filter(item => !linked.has(item.id)))
       setAttachedPrivateAssets([])
     }
-    setReferenceImage({ designId, hash: design.image_hash, url: design.image_url, linkedIds: [] })
+    setReferenceImage({ designId, hash: design.image_hash, url: design.image_url, linkedIds: [], placements: [] })
   }
 
   const handleRenameProjectDesign = async (designId: string, name: string) => {
@@ -1319,6 +1339,8 @@ export default function App() {
                   sseState={sseState}
                   promptDraft={promptDraft}
                   attachedElements={attachedElements}
+                  placementCounts={referenceImage?.placements.reduce((counts, item) =>
+                    counts.set(item.element_id, (counts.get(item.element_id) ?? 0) + 1), new Map<string, number>())}
                   attachedPrivateAssets={attachedPrivateAssets}
                   selectedCanvasTargets={selectedCanvasTargets}
                   onGenerateSfsFromSelection={showLegacySfs ? setSfsTargets : undefined}
@@ -1332,7 +1354,7 @@ export default function App() {
                   onDeleteProjectDesign={handleDeleteProjectDesign}
                   onPromptDraftChange={setPromptDraft}
                   onRemoveAttachedElement={(id) =>
-                    setAttachedElements((prev) => prev.filter((e) => e.id !== id))
+                    updateSharedSelection(attachedElements.filter(item => item.id !== id))
                   }
                   onRemovePrivateAsset={(cropHash) =>
                     setAttachedPrivateAssets((prev) => prev.filter((x) => x.crop_hash !== cropHash))
@@ -1513,7 +1535,7 @@ export default function App() {
           setElementModalMode(null)
           refreshSharedElements()
         }}
-        onConfirmPick={(picked) => setAttachedElements(picked)}
+        onConfirmPick={updateSharedSelection}
         onOpenDeconstruct={() => {
           setElementModalMode(null)
           setDeconstructModalOpen(true)
@@ -1522,6 +1544,7 @@ export default function App() {
       />
 
       <DesignDeconstructModal
+        key={effectivePageId}
         open={deconstructModalOpen}
         projectId={activeProjectId}
         sharedElements={sharedElements}
@@ -1529,6 +1552,7 @@ export default function App() {
         onBringToChat={({
           privateAssets,
           sharedElements: linked,
+          sharedPlacements,
           referenceImageHash,
           referenceImageUrl,
         }) => {
@@ -1539,7 +1563,7 @@ export default function App() {
           const additions = linked.filter(item => !libraryIds.has(item.id))
           setAttachedElements([...retained, ...additions])
           setPromptDraft(loadV0DirectPrompt())
-          setReferenceImage({ hash: referenceImageHash, url: referenceImageUrl, linkedIds: additions.map(item => item.id) })
+          setReferenceImage({ hash: referenceImageHash, url: referenceImageUrl, linkedIds: additions.map(item => item.id), placements: sharedPlacements })
           const countText =
             privateAssets.length > 0 || linked.length > 0
               ? `已带入 ${privateAssets.length} 个私有图元${linked.length ? ` + ${linked.length} 个共享图元` : ''}及设计稿至对话`

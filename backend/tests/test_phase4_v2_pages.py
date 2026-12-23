@@ -25,6 +25,7 @@ from sqlalchemy import select
 
 from app.database import _migrate_legacy_projects_to_pages, async_session_factory, init_db
 from app.main import app
+from app.harness import HarnessSettings
 from app.models import Project, ProjectDesign, ProjectPage, ProjectVersion, Run
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
 from app.runners.cc_cli import _build_cc_prompt
@@ -341,7 +342,9 @@ async def test_design_pool_single_reference_retry_and_revision():
                 )
                 return "screen-session"
 
-        with patch("app.run_manager.get_agent_runner", return_value=ScreenRunner()):
+        with patch("app.run_manager.get_agent_runner", return_value=ScreenRunner()), patch(
+            "app.run_manager.parse_harness", return_value=HarnessSettings(gen_v0_rsi_max_rounds=0)
+        ):
             initial = await client.post(runs, json={"prompt": "还原", "reference_image_hashes": [first]})
             assert initial.status_code == 202
             assert (await _wait_page_run(client, screen))[-1]["status"] == "success"

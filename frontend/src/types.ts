@@ -12,6 +12,8 @@ export interface HarnessSettings {
   gen_early_stop: boolean
   gen_thinking_tokens: number
   gen_small_model: string
+  gen_v0_rsi_max_rounds?: number
+  gen_v0_rsi_target_score?: number
   gen_extra_prompt: string
   dc_gateway_base_url: string
   dc_extra_prompt: string
@@ -201,6 +203,15 @@ export interface SelectedCanvasTarget {
 
 export type ElementKind = 'control' | 'texture'
 
+export interface SharedPlacement {
+  appearance_desc?: string
+  effect_desc?: string
+  instance_id: string
+  element_id: string
+  element_kind: ElementKind
+  bbox_rel: BBoxRel
+}
+
 export interface SharedElement {
   id: string
   name: string
@@ -237,6 +248,7 @@ export type CardType = 'thinking' | 'read' | 'edit' | 'validate'
 export type CardStatus = 'running' | 'success' | 'error'
 
 export interface StandardTraceEvent {
+  rsi_stage?: string | null
   run_id: string
   seq: number
   card_type: CardType
@@ -334,6 +346,9 @@ export interface PrivateAssetIn {
 }
 
 export interface AttachedElementSnapshot {
+  viewport_width?: number | null
+  viewport_height?: number | null
+  instance_id?: string | null
   element_id: string
   source?: 'shared' | 'private_crop' | 'canvas_target' | 'reference_design'
   name: string

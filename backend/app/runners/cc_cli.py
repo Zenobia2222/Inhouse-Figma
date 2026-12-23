@@ -32,6 +32,19 @@ def _is_design_reconstruction_ctx(ctx: AgentRunContext) -> bool:
     return bool(has_any_ref or any(e.get("source") == "private_crop" for e in manifest_elements))
 
 
+def _is_v0_static_reconstruction(ctx: AgentRunContext) -> bool:
+    """True when rebuilding V0/V1 from a design draft (supports create, redesign, and auto on empty baseline)."""
+    return (
+        ctx.task_kind != "sfs"
+        and not ctx.mastergo_bundle_id
+        and ctx.baseline_version == 0
+        and ctx.mode in ("create", "redesign", "auto")
+        and _is_design_reconstruction_ctx(ctx)
+        and ctx.page_type != "flow"
+        and ctx.generation_mode != "multi_screen"
+    )
+
+
 def _default_gen_rules_prompt(
     *,
     file_layout: str = "four_files",
@@ -56,7 +69,7 @@ def _default_gen_rules_prompt(
         "   - 仅当没有对应图片素材时，医学影像与复杂图表才用 `<canvas>` 2D API 程序化渲染，禁止手写超长原始 SVG 路径。\n"
         "2. 【图元对象语义标记】无论是写在静态 `index.html` 中，还是由 JS 动态渲染的卡片/模块/按钮，请在各主要业务组件的最外层 DOM 元素上标注 `data-pf-component=\"精确组件语义名\"`，且不要在可点选的视觉图元上写死 `pointer-events: none`，以便画布可视化选中与拖拽。\n"
         "   - **【控件业务逻辑标注 `data-pf-logic`】** 在页面中的主要交互控件（`<button>`、`<input>`、`<textarea>`、`<select>` 及 `[data-pf-role=\"button\"]` / `[data-pf-role=\"textbox\"]`）上标注简洁中文属性 `data-pf-logic=\"...\"`：多条逻辑用 ` | ` 分隔，每条采用 `触发态: 简明业务规则`（按钮常用：`点击`、`双击`、`长按`、`悬停`、`禁用态`、`条件`；文本框常用：`输入`、`回车`、`失焦`、`校验`、`联动`）。**只记录实际实现或明确定义的业务逻辑，严禁为凑字数编造无意义状态（如纯 CSS hover 变色或“长按: 无”）**；迭代修改已有控件交互时必须同步更新其 `data-pf-logic`。\n"
-        "3. 【1:1 保真与交互边界】挂载了设计稿原图时，**严格 1:1 忠实原稿的全部中文/数字文案、分区比例、字号字重、间距圆角与配色光影，严禁脑补或删减原稿中不存在的字段、参数表或水印**；交互范围严格以【用户需求】为准（若需求聚焦静态 1:1 视觉还原，则保留真实语义化按钮与轻量 `:hover` 视觉反馈即可，不要擅自编写靠猜的点击跳转或复杂 JS 状态机；若需求明确要求交互，则确保可真实点击且无 JS 运行时报错）。无设计稿原图时，使用真实中文业务数据与完整可点击交互。\n"
+        "3. 【1:1 保真与交互边界】挂载了设计稿原图时，**严格 1:1 忠实原稿的全部中文/数字文案、分区比例、字号字重、间距圆角与配色光影，严禁脑补或删减原稿中不存在的字段、参数表或水印**；交互范围严格以【用户需求】为准（若需求聚焦静态 1:1 视觉还原，则保留真实语义化按钮与轻量 `:hover`、`:active` 原位反馈，不加弹窗，不要擅自编写靠猜的点击跳转或复杂 JS 状态机；若需求明确要求交互，则确保可真实点击且无 JS 运行时报错）。无设计稿原图时，使用真实中文业务数据与完整可点击交互。\n"
         "4. 【严格离线零外链】禁止任何 `http://`、`https://` 或 `//` 外部脚本、样式、字体或图片链接；禁止留下占位符。"
     )
 
@@ -69,16 +82,22 @@ def _build_runtime_execution_spec(
     viewport_width: int,
     viewport_height: int,
     is_design_reconstruction: bool,
+    is_v0_static: bool = False,
 ) -> str:
     """Dynamic per-run execution constraints (never overridden by user's editable `extra_prompt`)."""
     lines: list[str] = [
         "【运行时执行骨架（由系统按本轮参数自动注入）】",
-        f"1. **目标逻辑视口**：`{viewport_width}×{viewport_height}`，请严格匹配该宽高比与视口尺寸，确保主画面在目标视口下排版完整、无意外溢出遮挡。",
+        f"1. **目标逻辑视口**：严格锁定 `{viewport_width}×{viewport_height}`（在 CSS 中明确设置 `html, body {{ width: {viewport_width}px; height: {viewport_height}px; margin: 0; overflow: hidden; }}`，严禁出现横向或纵向滚动条溢出）。",
     ]
     if is_multi_screen:
         files_phrase = "`index.html`、`styles.css`、`state.js`、`views/*.js`、`modals/*.js`、`app.js`"
         lines.append(
             "2. **文件组织**：本轮处于多屏模块化模式，严格遵循下方【多屏模块化架构契约】的文件结构落盘。"
+        )
+    elif is_v0_static:
+        files_phrase = "`styles.css`、`index.html`"
+        lines.append(
+            "2. **文件组织（V0 静态还原专用轨道）**：**仅创建 `styles.css` 和 `index.html` 两个静态文件**（严禁编写 `data.js` / `app.js` 或用 JS 模板字符串拼接整页 DOM！），把全部页面结构与真实中文文案直接写在 `index.html`，全部精确样式写在 `styles.css`，宿主会自动内联打包为 100% 离线单文件 HTML。"
         )
     elif file_layout == "single_file":
         files_phrase = "`index.html`"
@@ -138,16 +157,71 @@ _MULTI_SCREEN_RUNTIME_PROTOCOL = (
 )
 
 
+def _texture_overview(ctx: AgentRunContext) -> str:
+    """Pack PNG previews for inspection only. Keep the export assets and boxes intact."""
+    from PIL import Image, ImageDraw
+    root = ctx.project_dir.resolve()
+    seen = set()
+    files = []
+    for item in (ctx.elements_manifest or {}).get("elements") or []:
+        if item.get("element_kind") != "texture":
+            continue
+        digest = item.get("image_hash", "")
+        if not re.fullmatch("[0-9a-f]{64}", str(digest)) or digest in seen:
+            continue
+        if str(item.get("file_ext") or "png").lower() != "png":
+            continue
+        local = item.get("local_image_path") or item.get("local_path") or f".context/elements/{digest}.png"
+        path = (root / local).resolve()
+        if path.is_relative_to(root) and path.is_file() and path.name == f"{digest}.png":
+            files.append((digest, path))
+            seen.add(digest)
+    if not 3 <= len(files) <= 24:
+        return ""
+    dest = root / ".context" / "textures_preview.jpg"
+    cols = min(4, len(files))
+    sheet = Image.new("RGB", (cols*300, ((len(files)+cols-1)//cols)*208), "#252933")
+    pen = ImageDraw.Draw(sheet)
+    for i, (digest, path) in enumerate(files):
+        x, y = (i%cols)*300, (i//cols)*208
+        pen.rectangle((x+3,y+3,x+296,y+181),fill="#677182")
+        with Image.open(path) as image:
+            width, height = image.size
+            image.thumbnail((288,174), Image.Resampling.LANCZOS)
+            tile = image.convert("RGBA")
+            sheet.paste(tile, (x+(300-tile.width)//2, y+(184-tile.height)//2), tile)
+        pen.text((x+8,y+185),f"{digest[:12]}   {width} x {height}",fill="white")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(dest, quality=91)
+    return ".context/textures_preview.jpg"
+
+
 def _build_cc_prompt(ctx: AgentRunContext) -> str:
     manifest = ctx.elements_manifest or {}
+    fit = manifest.get("canvas_fit")
+    placement = ""
+    if fit and fit["source"] != [ctx.viewport_width, ctx.viewport_height]:
+        x, y, right, bottom = fit["content_box"]
+        placement = (
+            f"画布固定 {ctx.viewport_width}×{ctx.viewport_height}，原稿已按 {fit['scale']:.8g} 倍等比居中。"
+            f"内容区左上角 ({x},{y})，宽高 {right-x}×{bottom-y}，内容区之外留纯黑色 #000。"
+            "整张参考图、标尺、位置百分比和目标像素框已按画布换算，不要再缩放或叠加偏移。"
+            "用同一比例处理字形、间距和素材，禁止拉伸或裁掉原稿。"
+        )
+    if ctx.prompt_override and ctx.prompt_override.strip():
+        return ctx.prompt_override.strip() + ("\n" + placement if placement else "")
+
     manifest_elements = manifest.get("elements") or []
     manifest_refs = manifest.get("reference_images") or []
     has_any_ref = bool(manifest_refs or manifest.get("reference_image_path"))
     is_flow = ctx.page_type == "flow"
     is_multi_screen = (ctx.generation_mode == "multi_screen") or is_flow
+    is_v0_static = _is_v0_static_reconstruction(ctx)
 
     if is_multi_screen:
         files_phrase = "`index.html`、`styles.css`、`state.js`、`views/*.js`、`modals/*.js`、`app.js`"
+    elif is_v0_static:
+        files_phrase = "`styles.css`、`index.html`"
     elif ctx.file_layout == "single_file":
         files_phrase = "`index.html`"
     else:
@@ -165,6 +239,7 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
         viewport_width=ctx.viewport_width,
         viewport_height=ctx.viewport_height,
         is_design_reconstruction=is_design_reconstruction,
+        is_v0_static=is_v0_static,
     )
     parts: list[str] = [rules_prompt + "\n\n" + runtime_spec + "\n\n" + _GEN_SECURITY_CONTRACT]
 
@@ -216,8 +291,17 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
     if ctx.pending_revert_note:
         parts.append(f"【基线回退提示】\n{ctx.pending_revert_note}")
 
+    if placement:
+        parts.append(placement)
     if is_flow and not ctx.baseline_version:
         parts.append("【本轮模式：首次联调组装】基于已挂载的源页面搭建联调外壳，保留页面设计，只补充所需的导航与状态联动。")
+    elif is_v0_static:
+        parts.append(
+            f"【本轮模式：V0 静态 1:1 高保真视觉还原】严禁「重新设计」或按个人审美自由发挥！\n"
+            f"- 锁定 `{ctx.viewport_width}×{ctx.viewport_height}` 画布，**仅创建 `styles.css` 与 `index.html`**（禁止编写 `data.js` / `app.js` 或复杂交互状态机）。\n"
+            f"- 严格按照下方【确定性色板与分区骨架】和图元清单中的 `原图相对位置 (left/top/w/h %)` / `目标像素框 (bbox_px)` 1:1 对齐所有分区、底色、渐变、字号字重、中文文案与 `[贴图]` 资产。\n"
+            f"- 字体与字重保真：默认使用 `\"Microsoft YaHei UI\", \"Microsoft YaHei\", \"PingFang SC\", \"Noto Sans CJK SC\", Arial, sans-serif` 并开启 `-webkit-font-smoothing: antialiased`；严格对齐原稿字重层级（正文 400、小标题/按钮 500–600、仅主视觉标题 600–700，严禁通篇过度加粗导致字宽偏移）。"
+        )
     elif not is_flow and ctx.mode in ("create", "redesign"):
         parts.append(f"【本轮模式：重新设计】请从零重构整体视觉布局与交互架构，直接覆盖写入上述文件（{files_phrase}）。")
     elif is_multi_screen and ctx.baseline_version > 0 and ctx.has_modular_src:
@@ -238,6 +322,12 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
     else:
         parts.append(f"【本轮模式：增量迭代】若当前目录已有代码文件，请先 `Read` 再用 `Edit` 做精准局部修改；若为空项目则按 {files_phrase} 结构创建。")
 
+    overview = ""
+    if is_v0_static and has_any_ref:
+        try:
+            overview = _texture_overview(ctx)
+        except (OSError, ValueError):
+            pass
     if manifest_elements or has_any_ref:
         header_lines: list[str] = []
         if manifest_refs:
@@ -263,6 +353,10 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             header_lines.append(
                 f"- **设计稿整图参考**: `{manifest['reference_image_path']}`（请先用 `Read` 查看整图，严格还原整体分区比例、光晕配色与层级关系）"
             )
+        if manifest.get("reference_ruler_path"):
+            header_lines.append(
+                f"- **像素坐标标尺参考图**: `{manifest['reference_ruler_path']}`（标有 100px/200px 精确标尺刻度，**强烈建议用 `Read` 查看以读取顶栏高度、分栏宽度、卡片与按钮的精确 px 坐标，消除肉眼估算偏移**）"
+            )
         if has_any_ref:
             header_lines.append(
                 "- **【FIXED_REFERENCE_IMAGE: DESIGN_DRAFT_ORIGINAL】**: `.context/elements/reference_design.png` 是本轮唯一设计稿原图输入；"
@@ -278,7 +372,51 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
                 f"边缘/区域采样色仅供参考（若采样点落在影像/弹窗/卡片上请以整图实际底色为准）: "
                 f"顶部 `{pal.get('top_bg')}`, 左上 `{pal.get('top_left_bg')}`, 中部 `{pal.get('mid_bg')}`, 底部 `{pal.get('bottom_bg')}`"
             )
+        dspec = manifest.get("design_spec")
+        if isinstance(dspec, dict) and dspec:
+            dom_pal = ", ".join(f"`{c['hex']}`({c['pct']}%)" for c in (dspec.get("dominant_palette") or [])[:6])
+            acc_pal = ", ".join(f"`{c['hex']}`({c['pct']}%)" for c in (dspec.get("accent_palette") or [])[:5])
+            bands = dspec.get("structural_bands") or {}
+            band_bits = []
+            if bands.get("estimated_top_bar_height_px"):
+                band_bits.append(f"顶栏高约 {bands['estimated_top_bar_height_px']}px（主色 `{bands.get('top_strip_hex')}`）")
+            if bands.get("estimated_bottom_bar_height_px"):
+                band_bits.append(f"底栏高约 {bands['estimated_bottom_bar_height_px']}px（主色 `{bands.get('bottom_strip_hex')}`）")
+            if bands.get("estimated_left_panel_width_px"):
+                band_bits.append(f"左侧栏宽约 {bands['estimated_left_panel_width_px']}px（主色 `{bands.get('left_strip_hex')}`）")
+            if bands.get("estimated_right_panel_width_px"):
+                band_bits.append(f"右侧栏宽约 {bands['estimated_right_panel_width_px']}px（主色 `{bands.get('right_strip_hex')}`）")
+            win_box = bands.get("detected_main_window_px")
+            if isinstance(win_box, dict):
+                band_bits.append(
+                    f"主前景窗口框约 x={win_box['x']}px, y={win_box['y']}px, w={win_box['w']}px, h={win_box['h']}px"
+                )
+            if dom_pal:
+                header_lines.append(f"- **【确定性提取主色板（按面积占比）】**: {dom_pal}")
+            if acc_pal:
+                header_lines.append(f"- **【确定性提取高亮强调色】**: {acc_pal}")
+            if band_bits:
+                header_lines.append(f"- **【确定性分区结构估算（基于 {ctx.viewport_width}×{ctx.viewport_height}）】**: {'；'.join(band_bits)}")
+            if dspec.get("coarse_color_grid_3x4"):
+                grid_str = " / ".join(dspec["coarse_color_grid_3x4"])
+                header_lines.append(f"- **【3行×4列空间底色采样】**: {grid_str}")
+            cv_bp = dspec.get("cv_blueprint")
+            if isinstance(cv_bp, dict) and cv_bp:
+                try:
+                    from app.rendering.cv_inspector import format_cv_blueprint_for_prompt
 
+                    bp_text = format_cv_blueprint_for_prompt(cv_bp)
+                    if bp_text:
+                        header_lines.append(bp_text)
+                except Exception:
+                    pass
+
+        # A catalog ID may appear repeatedly with different instance bounds.
+        spec_by_eid = {}
+        if isinstance(dspec, dict):
+            for es in dspec.get("element_specs") or []:
+                if isinstance(es, dict):
+                    spec_by_eid.setdefault(str(es.get("element_id") or ""), []).append(es)
         elem_lines: list[str] = list(header_lines)
         for item in manifest_elements:
             ext = str(item.get("file_ext") or "png").lower()
@@ -292,12 +430,19 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             if item.get("interaction_desc"):
                 extra_bits.append(f"交互: {item['interaction_desc']}")
             if item.get("base_width") and item.get("base_height"):
-                extra_bits.append(f"基准Size: {item['base_width']}×{item['base_height']}px")
+                extra_bits.append(f"素材原始尺寸: {item['base_width']}×{item['base_height']}px")
             bbox_rel = item.get("bbox_rel")
             if isinstance(bbox_rel, dict):
                 extra_bits.append(
                     f"原图相对位置: left {bbox_rel.get('x_pct')}%, top {bbox_rel.get('y_pct')}%, "
                     f"w {bbox_rel.get('w_pct')}%, h {bbox_rel.get('h_pct')}%"
+                )
+            specs = spec_by_eid.get(str(item.get("element_id") or ""))
+            es = specs.pop(0) if specs and isinstance(bbox_rel, dict) else None
+            if es and isinstance(es.get("bbox_px"), dict):
+                bp = es["bbox_px"]
+                extra_bits.append(
+                    f"目标像素框({ctx.viewport_width}×{ctx.viewport_height}): x={bp['x']}px, y={bp['y']}px, w={bp['w']}px, h={bp['h']}px | 采样色 fill={es.get('fill_hex')} border={es.get('border_hex')}"
                 )
             extra_text = f" | {' ; '.join(extra_bits)}" if extra_bits else ""
             raw_kind = str(item.get("element_kind") or "").strip().lower()
@@ -307,21 +452,39 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
                 elem_kind = "texture"
             else:
                 elem_kind = "control"
-            if elem_kind == "texture":
+            if elem_kind == "texture" and overview and ext == "png":
+                # One path per placement. Never merge multiple instances of the same image.
+                elem_lines.append(
+                    f"- [贴图] {item.get('name')} {item.get('description') or ''}{extra_text} | `{export_path}`"
+                )
+            elif elem_kind == "texture":
                 svg_hint = "（仅允许 `<img src>` 引用，严禁复制 SVG 源码）" if ext == "svg" else ""
                 elem_lines.append(
                     f"- [贴图] 图元「{item.get('name')}」({item.get('category')}, {item.get('source', 'shared')}, .{ext}): {item.get('description')}{extra_text} "
                     f"| 本地快照: `{local_rel}` | 引用方式: `<img src=\"{export_path}\">`（务必标注 `data-pf-role=\"texture\"`，如 `<img src=\"{export_path}\" data-pf-role=\"texture\" alt=\"{item.get('name')}\">`，静态视觉贴图必须原样嵌入，严禁重画）{svg_hint}"
                 )
             else:
-                elem_lines.append(
-                    f"- [控件] 图元「{item.get('name')}」({item.get('category')}, {item.get('source', 'shared')}, .{ext}): {item.get('description')}{extra_text} "
-                    f"| 局部外观参考图: `{local_rel}` | **要求：禁止用 `<img>` 贴死图，请参考局部缩略图外观与基准尺寸，编写真实可交互 HTML 控件（如 `<button data-pf-role=\"button\">`、`<input data-pf-role=\"textbox\">`、`<select>` 等）**"
-                )
+                if is_v0_static:
+                    elem_lines.append(
+                        f"- [控件] 图元「{item.get('name')}」({item.get('category')}, {item.get('source', 'shared')}): {item.get('description')}{extra_text} "
+                        f"| **要求：禁止用 `<img>` 贴死图，直接对照整图原稿与上述坐标/采样色编写真实可交互 HTML 控件（如 `<button data-pf-role=\"button\">`、`<input data-pf-role=\"textbox\">`、`<select>` 等），无需单独 `Read` 局部裁剪图**"
+                    )
+                else:
+                    elem_lines.append(
+                        f"- [控件] 图元「{item.get('name')}」({item.get('category')}, {item.get('source', 'shared')}, .{ext}): {item.get('description')}{extra_text} "
+                        f"| 局部外观参考图: `{local_rel}` | **要求：禁止用 `<img>` 贴死图，请参考局部缩略图外观与基准尺寸，编写真实可交互 HTML 控件（如 `<button data-pf-role=\"button\">`、`<input data-pf-role=\"textbox\">`、`<select>` 等）**"
+                    )
+        read_tail = (
+            "\n请先用 `Read` 查看整张设计稿原图（及按需查看 `[贴图]` 快照，**不要浪费轮次逐个 `Read` `[控件]` 局部图**），"
+            "严格区分 `[贴图]`（100% 使用 `<img src=\"./assets/<hash>.<ext>\" data-pf-role=\"texture\">` 按目标像素框原样嵌入，遗漏将被校验拦截）"
+            "与 `[控件]`（禁止贴死图，必须编写真实可交互 HTML 控件并标注 `data-pf-component`、`data-pf-role` 与 `data-pf-logic`）。"
+            if is_v0_static
+            else "\n请务必用 `Read` 查看上述图片快照，严格区分 `[贴图]`（必须使用 `<img src=\"./assets/<hash>.<ext>\" data-pf-role=\"texture\">` 原样嵌入）与 `[控件]`（禁止贴死图，必须编写真实可交互 HTML 控件并标注 `data-pf-role`）。"
+        )
         parts.append(
             "【本轮挂载的参考设计稿与共享视觉图元】\n"
             + "\n".join(elem_lines)
-            + "\n请务必用 `Read` 查看上述图片快照，严格区分 `[贴图]`（必须使用 `<img src=\"./assets/<hash>.<ext>\" data-pf-role=\"texture\">` 原样嵌入）与 `[控件]`（禁止贴死图，必须编写真实可交互 HTML 控件并标注 `data-pf-role`）。"
+            + read_tail
         )
 
     if ctx.target_components:
@@ -374,6 +537,15 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             "装饰性光效/背景层必须加 `pointer-events: none` 以确保底层交互控件可被定义模式正常选中与点击。"
         )
 
+    if is_v0_static and has_any_ref:
+        guide = (
+            f"一次并排 Read 原稿与贴图索引 `{overview}`（灰底仅预览，按文件名前缀匹配，禁止嵌入索引）。"
+            "文件路径、尺寸和绑定均在本消息中，不必重新检索目录或清单。仅在索引不足以辨别细节时读取有歧义的单个素材。"
+            if overview else "一次读取原稿和必要的素材。"
+        )
+        parts.append(guide + "清单已给出坐标和导出路径。核对原稿后直接写完整 HTML，再写 CSS，避免反复估算已标定尺寸。"
+                     "若效果提供了变换前的绘制框和变换，直接使用该组合。目标像素框用于核对可见范围，不要再缩放两次。图层顺序、渐隐、混合与裁剪以原图为准。保留素材长宽比和透明边距。"
+                     "同一组可选择项目逐项使用语义按钮，装饰和只读信息保持展示。首屏不加提示框。")
     parts.append(f"【用户需求】\n{ctx.prompt}")
     return "\n\n".join(parts)
 
@@ -438,11 +610,20 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
             "ANTHROPIC_API_KEY": ctx.api_key,
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             # Per-user harness: single-step output ceiling, optional thinking budget and background/small model
-            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(max(1024, min(int(ctx.max_tokens or 32768), 128000))),
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(max(1024, min(int(ctx.max_tokens or 128000), 128000))),
             # Claude Code uses a "small fast model" for background tasks; non-Anthropic gateways need it pinned
             "ANTHROPIC_SMALL_FAST_MODEL": (ctx.small_model or ctx.model_name),
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": (ctx.small_model or ctx.model_name),
         }
+        if (ctx.model_name == "deepseek-flash" and _is_v0_static_reconstruction(ctx)
+                and ctx.prompt_override and not ctx.thinking_tokens):
+            if (ctx.refine_baseline and ctx.session_id and
+                    not env.get("CLAUDE_CODE_EFFORT_LEVEL") and not env.get("CLAUDE_CODE_EXTRA_BODY")):
+                # A verified render and concrete review are present. If the platform rolls
+                # back and resets the session, aim for a fresh review at low effort.
+                env["CLAUDE_CODE_EXTRA_BODY"] = '{"thinking":{"type":"disabled"}}'
+            else:
+                env.setdefault("CLAUDE_CODE_EFFORT_LEVEL", "low")
         if int(ctx.thinking_tokens or 0) > 0:
             env["MAX_THINKING_TOKENS"] = str(int(ctx.thinking_tokens))
 
@@ -476,6 +657,8 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
         write_edit_count = 0
         max_write_edits = None if ctx.page_type == "flow" else (22 if ctx.generation_mode == "multi_screen" else 10)
         early_converged = False
+        confirm_edits = _is_v0_static_reconstruction(ctx)
+        pending_edits: set[str] = set()
 
         async def _consume_stdout() -> None:
             nonlocal new_session_id, result_error_msg, write_edit_count, early_converged
@@ -541,30 +724,21 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
                                 detail,
                                 elapsed,
                             )
-                            if card == "edit":
+                            if confirm_edits:
+                                if tname in ("Write", "Edit", "MultiEdit") and block.get("id"):
+                                    pending_edits.add(block["id"])
+                            elif card == "edit":
                                 write_edit_count += 1
-                            idx_path = ctx.project_dir / "index.html"
-                            if (
-                                ctx.early_stop
-                                and ctx.task_kind != "sfs"
-                                and max_write_edits is not None
-                                and write_edit_count >= max_write_edits
-                                and idx_path.exists()
-                                and idx_path.stat().st_size > 200
-                            ):
-                                early_converged = True
-                                await emit(
-                                    "thinking",
-                                    "success",
-                                    "检测到多余微调循环，已安全收敛进入验收",
-                                    "工作区核心文件已落盘，提前终止重复编辑并进入 PF-003 打包与验收。",
-                                    elapsed,
-                                )
-                                try:
-                                    proc.terminate()
-                                except ProcessLookupError:
-                                    pass
-                                return
+                elif etype == "user" and confirm_edits:
+                    # Tool requests are emitted before the CLI touches the filesystem.
+                    for result in event.get("message", {}).get("content") or []:
+                        if not isinstance(result, dict) or result.get("type") != "tool_result":
+                            continue
+                        key = result.get("tool_use_id")
+                        if key in pending_edits:
+                            pending_edits.remove(key)
+                            if not result.get("is_error"):
+                                write_edit_count += 1
 
                 elif etype == "result":
                     is_err = bool(event.get("is_error"))
@@ -581,6 +755,19 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
                         res_text or "已完成代码编写，即将自动内联打包并执行 PF-003 验收。",
                         elapsed,
                     )
+
+                if (ctx.early_stop and ctx.task_kind != "sfs" and max_write_edits is not None
+                        and write_edit_count >= max_write_edits and not pending_edits):
+                    idx_path = ctx.project_dir / "index.html"
+                    if idx_path.exists() and idx_path.stat().st_size > 200:
+                        early_converged = True
+                        await emit("thinking", "success", "达到本轮编辑次数上限，进入验收",
+                                   f"本轮编辑计数 {write_edit_count}，开始校验工作区。", elapsed)
+                        try:
+                            proc.terminate()
+                        except ProcessLookupError:
+                            pass
+                        return
 
         try:
             await asyncio.wait_for(_consume_stdout(), timeout=ctx.timeout_seconds)

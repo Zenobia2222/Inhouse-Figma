@@ -111,6 +111,7 @@ interface ChatTracePaneProps {
   sseState: 'idle' | 'connected' | 'reconnecting'
   promptDraft: string
   attachedElements: SharedElement[]
+  placementCounts?: Map<string, number>
   attachedPrivateAssets: CroppedAssetOut[]
   selectedCanvasTargets?: SelectedCanvasTarget[]
   referenceImageUrl?: string | null
@@ -166,6 +167,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   sseState,
   promptDraft,
   attachedElements,
+  placementCounts,
   attachedPrivateAssets,
   selectedCanvasTargets = [],
   referenceImageUrl,
@@ -461,7 +463,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   { label: '锁定模型', value: runtimeConfig?.locked_model || 'claude-sonnet-4-6', mono: true },
                   { label: '画布逻辑尺寸', value: `${viewport.width}×${viewport.height}`, mono: true },
                   { label: '工具白名单', value: 'Read / Write / Edit / Glob / Grep', mono: true, success: true },
-                  { label: '超时兜底', value: `${runtimeConfig?.task_timeout_sec || 600}s 强杀回滚`, mono: true },
+                  { label: '超时兜底', value: `${runtimeConfig?.task_timeout_sec || 1800}s 强杀回滚`, mono: true },
                 ].map((item) => (
                   <div
                     key={item.label}
@@ -621,7 +623,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                             {run.attached_elements.map((el) =>
                               el.source === 'reference_design' ? (
                                 <div
-                                  key={`${run.id}-${el.element_id}`}
+                                  key={`${run.id}-${el.element_id}-${el.instance_id ?? ""}`}
                                   className="pf-btn-accent-soft inline-flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 text-[11px]"
                                   title="固定视觉标准：本次构建使用的设计稿原图"
                                 >
@@ -630,7 +632,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                                 </div>
                               ) : el.source === 'canvas_target' ? (
                                 <div
-                                  key={`${run.id}-${el.element_id}`}
+                                  key={`${run.id}-${el.element_id}-${el.instance_id ?? ""}`}
                                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] border"
                                   style={{
                                     backgroundColor: 'rgba(13, 153, 255, 0.12)',
@@ -643,7 +645,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                                 </div>
                               ) : (
                                 <div
-                                  key={`${run.id}-${el.element_id}`}
+                                  key={`${run.id}-${el.element_id}-${el.instance_id ?? ""}`}
                                   className="pf-btn inline-flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 text-[11px]"
                                 >
                                   {el.image_url && (
@@ -679,7 +681,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                               {run.attached_elements.map((el) =>
                                 el.source === 'reference_design' ? (
                                   <div
-                                    key={`${run.id}-${el.element_id}`}
+                                    key={`${run.id}-${el.element_id}-${el.instance_id ?? ""}`}
                                     className="flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 rounded bg-black/20 border border-white/25 text-[11px]"
                                     title="固定视觉标准：本次构建使用的设计稿原图"
                                   >
@@ -688,7 +690,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                                   </div>
                                 ) : el.source === 'canvas_target' ? (
                                   <div
-                                    key={`${run.id}-${el.element_id}`}
+                                    key={`${run.id}-${el.element_id}-${el.instance_id ?? ""}`}
                                     className="flex items-center gap-1 px-2 py-0.5 rounded bg-black/20 border border-white/25 text-[11px]"
                                   >
                                     <Crosshair className="w-3 h-3 shrink-0" />
@@ -696,7 +698,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                                   </div>
                                 ) : (
                                   <div
-                                    key={`${run.id}-${el.element_id}`}
+                                    key={`${run.id}-${el.element_id}-${el.instance_id ?? ""}`}
                                     className="flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 rounded bg-black/20 border border-white/15 text-[11px]"
                                   >
                                     {el.image_url && (
@@ -958,6 +960,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 >
                   <img src={el.image_url} alt={el.name} className="w-5 h-5 rounded object-cover" />
                   <span className="max-w-[120px] truncate">{el.name}</span>
+                  {(placementCounts?.get(el.id) ?? 0) > 1 && <span>×{placementCounts?.get(el.id)}</span>}
                   <button
                     type="button"
                     onClick={() => onRemoveAttachedElement(el.id)}

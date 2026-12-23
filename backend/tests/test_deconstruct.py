@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.crypto import encrypt_api_key, mask_api_key
 from app.database import async_session_factory, engine, init_db
 from app.deconstruct import normalize_design_image
+from app.harness import HarnessSettings
 from app.main import app
 from app.models import UserSetting
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
@@ -337,7 +338,9 @@ async def test_run_with_private_assets_injects_manifest_and_exports_zip():
                 return "mock-session-p2"
 
         runner = CapturePrivateRunner()
-        with patch("app.run_manager.get_agent_runner", return_value=runner):
+        with patch("app.run_manager.get_agent_runner", return_value=runner), patch(
+            "app.run_manager.parse_harness", return_value=HarnessSettings(gen_v0_rsi_max_rounds=0)
+        ):
             run_resp = await zhangsan.post(
                 f"/api/projects/{pid}/runs",
                 json={
@@ -528,3 +531,84 @@ async def test_f25_deconstruct_extract_auto_match_and_hallucination_filter():
         assert items[1]["match_reason"] is None
     finally:
         await zhangsan.aclose()
+
+
+@pytest.mark.asyncio
+async def test_shared_canvas_instances_reach_runner_and_retry():
+    """One file used as two textures and an editable control at three different positions."""
+    import asyncio
+    from app.runners.static_batch import _inputs
+    from app.runners.base import SafeWorkspaceTools
+
+    client = await _login_client("zhangsan")
+    try:
+        project = (await client.post("/api/projects", json={"name": "Canvas instances"})).json()
+        pid = project["id"]
+        page = next(p for p in project["pages"] if p["page_type"] == "screen")
+        runs = f"/api/pages/{page['id']}/runs"
+        img = await client.post(
+            f"/api/projects/{pid}/deconstruct/image",
+            files={"file": ("layout.png", _make_sample_png(800, 600), "image/png")},
+        )
+        elems = (await client.get("/api/elements")).json()
+        eid = elems[0]["id"]
+        placements = [
+            dict(instance_id=f"box{i}", element_id=eid, element_kind=kind,
+                 bbox_rel=dict(x_pct=x, y_pct=25, w_pct=10, h_pct=20))
+            for i, (kind, x) in enumerate([("texture", 5), ("texture", 35), ("control", 65)])
+        ]
+        payload = dict(prompt="使用设计稿重建", element_ids=[eid], shared_placements=placements,
+                       reference_image_hash=img.json()["source_hash"], viewport_width=1000, viewport_height=500)
+        assert (await client.post(runs, json={**payload, "element_ids": []})).status_code == 400
+        assert (await client.post(runs, json={**payload, "shared_placements": placements * 2})).status_code == 400
+        assert (await client.post(runs, json={**payload, "reference_image_hash": None})).status_code == 400
+        bad = {**placements[0], "bbox_rel": dict(x_pct=99, y_pct=0, w_pct=5, h_pct=10)}
+        assert (await client.post(runs, json={**payload, "shared_placements": [bad]})).status_code == 422
+
+        seen = []
+
+        class InspectRunner(BaseAgentRunner):
+            async def run(self, ctx, emit):
+                seen.append(ctx)
+                # Stop before any gateway calls. Retry should reconstruct the same inputs.
+                raise ValueError("stop after inspecting inputs")
+
+        async def finish(resp):
+            assert resp.status_code == 202, resp.text
+            run = resp.json()
+            for _ in range(150):
+                rows = (await client.get(runs)).json()
+                if any(r["id"] == run["id"] and r["status"] != "running" for r in rows):
+                    return run
+                await asyncio.sleep(0.05)
+            pytest.fail("run did not settle")
+
+        with patch("app.run_manager.get_agent_runner", return_value=InspectRunner()):
+            first = await finish(await client.post(runs, json=payload))
+            retry = await finish(await client.post(f"/api/runs/{first['id']}/retry", json={}))
+            assert len(seen) == 2
+            for run, ctx in zip([first, retry], seen):
+                assert (ctx.viewport_width, ctx.viewport_height) == (1920, 1200)
+                assert ctx.elements_manifest["canvas_fit"]["content_box"] == [160, 0, 1760, 1200]
+                assert run["element_ids"] == [eid]
+                saved = [item for item in run["attached_elements"] if item["source"] == "shared"]
+                assert [{key: item[key] for key in placements[0]} for item in saved] == placements
+                mounted = [item for item in ctx.elements_manifest["elements"] if item["source"] == "shared"]
+                for item, original, left in zip(mounted, placements, [240, 720, 1200], strict=True):
+                    for key in ("instance_id", "element_id", "element_kind"):
+                        assert item[key] == original[key]
+                    assert item["source_bbox_rel"] == original["bbox_rel"]
+                    assert item["bbox_rel"] == pytest.approx(dict(x_pct=left / 19.2, y_pct=25, w_pct=160 / 19.2, h_pct=20))
+            ctx = seen[-1]
+            blocks, aliases, _ = _inputs(ctx, "render", SafeWorkspaceTools(ctx.project_dir))
+            assert len(aliases) == 1
+            instructions = blocks[-1]["text"]
+            for coords in ("240, 300, 160, 240", "720, 300, 160, 240", "1200, 300, 160, 240"):
+                assert coords in instructions
+            excluded = await finish(await client.post(
+                f"/api/runs/{first['id']}/retry", json={"exclude_element_ids": [eid]},
+            ))
+            assert not excluded["element_ids"]
+            assert not any(e["source"] == "shared" for e in excluded["attached_elements"])
+    finally:
+        await client.aclose()

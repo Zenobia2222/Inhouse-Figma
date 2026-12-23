@@ -28,9 +28,9 @@ class AgentRunContext:
     api_key: str = ""
     allowed_tools: str = "Read,Write,Edit,Glob,Grep"
     supports_vision: bool = True
-    max_tokens: int = 32768
+    max_tokens: int = 128000
     temperature: Optional[float] = 0.4
-    timeout_seconds: int = 600
+    timeout_seconds: int = 1800
     max_steps: int = 10
     mode: str = "auto"
     viewport_width: int = 1920
@@ -54,6 +54,10 @@ class AgentRunContext:
     has_modular_src: bool = False
     # --- Phase 5: Explicit MasterGo V1 bundle binding (never inferred from filesystem) ---
     mastergo_bundle_id: Optional[str] = None
+    prompt_override: Optional[str] = None
+    refine_baseline: Optional[str] = None
+    refinement_unchanged: bool = False
+    refinement_feedback: str = ""
 
 
 class SafeWorkspaceTools:

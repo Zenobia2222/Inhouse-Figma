@@ -28,6 +28,7 @@ import type {
   DeconstructItem,
   ElementKind,
   SharedElement,
+  SharedPlacement,
 } from '../types'
 
 interface EditableDeconstructNode extends DeconstructItem {
@@ -47,6 +48,7 @@ interface DesignDeconstructModalProps {
   onBringToChat: (payload: {
     privateAssets: CroppedAssetOut[]
     sharedElements: SharedElement[]
+    sharedPlacements: SharedPlacement[]
     referenceImageHash: string
     referenceImageUrl: string
     referenceWidth: number
@@ -371,6 +373,12 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       const res = await api.extractDeconstructItems(projectId, imageInfo.source_hash, ctrl.signal)
       const sharedById = new Map(sharedElements.map((s) => [s.id, s]))
       let autoHitCount = 0
+      // Keep shared matches first. Include local textures up to the existing
+      // submission limit, without defaulting a full screen or control into a crop.
+      const sharedCount = res.items.filter(item =>
+        item.matched_element_id && sharedById.has(item.matched_element_id)
+      ).length
+      let privateCount = 0
       const mapped: EditableDeconstructNode[] = res.items.map((item) => {
         const hitEl = item.matched_element_id ? sharedById.get(item.matched_element_id) || null : null
         const hitId = hitEl ? hitEl.id : null
@@ -379,9 +387,15 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
           item.matched_element_kind ?? hitEl?.element_kind ?? null
         const effKind: ElementKind =
           matchedKind ?? (item.element_kind === 'texture' ? 'texture' : 'control')
+        const box = clampRect(item.rect, imageInfo.width, imageInfo.height)
+        const includeLocal = !hitId && effKind === 'texture'
+          && !item.matched_element_id && box.w > 0 && box.h > 0
+          && box.w * box.h < imageInfo.width * imageInfo.height / 2
+          && sharedCount + privateCount < 50
+        if (includeLocal) privateCount += 1
         return {
           ...item,
-          checked: Boolean(hitId),
+          checked: Boolean(hitId) || includeLocal,
           origin: 'ai',
           linkedElementId: hitId,
           autoMatched: Boolean(hitId),
@@ -396,7 +410,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       onToast(
         mapped.length === 0
           ? `当前设计稿无需裁切独立视觉素材，可直接点击「带入对话并进入demo制作」整图 1:1 还原 (${(res.latency_ms / 1000).toFixed(1)}s)`
-          : `识别出 ${mapped.length} 个视觉资产${autoHitCount ? `（自动命中 ${autoHitCount} 个库内图元）` : ''} (${(res.latency_ms / 1000).toFixed(1)}s${res.repaired ? ' · 含结构修复' : ''})`,
+          : `识别出 ${mapped.length} 个视觉资产（共享 ${autoHitCount}，勾选私有贴图 ${privateCount}，可调整） (${(res.latency_ms / 1000).toFixed(1)}s${res.repaired ? ' · 含结构修复' : ''})`,
         'success',
       )
     } catch (err) {
@@ -449,6 +463,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
     }
 
     const linkedShared: SharedElement[] = []
+    const sharedPlacements: SharedPlacement[] = []
     const linkedKindItems: Array<{ element_id: string; element_kind: ElementKind }> = []
     const toCrop: EditableDeconstructNode[] = []
     for (const item of checked) {
@@ -456,6 +471,20 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
         const found = sharedElements.find((s) => s.id === item.linkedElementId)
         if (found) {
           linkedShared.push(found)
+          const { x, y, w, h } = clampRect(item.rect, imageInfo.width, imageInfo.height)
+          sharedPlacements.push({
+            appearance_desc: item.appearance_desc?.slice(0, 600),
+            effect_desc: item.effect_desc?.slice(0, 600),
+            instance_id: item.temp_id,
+            element_id: found.id,
+            element_kind: item.element_kind,
+            bbox_rel: {
+              x_pct: x * 100 / imageInfo.width,
+              y_pct: y * 100 / imageInfo.height,
+              w_pct: w * 100 / imageInfo.width,
+              h_pct: h * 100 / imageInfo.height,
+            },
+          })
           linkedKindItems.push({
             element_id: found.id,
             element_kind: item.element_kind,
@@ -499,6 +528,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       onBringToChat({
         privateAssets: cropped,
         sharedElements: linkedShared,
+        sharedPlacements,
         referenceImageHash: imageInfo.source_hash,
         referenceImageUrl: imageInfo.image_url,
         referenceWidth: imageInfo.width,

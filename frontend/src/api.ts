@@ -21,6 +21,7 @@ import type {
   MasterGoPagesOut,
   ModelProbeOut,
   PrivateAssetIn,
+  SharedPlacement,
   Project,
   ProjectDesign,
   ProjectPage,
@@ -246,6 +247,7 @@ export const api = {
       auto_match_elements?: boolean
       profile_id?: string
       private_assets?: PrivateAssetIn[]
+      shared_placements?: SharedPlacement[]
       reference_image_hash?: string | null
       source_page_ids?: string[]
       target_components?: SelectedCanvasTarget[]
@@ -258,6 +260,7 @@ export const api = {
         prompt,
         element_ids,
         private_assets: opts?.private_assets ?? [],
+        shared_placements: opts?.shared_placements ?? [],
         reference_image_hash: opts?.reference_image_hash ?? null,
         source_page_ids: opts?.source_page_ids ?? [],
         target_components: opts?.target_components ?? [],
@@ -541,6 +544,7 @@ export const api = {
       auto_match_elements?: boolean
       profile_id?: string
       private_assets?: PrivateAssetIn[]
+      shared_placements?: SharedPlacement[]
       reference_image_hash?: string | null
       target_components?: SelectedCanvasTarget[]
     },
@@ -551,6 +555,7 @@ export const api = {
         prompt,
         element_ids,
         private_assets: opts?.private_assets ?? [],
+        shared_placements: opts?.shared_placements ?? [],
         reference_image_hash: opts?.reference_image_hash ?? null,
         target_components: opts?.target_components ?? [],
         base_version: opts?.base_version,

@@ -97,7 +97,8 @@ class Settings(BaseSettings):
     asr_model: str = "paraformer-large-asr-zh"
 
     # Concurrency & Safety Controls
-    run_timeout_seconds: int = 600
+    ds_static_batch_enabled: bool = False
+    run_timeout_seconds: int = 1800
     interaction_summary_timeout_seconds: PositiveInt = 90
     deconstruct_timeout_seconds: int = 600
     log_level: str = "INFO"

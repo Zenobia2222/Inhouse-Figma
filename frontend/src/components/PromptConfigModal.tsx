@@ -7,7 +7,7 @@ import type { HarnessSettings, SfsSkillMeta, UserApiKeyStatus } from '../types'
 const V0_DIRECT_PROMPT_STORAGE_KEY = 'protoforge_v0_direct_prompt_v1'
 
 export const DEFAULT_V0_DIRECT_PROMPT =
-  '请严格按照挂载的设计稿原图（以及已挂载的视觉图元，如有），1:1 高保真 100% 还原该静态界面：严格忠实原稿的全部中文与数字文案、分区布局比例、字号字重、间距圆角、配色与光影层次，严禁脑补或删减原稿内容；按钮与表单控件使用真实语义化 HTML（<button>/<input> 等）并保留轻量 :hover 视觉反馈，本轮（V1）聚焦纯静态视觉 1:1 还原，暂不编写点击跳转、弹窗或复杂 JS 状态机。'
+  '请严格按照挂载的设计稿原图（以及已挂载的视觉图元，如有），1:1 高保真还原该界面：严格忠实原稿的全部中文与数字文案、分区布局比例、字号字重、间距圆角、配色与光影层次，严禁脑补或删减原稿内容；可操作的文字、图标和可选项用真实 button，表单用原生控件。保持初始画面，支持鼠标和键盘操作。由平台绑定按压反馈，勿写脚本、弹框或虚构跳转。'
 
 export function loadV0DirectPrompt(): string {
   try {
@@ -34,8 +34,8 @@ export function saveV0DirectPrompt(value: string): void {
 type PromptTabId = 'gen' | 'v0' | 'dc' | 'sfs'
 
 const FALLBACK_HARNESS: HarnessSettings = {
-  gen_max_output_tokens: 32768,
-  gen_timeout_seconds: 600,
+  gen_max_output_tokens: 128000,
+  gen_timeout_seconds: 1800,
   gen_file_layout: 'four_files',
   gen_early_stop: true,
   gen_thinking_tokens: 0,

@@ -17,9 +17,13 @@ type ProbeProtocol = 'anthropic' | 'openai'
 
 const defaultProtocols: Record<ProbeTarget, ProbeProtocol> = { generation: 'anthropic', deconstruct: 'anthropic' }
 
+const DEFAULT_FIDELITY_TARGET = 85
+
 const FALLBACK_HARNESS: HarnessSettings = {
-  gen_max_output_tokens: 32768,
-  gen_timeout_seconds: 600,
+  gen_max_output_tokens: 128000,
+  gen_timeout_seconds: 1800,
+  gen_v0_rsi_max_rounds: 3,
+  gen_v0_rsi_target_score: DEFAULT_FIDELITY_TARGET,
   gen_allowed_tools: 'Read,Write,Edit,Glob,Grep',
   gen_file_layout: 'four_files',
   gen_early_stop: true,
@@ -662,6 +666,33 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
                       onChange={(e) => setHK('gen_small_model', e.target.value)}
                       className="pf-input w-full px-3 py-2 text-xs font-mono"
                       placeholder="留空即可"
+                    />
+                  </FieldBox>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <FieldBox
+                    title="V0 视觉约束精修轮数（0=关 / 1=仅质检 / 2-6=自动精修）"
+                    hint="空页带设计稿首次重建或重构 V1 时启用 Playwright 渲染+像素量化+视觉质检闭环"
+                  >
+                    <NumInput
+                      value={h.gen_v0_rsi_max_rounds ?? 3}
+                      min={0}
+                      max={6}
+                      step={1}
+                      onChange={(n) => setHK('gen_v0_rsi_max_rounds', Math.max(0, Math.min(6, Math.round(n))))}
+                    />
+                  </FieldBox>
+                  <FieldBox
+                    title="V0 目标保真度红线（%）"
+                    hint="综合保真度（像素量化 + 视觉评审）达到该分数且零硬伤时提前收敛"
+                  >
+                    <NumInput
+                      value={h.gen_v0_rsi_target_score ?? DEFAULT_FIDELITY_TARGET}
+                      min={70}
+                      max={99}
+                      step={1}
+                      onChange={(n) => setHK('gen_v0_rsi_target_score', Math.max(70, Math.min(99, Math.round(n))))}
                     />
                   </FieldBox>
                 </div>

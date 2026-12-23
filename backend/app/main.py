@@ -53,7 +53,7 @@ from app.deconstruct import (
 )
 from app.runners.cc_cli import _GEN_SECURITY_CONTRACT, _default_gen_rules_prompt
 from app.runners.codex_cli import CODEX_FROZEN_PROMPT_CONTRACT
-from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness
+from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness, resolve_deconstruct
 from app.llm_probe import list_gateway_models, ping_model
 from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, SharedElement, SfsRun, UserSetting, utcnow
 from app.mastergo_mcp import MasterGoError, MasterGoMCPClient, MasterGoUrlError, parse_mastergo_url
@@ -547,35 +547,6 @@ def _decrypt_main_key(row: Optional[UserSetting]) -> str:
     return "" if settings.require_byok else (settings.llm_api_key or "")
 
 
-def _resolve_deconstruct(row: Optional[UserSetting], harness: HarnessSettings, main_key: str) -> tuple[str, str, str]:
-    """Return (model_id, api_key, gateway) for the design-draft deconstruction harness."""
-    user_model = row.deconstruct_model if row and row.deconstruct_model else None
-    model_id = (
-        user_model
-        or settings.deconstruct_model_id
-        or (row.preferred_model if row and row.preferred_model else None)
-        or settings.locked_model_id
-        or "claude-sonnet-4-6"
-    ).strip()
-    key = ""
-    if row and row.deconstruct_api_key_encrypted:
-        try:
-            key = decrypt_api_key(row.deconstruct_api_key_encrypted)
-        except ValueError:
-            key = ""
-    if (
-        not key
-        and settings.deconstruct_api_key
-        and not user_model
-        and settings.deconstruct_model_id
-        and model_id == settings.deconstruct_model_id.strip()
-    ):
-        key = settings.deconstruct_api_key
-    key = (key or main_key).strip()
-    gateway = harness.dc_gateway_base_url or _resolve_gateway(row)
-    return model_id, key, gateway
-
-
 def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
     harness = parse_harness(row.harness_json if row else None)
     eff_model = (row.preferred_model if row and row.preferred_model else None) or _effective_locked_model()
@@ -694,7 +665,7 @@ async def probe_user_models(
     harness = parse_harness(row.harness_json if row else None)
     main_key = _decrypt_main_key(row)
     if body.target == "deconstruct":
-        _, key, gateway = _resolve_deconstruct(row, harness, main_key)
+        _, key, gateway = resolve_deconstruct(row, harness, main_key)
     else:
         key, gateway = main_key, _resolve_gateway(row)
     if body.api_key and body.api_key.strip():
@@ -1586,7 +1557,7 @@ async def extract_deconstruct_components(
         select(SharedElement)
         .where(SharedElement.is_deleted == False)  # noqa: E712
         .order_by(SharedElement.is_preset.desc(), SharedElement.updated_at.desc())
-        .limit(60)
+        .limit(240)
     )
     catalog_elements = [
         {
@@ -1601,7 +1572,7 @@ async def extract_deconstruct_components(
     ]
 
     harness = parse_harness(user_setting.harness_json if user_setting else None)
-    model_id, extract_key, extract_gateway = _resolve_deconstruct(user_setting, harness, resolved_key)
+    model_id, extract_key, extract_gateway = resolve_deconstruct(user_setting, harness, resolved_key)
     try:
         raw_items, latency_ms, repaired, warnings = await extract_components_via_vision(
             png_bytes=png_bytes,
@@ -1901,6 +1872,7 @@ async def create_run(
         project_id=project_id,
         prompt=body.prompt,
         element_ids=body.element_ids,
+        shared_placements=[p.model_dump() for p in body.shared_placements],
         mode=body.mode,
         viewport_width=body.viewport_width,
         viewport_height=body.viewport_height,
@@ -1974,15 +1946,22 @@ async def retry_run(
 
     excluded = set(body.exclude_element_ids) if body and body.exclude_element_ids else set()
     kept_ids = [eid for eid in orig_ids if eid not in excluded]
+    shared_placements = []
     private_assets = []
     target_components = []
     reference_hashes = []
+    viewport_width, viewport_height = 1920, 1200
     for item in original_snapshots:
         source = item.get("source")
         element_id = str(item.get("element_id") or "")
         if element_id in excluded:
             continue
-        if source == "private_crop" and item.get("image_hash"):
+        if source == "shared" and item.get("instance_id") and item.get("bbox_rel"):
+            shared_placements.append({
+                key: item[key] for key in ("element_id", "instance_id", "bbox_rel", "element_kind",
+                                            "appearance_desc", "effect_desc", "interaction_desc") if item.get(key) is not None
+            })
+        elif source == "private_crop" and item.get("image_hash"):
             private_assets.append(
                 {
                     "crop_hash": item["image_hash"],
@@ -1998,6 +1977,8 @@ async def retry_run(
                 }
             )
         elif source == "reference_design" and item.get("image_hash"):
+            viewport_width = item.get("viewport_width") or viewport_width
+            viewport_height = item.get("viewport_height") or viewport_height
             reference_hashes.append(str(item["image_hash"]).strip().lower())
         elif source == "canvas_target":
             target_components.append(
@@ -2026,6 +2007,9 @@ async def retry_run(
         project_id=orig.project_id,
         prompt=orig.prompt,
         element_ids=kept_ids,
+        shared_placements=shared_placements,
+        viewport_width=viewport_width,
+        viewport_height=viewport_height,
         mode=retry_mode if retry_mode in {"auto", "create", "revise", "redesign"} else "auto",
         page_id=orig.page_id,
         base_version=orig.baseline_version,
@@ -2263,7 +2247,7 @@ async def preview_version(
         html,
         hashes,
         asset_resolver=lambda h: resolve_project_asset_image_path(
-            user.ldap_username, project_id, h, variant="display"
+            user.ldap_username, project_id, h, variant="original"
         ),
     )
     inlined_html = inject_pf_ids(inlined_html)
@@ -2470,7 +2454,7 @@ async def export_version_offline(
         version_num,
         hashes,
         asset_resolver=lambda h: resolve_project_asset_image_path(
-            user.ldap_username, project_id, h, variant="display"
+            user.ldap_username, project_id, h, variant="original"
         ),
     )
     encoded = quote(filename)
@@ -2645,6 +2629,7 @@ async def create_page_run(
         page_id=pg.id,
         prompt=body.prompt,
         element_ids=body.element_ids,
+        shared_placements=[p.model_dump() for p in body.shared_placements],
         mode=body.mode,
         viewport_width=body.viewport_width,
         viewport_height=body.viewport_height,
@@ -2830,7 +2815,7 @@ async def preview_page_version(
         html,
         hashes,
         asset_resolver=lambda h: resolve_project_asset_image_path(
-            user.ldap_username, proj.id, h, variant="display"
+            user.ldap_username, proj.id, h, variant="original"
         ),
     )
     return HTMLResponse(content=inject_pf_ids(inlined_html))
@@ -3010,7 +2995,7 @@ async def export_page_version_offline(
         version_num,
         hashes,
         asset_resolver=lambda h: resolve_project_asset_image_path(
-            user.ldap_username, proj.id, h, variant="display"
+            user.ldap_username, proj.id, h, variant="original"
         ),
     )
     encoded = quote(filename)

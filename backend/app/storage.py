@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Iterable, Literal, Optional
 
@@ -49,7 +50,14 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp_name, path)
+        for delay in (0.02, 0.05, 0.12, 0.25, None):
+            try:
+                os.replace(tmp_name, path)
+                break
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32, 33) or delay is None:
+                    raise
+                time.sleep(delay)
     except Exception:
         if os.path.exists(tmp_name):
             try:
@@ -440,9 +448,9 @@ def has_modular_workspace_sources(workdir: Path) -> bool:
 
 
 def _clear_workdir_sources(workdir: Path) -> None:
-    """Remove all generated source files/subdirs in workdir while preserving .context/."""
+    """Remove all generated source files/subdirs in workdir while preserving .context/ and .history/."""
     for entry in list(workdir.iterdir()):
-        if entry.name == ".context":
+        if entry.name in (".context", ".history"):
             continue
         try:
             if entry.is_dir():
@@ -692,6 +700,36 @@ def _extract_canvas_skeleton(ref_png_path: Path) -> dict | None:
         return None
 
 
+def _fit_single_reference(src: Path, dst: Path, width: int, height: int, items: list[dict]) -> dict:
+    """Project source-space placements once. Keep NAS pixels and retry snapshots untouched."""
+    with Image.open(src) as image:
+        sw, sh = image.size
+        scale = min(width / sw, height / sh)
+        cw, ch = max(1, round(sw * scale)), max(1, round(sh * scale))
+        left, top = (width - cw) // 2, (height - ch) // 2
+        if (sw, sh) == (width, height):
+            shutil.copyfile(src, dst)
+        else:
+            canvas = Image.new("RGB", (width, height), "black")
+            content = image.convert("RGBA").resize((cw, ch), Image.Resampling.LANCZOS)
+            canvas.paste(content, (left, top), content)
+            canvas.save(dst, format="PNG", compress_level=4)
+    if (cw, ch) != (width, height):
+        for item in items:
+            rect = item.get("bbox_rel")
+            if not isinstance(rect, dict):
+                continue
+            item["source_bbox_rel"] = rect
+            item["bbox_rel"] = {
+                **rect,
+                "x_pct": (100 * left + cw * float(rect["x_pct"])) / width,
+                "y_pct": (100 * top + ch * float(rect["y_pct"])) / height,
+                "w_pct": cw * float(rect["w_pct"]) / width,
+                "h_pct": ch * float(rect["h_pct"]) / height,
+            }
+    return dict(source=[sw, sh], scale=scale, content_box=[left, top, left+cw, top+ch])
+
+
 def _write_ai_reference_copy(src_png: Path, dst_png: Path, max_edge: int = REFERENCE_AI_MAX_EDGE) -> tuple[int, int, int, int]:
     """Copy reference PNG for AI reading, downscaling to <= max_edge if larger while preserving NAS 4K original."""
     with Image.open(src_png) as im:
@@ -845,6 +883,8 @@ def prepare_run_element_snapshot(
     source_pages: Optional[list[dict]] = None,
     inherited_asset_hashes: Optional[list[str]] = None,
     mastergo_bundle_id: Optional[str] = None,
+    viewport_w: int = 1920,
+    viewport_h: int = 1200,
 ) -> tuple[Path, dict]:
     """
     Snapshot selected elements (shared PNG/SVG or project-private crops) and reference designs into:
@@ -905,11 +945,12 @@ def prepare_run_element_snapshot(
         if has_image:
             src_asset, file_ext = resolve_project_asset_image_path_and_ext(user_ldap, project_id, img_hash)
             dst_asset = ctx_dir / f"{img_hash}.{file_ext}"
-            if src_asset.exists():
+            if src_asset.exists() and not dst_asset.exists():
                 shutil.copyfile(src_asset, dst_asset)
         local_rel = f".context/elements/{img_hash}.{file_ext}" if has_image else None
         entry = {
             "element_id": item["element_id"],
+            "instance_id": item.get("instance_id"),
             "source": item.get("source", "shared"),
             "name": item["name"],
             "category": item.get("category", "通用控件"),
@@ -920,6 +961,11 @@ def prepare_run_element_snapshot(
             "base_width": item.get("base_width"),
             "base_height": item.get("base_height"),
             "bbox_rel": item.get("bbox_rel"),
+            "element_kind": (
+                "texture"
+                if str(item.get("element_kind") or "").lower() == "texture"
+                else ("control" if str(item.get("element_kind") or "").lower() == "control" else None)
+            ),
             "image_hash": img_hash or None,
             "file_ext": file_ext if has_image else None,
             "local_path": local_rel,
@@ -928,7 +974,6 @@ def prepare_run_element_snapshot(
         }
         manifest_items.append(entry)
 
-    _annotate_layout_hierarchy(manifest_items)
 
     manifest: dict = {"run_id": run_id, "elements": manifest_items}
 
@@ -954,7 +999,14 @@ def prepare_run_element_snapshot(
             continue
         rel_name = "reference_design.png" if idx == 1 else f"ref_{idx:02d}.png"
         dst_ref = ctx_dir / rel_name
-        orig_w, orig_h, ai_w, ai_h = _write_ai_reference_copy(src_ref, dst_ref)
+        if not mastergo_bundle_id and len(merged_refs) == 1 and (viewport_w, viewport_h) == (1920, 1200):
+            fit = _fit_single_reference(src_ref, dst_ref, viewport_w, viewport_h, manifest_items)
+            manifest["canvas_fit"] = fit
+            orig_w, orig_h = fit["source"]
+            ai_w, ai_h = viewport_w, viewport_h
+            src_ref = dst_ref
+        else:
+            orig_w, orig_h, ai_w, ai_h = _write_ai_reference_copy(src_ref, dst_ref)
         mounted_refs.append(
             {
                 "index": idx,
@@ -972,7 +1024,26 @@ def prepare_run_element_snapshot(
             skeleton = _extract_canvas_skeleton(src_ref)
             if skeleton:
                 manifest["canvas_skeleton"] = skeleton
+            if mastergo_bundle_id:
+                continue
+            try:
+                from app.visual_rsi import extract_rich_design_spec, render_coordinate_ruler_image
 
+                dspec = extract_rich_design_spec(
+                    src_ref,
+                    viewport_w=viewport_w,
+                    viewport_h=viewport_h,
+                    elements=manifest_items,
+                )
+                if dspec:
+                    manifest["design_spec"] = dspec
+                ruler_dst = ctx_dir / "reference_ruler.png"
+                if render_coordinate_ruler_image(src_ref, ruler_dst, viewport_w=viewport_w, viewport_h=viewport_h):
+                    manifest["reference_ruler_path"] = ".context/elements/reference_ruler.png"
+            except Exception:
+                pass
+
+    _annotate_layout_hierarchy(manifest_items)
     if mounted_refs:
         manifest["reference_images"] = mounted_refs
 

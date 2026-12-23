@@ -212,6 +212,15 @@ PRESET_ELEMENTS = [
     },
 ]
 
+_OLD_MASCOT_EFFECTS = {
+    "mascot_normal.png": "轻微悬浮呼吸微动效，悬停时浮现快捷提问气泡。",
+    "mascot_alert.png": "告警光环脉冲闪烁，吸引技师立即注意异常状态。",
+}
+_MASCOT_COMPOSITION = (
+    "原图为不透明黑底光效素材，保留宽高比和完整光晕，使用 object-fit: contain 与 "
+    "mix-blend-mode: screen，确保和实际背景混合，检查四角无黑框。"
+)
+
 CLINICAL_PRESET_ELEMENTS = [
     {
         "asset_file": "protocol_done.png",
@@ -255,7 +264,7 @@ CLINICAL_PRESET_ELEMENTS = [
         "category": "临床场景",
         "description": "影像扫描工作台内置的 AI 智能助手常态 3D 器灵视觉形象，用于常态陪伴、流程引导与智能推荐提示。",
         "appearance_desc": "蓝色/青色光泽感的 3D 器灵悬浮形象，整体神态柔和、呈正常运行与待命状态。",
-        "effect_desc": "轻微悬浮呼吸微动效，悬停时浮现快捷提问气泡。",
+        "effect_desc": _MASCOT_COMPOSITION + _OLD_MASCOT_EFFECTS["mascot_normal.png"],
         "interaction_desc": "点击展开 AI 智能扫描助手对话或快捷建议浮层，协助技师优化协议与摆位。",
     },
     {
@@ -264,7 +273,7 @@ CLINICAL_PRESET_ELEMENTS = [
         "category": "临床场景",
         "description": "影像扫描工作台 AI 智能助手的异常告警态 3D 器灵形象，当检测到患者移动、质控异常或安全风险时触发。",
         "appearance_desc": "橙红色/警示色调的 3D 器灵形象，伴随醒目告警光晕与紧急提示姿态。",
-        "effect_desc": "告警光环脉冲闪烁，吸引技师立即注意异常状态。",
+        "effect_desc": _MASCOT_COMPOSITION + _OLD_MASCOT_EFFECTS["mascot_alert.png"],
         "interaction_desc": "点击立即展开异常排查建议与一键处理动作（如提醒患者静止、触发复扫或呼叫对讲）。",
     },
     {
@@ -436,6 +445,12 @@ async def seed_preset_elements(session: AsyncSession) -> None:
                 # Ensure display & thumb variants exist for already-seeded raster presets
                 get_nas_element_image_variant_path(existing_el.image_hash, "display")
                 get_nas_element_image_variant_path(existing_el.image_hash, "thumb")
+
+            # Only migrate the exact shipped default. Preserve user-edited descriptions.
+            old_effect = _OLD_MASCOT_EFFECTS.get(spec.get("asset_file"))
+            if old_effect and existing_el.effect_desc == old_effect:
+                existing_el.effect_desc = spec["effect_desc"]
+                dirty = True
 
             # Backfill newly added structured fields if empty
             for field in ("appearance_desc", "effect_desc", "interaction_desc"):

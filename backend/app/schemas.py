@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from typing import Literal, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 MAX_IMPORT_HTML_CHARS = 10 * 1024 * 1024
@@ -465,6 +465,7 @@ class SfsDonePayload(BaseModel):
 
 # --- Runs & StandardTraceEvent ---
 class StandardTraceEvent(BaseModel):
+    rsi_stage: Optional[str] = None
     run_id: str
     seq: int = Field(..., ge=1)
     card_type: Literal["thinking", "read", "edit", "validate"]
@@ -475,9 +476,27 @@ class StandardTraceEvent(BaseModel):
     timestamp: str
 
 
+class SharedPlacementIn(BaseModel):
+    interaction_desc: str = Field(default="", max_length=600)
+    appearance_desc: str = Field(default="", max_length=600)
+    effect_desc: str = Field(default="", max_length=600)
+    instance_id: str = Field(min_length=1, max_length=128)
+    element_id: str = Field(min_length=1, max_length=128)
+    element_kind: ElementKind
+    bbox_rel: BBoxRel
+
+    @model_validator(mode="after")
+    def within_reference(self):
+        box = self.bbox_rel
+        if box.x_pct + box.w_pct > 100 + 1e-8 or box.y_pct + box.h_pct > 100 + 1e-8:
+            raise ValueError("共享图元框超出设计稿边界")
+        return self
+
+
 class RunCreate(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=5000)
     element_ids: list[str] = Field(default_factory=list, max_length=50)
+    shared_placements: list[SharedPlacementIn] = Field(default_factory=list, max_length=50)
     private_assets: list[PrivateAssetIn] = Field(default_factory=list, max_length=50)
     target_components: list[TargetComponentIn] = Field(default_factory=list, max_length=50)
     reference_image_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
@@ -499,7 +518,10 @@ class RunRetryRequest(BaseModel):
 
 
 class AttachedElementSnapshot(BaseModel):
+    viewport_width: Optional[int] = None
+    viewport_height: Optional[int] = None
     element_id: str
+    instance_id: Optional[str] = None
     source: Literal["shared", "private_crop", "canvas_target", "reference_design"] = "shared"
     name: str
     category: str = ""

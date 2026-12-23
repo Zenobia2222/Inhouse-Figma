@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import base64
 import hashlib
 import io
@@ -19,7 +21,10 @@ from app.storage import (
     atomic_write_bytes,
     get_nas_deconstruct_asset_path,
     get_nas_element_image_variant_path,
+    get_nas_element_image_path,
 )
+
+logger = logging.getLogger(__name__)
 
 MAX_DESIGN_BYTES = 5 * 1024 * 1024
 MAX_DESIGN_EDGE = 8192
@@ -140,15 +145,36 @@ def normalize_design_image(raw_bytes: bytes) -> tuple[str, str, bytes, int, int]
     return raw_sha, norm_sha, png_bytes, norm_w, norm_h
 
 
-def _normalize_messages_endpoint(gateway_base_url: str) -> str:
+def _normalize_messages_endpoint(gateway_base_url: str, protocol: str = "anthropic") -> str:
     cleaned = (gateway_base_url or "").strip().rstrip("/")
     if not cleaned:
         raise ValueError("尚未配置模型网关地址")
+    if protocol == "openai":
+        for suf in ("/v1/chat/completions", "/v1/messages", "/v1"):
+            if cleaned.endswith(suf):
+                cleaned = cleaned[: -len(suf)]
+                break
+        return f"{cleaned}/v1/chat/completions"
     if cleaned.endswith("/v1/messages"):
         return cleaned
     if cleaned.endswith("/v1"):
         return f"{cleaned}/messages"
     return f"{cleaned}/v1/messages"
+
+
+def _extract_chat_completion_text(payload: dict[str, Any]) -> str:
+    choices = payload.get("choices")
+    if isinstance(choices, list) and choices:
+        msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+        if isinstance(msg, dict):
+            content = msg.get("content")
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                texts = [str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text"]
+                if texts:
+                    return "\n".join(texts)
+    return _extract_anthropic_text(payload)
 
 
 def _strip_json_fences(raw_text: str) -> str:
@@ -167,8 +193,7 @@ def _extract_anthropic_text(payload: dict[str, Any]) -> str:
     blocks = payload.get("content")
     if isinstance(blocks, list):
         texts = [str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
-        if texts:
-            return "\n".join(texts)
+        return "\n".join(texts)
     if isinstance(payload.get("completion"), str):
         return payload["completion"]
     return json.dumps(payload, ensure_ascii=False)
@@ -206,9 +231,9 @@ def _build_catalog_contact_sheet(
     if not loaded:
         return None, {}
 
-    cols = 4
+    cols = 4 if len(loaded)<=24 else 6 if len(loaded)<=42 else 8
     rows = (len(loaded) + cols - 1) // cols
-    cell_w, cell_h = 240, 180
+    cell_w, cell_h = (240,180) if cols==4 else (212,163) if cols==6 else (180,146)
     pad = 12
     sheet_w = cols * cell_w + (cols + 1) * pad
     sheet_h = rows * cell_h + (rows + 1) * pad
@@ -413,6 +438,106 @@ def _rect_iou(a: dict[str, int], b: dict[str, int]) -> float:
     return inter / float(union) if union > 0 else 0.0
 
 
+def snap_texture_crop_bbox(
+    img_rgb: Image.Image,
+    rx: int,
+    ry: int,
+    rw: int,
+    rh: int,
+    *,
+    max_expand_px: int = 44,
+    fg_thresh: float = 22.0,
+) -> tuple[int, int, int, int]:
+    """
+    Deterministically snap a VLM-predicted `[texture]` crop box to avoid slicing off the edge
+    of logos, avatars, or illustrations when the VLM box is off by 10-40px on a uniform background.
+    Only expands an edge if that border clearly intersects non-background foreground pixels and
+    cleanly reaches background within `max_expand_px`.
+    """
+    import numpy as np
+
+    w, h = img_rgb.size
+    if w < 16 or h < 16 or rw >= int(w * 0.75) or rh >= int(h * 0.75):
+        return rx, ry, rw, rh
+
+    arr = np.asarray(img_rgb, dtype=np.float32)
+    x1, y1 = max(0, rx), max(0, ry)
+    x2, y2 = min(w, rx + rw), min(h, ry + rh)
+    if x2 - x1 < 8 or y2 - y1 < 8:
+        return rx, ry, rw, rh
+
+    # Estimate local background color from an outer ring around the candidate box
+    pad = 16
+    ox1, oy1 = max(0, x1 - pad), max(0, y1 - pad)
+    ox2, oy2 = min(w, x2 + pad), min(h, y2 + pad)
+    ring_samples = []
+    if oy1 < y1:
+        ring_samples.append(arr[oy1:y1, ox1:ox2].reshape(-1, 3))
+    if y2 < oy2:
+        ring_samples.append(arr[y2:oy2, ox1:ox2].reshape(-1, 3))
+    if ox1 < x1:
+        ring_samples.append(arr[y1:y2, ox1:x1].reshape(-1, 3))
+    if x2 < ox2:
+        ring_samples.append(arr[y1:y2, x2:ox2].reshape(-1, 3))
+    if not ring_samples:
+        return rx, ry, rw, rh
+
+    ring = np.concatenate(ring_samples, axis=0)
+    bg_med = np.median(ring, axis=0)
+    # Only snap when the surrounding background is reasonably uniform (e.g. dark bar, card bg)
+    bg_mad = float(np.median(np.abs(ring - bg_med)))
+    if bg_mad > 16.0:
+        return rx, ry, rw, rh
+
+    def _col_has_fg(cx: int, cy1: int, cy2: int) -> bool:
+        if cx < 0 or cx >= w or cy2 <= cy1:
+            return False
+        diff = np.abs(arr[cy1:cy2, cx] - bg_med).mean(axis=1)
+        return float((diff > fg_thresh).mean()) >= 0.02
+
+    def _row_has_fg(cy: int, cx1: int, cx2: int) -> bool:
+        if cy < 0 or cy >= h or cx2 <= cx1:
+            return False
+        diff = np.abs(arr[cy, cx1:cx2] - bg_med).mean(axis=1)
+        return float((diff > fg_thresh).mean()) >= 0.02
+
+    # Expand any edge that slices through foreground pixels until it clears onto background
+    if _col_has_fg(x1, y1, y2):
+        nx1 = x1
+        steps = 0
+        while nx1 > 0 and steps < max_expand_px and _col_has_fg(nx1 - 1, y1, y2):
+            nx1 -= 1
+            steps += 1
+        if steps < max_expand_px:
+            x1 = max(0, nx1 - 2)
+    if _col_has_fg(x2 - 1, y1, y2):
+        nx2 = x2
+        steps = 0
+        while nx2 < w and steps < max_expand_px and _col_has_fg(nx2, y1, y2):
+            nx2 += 1
+            steps += 1
+        if steps < max_expand_px:
+            x2 = min(w, nx2 + 2)
+    if _row_has_fg(y1, x1, x2):
+        ny1 = y1
+        steps = 0
+        while ny1 > 0 and steps < max_expand_px and _row_has_fg(ny1 - 1, x1, x2):
+            ny1 -= 1
+            steps += 1
+        if steps < max_expand_px:
+            y1 = max(0, ny1 - 2)
+    if _row_has_fg(y2 - 1, x1, x2):
+        ny2 = y2
+        steps = 0
+        while ny2 < h and steps < max_expand_px and _row_has_fg(ny2, x1, x2):
+            ny2 += 1
+            steps += 1
+        if steps < max_expand_px:
+            y2 = min(h, ny2 + 2)
+
+    return x1, y1, max(4, x2 - x1), max(4, y2 - y1)
+
+
 def _dedupe_overlapping_items(items: list[dict], iou_threshold: float = 0.85) -> list[dict]:
     """Remove near-duplicate nested boxes (IoU > 0.85), preferring matched or tighter inner boxes."""
     kept: list[dict] = []
@@ -437,6 +562,57 @@ async def _post_gateway_messages(endpoint: str, headers: dict[str, str], body: d
         return await client.post(endpoint, headers=headers, json=body)
 
 
+def _refine_suggestions(png_bytes, items, catalog, warnings):
+    """Adjust proposals only. Manually confirmed boxes are never changed here."""
+    import numpy as np
+    from app.matching.texture_geometry import refine_texture, snap_photo
+    from app.matching.asset_discovery import supplement
+
+    hashes = {str(e["id"]): e.get("image_hash") for e in catalog if e.get("id")}
+    with Image.open(io.BytesIO(png_bytes)) as src:
+        rgb = src.convert("RGB")
+    ref = np.asarray(rgb)
+    for it in items:
+        if it.get("element_kind") != "texture" or not it.get("rect"):
+            continue
+        try:
+            r = it["rect"]
+            digest = hashes.get(it.get("matched_element_id"))
+            if digest and re.fullmatch(r"[a-fA-F0-9]{64}", digest):
+                path = get_nas_element_image_path(digest)
+                if path.is_file():
+                    with Image.open(path) as asset:
+                        r, plausible = refine_texture(ref, asset, r)
+                    if not plausible:
+                        it.update(matched_element_id=None, match_confidence=None, match_reason=None)
+                        warnings.append(f"{it.get('name')} 与共享原图构图差异较大，请确认原稿裁切范围")
+            if not it.get("matched_element_id"):
+                box = snap_texture_crop_bbox(rgb, r["x"], r["y"], r["w"], r["h"])
+                r = snap_photo(ref, dict(zip(("x", "y", "w", "h"), box)))
+            it.update(rect=r, base_width=r["w"], base_height=r["h"])
+        except (OSError, ValueError, TypeError, KeyError):
+            logger.warning("Texture proposal unchanged", exc_info=True)
+
+    empty = not items
+    supplement(ref, items, catalog, MAX_EXTRACT_ITEMS)
+    if catalog:
+        try:
+            from app.matching.source_match import correct_bindings
+            correct_bindings(ref,items,catalog)
+            from app.matching.sparse_binding import partial_bindings
+            partial_bindings(ref,items,catalog)
+        except Exception:
+            logger.warning("Shared image comparison skipped",exc_info=True)
+        try:
+            from app.matching.layered_assets import supplement_layers
+            supplement_layers(ref, items, catalog, MAX_EXTRACT_ITEMS)
+        except Exception:
+            logger.warning("Optional card matching skipped", exc_info=True)
+    if empty and items:
+        warnings[:] = [w for w in warnings if "未识别到需要裁切" not in w and "未保留到需要裁切" not in w]
+        warnings.append("已从原稿特征补充候选图元，请检查裁切范围")
+
+
 async def extract_components_via_vision(
     png_bytes: bytes,
     width: int,
@@ -446,13 +622,16 @@ async def extract_components_via_vision(
     model_id: str,
     catalog_elements: list[dict[str, Any]] | None = None,
     extra_prompt: str = "",
+    protocol: str = "anthropic",
 ) -> tuple[list[dict], int, bool, list[str]]:
     """
-    Call intranet Anthropic `/v1/messages` directly via httpx (zero CLI tools, non-blocking).
+    Call intranet Anthropic `/v1/messages` (or OpenAI `/v1/chat/completions` when protocol=="openai")
+    directly via httpx (zero CLI tools, non-blocking).
     Allows 1 primary vision extraction + at most 1 controlled JSON-repair round on parse failure.
     Returns (items, latency_ms, repaired, warnings).
     """
-    endpoint = _normalize_messages_endpoint(gateway_base_url)
+    use_openai = protocol == "openai"
+    endpoint = _normalize_messages_endpoint(gateway_base_url, protocol="openai" if use_openai else "anthropic")
     # Pre-scale vision input to <= 1568px longest edge to match Anthropic's internal vision limit
     vision_bytes = png_bytes
     vision_w, vision_h = width, height
@@ -479,8 +658,10 @@ async def extract_components_via_vision(
         f"第一张图是待拆解的静态设计稿，精确像素尺寸为 {vision_w}×{vision_h}。"
         f"请识别图中主要业务组件，并以该 {vision_w}×{vision_h} 图像上的绝对像素坐标 bbox: [x1, y1, x2, y2] 返回指定 JSON。"
     )
+    from app.matching.catalog_rank import shortlist
+    catalog_elements = await asyncio.to_thread(shortlist, png_bytes, catalog_elements)
     if catalog_elements:
-        contact_sheet_bytes, ref_map = _build_catalog_contact_sheet(catalog_elements, max_items=24)
+        contact_sheet_bytes, ref_map = _build_catalog_contact_sheet(catalog_elements, max_items=60)
         compact_catalog = []
         for item in catalog_elements[:60]:
             cid = str(item.get("id") or "").strip()
@@ -500,7 +681,7 @@ async def extract_components_via_vision(
             compact_catalog.append(entry)
         if compact_catalog:
             sheet_hint = (
-                "第二张图是已有共享图元的参考图板（每格左上角标有 #ref_index）。"
+                "第二张图是已有共享图元的参考图板（每格左上角标有 #ref_index）。单独检查透明装饰、背景光、叠层和遮挡。共享图只露出局部时仍可匹配，写出可见区域及裁切方向。带文字的控件如果使用了不含文字的共享底图，底图作为 texture，文字留给可编辑 DOM。"
                 if contact_sheet_bytes
                 else ""
             )
@@ -510,42 +691,79 @@ async def extract_components_via_vision(
                 + json.dumps(compact_catalog, ensure_ascii=False)
             )
 
-    headers = {
-        "x-api-key": api_key,
-        "Authorization": f"Bearer {api_key}",
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json",
-    }
-    user_content: list[dict[str, Any]] = [
-        {
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": "image/png",
-                "data": b64_img,
-            },
+    if use_openai:
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "content-type": "application/json",
         }
-    ]
-    if contact_sheet_bytes:
-        user_content.append(
+        user_content: list[dict[str, Any]] = [
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/png;base64,{b64_img}", "detail": "high"},
+            }
+        ]
+        if contact_sheet_bytes:
+            sheet_b64 = base64.b64encode(contact_sheet_bytes).decode("ascii")
+            user_content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/png;base64,{sheet_b64}", "detail": "high"},
+                }
+            )
+        user_content.append({"type": "text", "text": user_instruction})
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ]
+        body: dict[str, Any] = {
+            "model": model_id,
+            "max_tokens": 8192,
+            "messages": messages,
+        }
+    else:
+        headers = {
+            "x-api-key": api_key,
+            "Authorization": f"Bearer {api_key}",
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        user_content = [
             {
                 "type": "image",
                 "source": {
                     "type": "base64",
                     "media_type": "image/png",
-                    "data": base64.b64encode(contact_sheet_bytes).decode("ascii"),
+                    "data": b64_img,
                 },
             }
-        )
-    user_content.append({"type": "text", "text": user_instruction})
-    messages = [{"role": "user", "content": user_content}]
-    body = {
-        "model": model_id,
-        "max_tokens": 4096,
-        "system": system_prompt,
-        "messages": messages,
-    }
+        ]
+        if contact_sheet_bytes:
+            user_content.append(
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": base64.b64encode(contact_sheet_bytes).decode("ascii"),
+                    },
+                }
+            )
+        user_content.append({"type": "text", "text": user_instruction})
+        messages = [{"role": "user", "content": user_content}]
+        body = {
+            "model": model_id,
+            "max_tokens": 4096,
+            "system": system_prompt,
+            "messages": messages,
+        }
 
+    if settings.ds_static_batch_enabled and not use_openai and model_id == "deepseek-flash":
+        body["thinking"] = {"type": "disabled"}
+        user_content[-1]["text"] += (
+            "\n同款重复图元逐个返回各自的框，不能把整行或多张不同状态合为一张图。"
+            "有实拍图时核对主体姿势和拍摄角度。优先覆盖全部不同状态，同款多次出现也不要遗漏。"
+            "不要把叠有标题、按钮的界面区域当作装饰图。仅返回需要的素材和完整坐标，描述精简。"
+        )
     t0 = time.monotonic()
     repaired = False
     try:
@@ -559,7 +777,7 @@ async def extract_components_via_vision(
         safe_err = sanitize_text(resp.text, 300)
         raise ValueError(f"模型网关返回错误 HTTP {resp.status_code}: {safe_err}")
 
-    raw_text = _extract_anthropic_text(resp.json())
+    raw_text = _extract_chat_completion_text(resp.json()) if use_openai else _extract_anthropic_text(resp.json())
     try:
         items, warnings = _validate_extracted_items(
             raw_text,
@@ -573,22 +791,34 @@ async def extract_components_via_vision(
     except Exception as parse_err:
         # At most 1 controlled JSON-repair call
         repaired = True
-        repair_body = {
-            "model": model_id,
-            "max_tokens": 4096,
-            "system": system_prompt,
-            "messages": [
-                *messages,
-                {"role": "assistant", "content": raw_text[:6000]},
-                {
-                    "role": "user",
-                    "content": (
-                        f"上一次返回的 JSON 结构解析失败（{parse_err}）。"
-                        "请严格修复并只输出合法 JSON 对象 {\"items\": [...]}，不要附加任何解释。"
-                    ),
-                },
-            ],
-        }
+        repair_messages = [
+            *messages,
+            {"role": "assistant", "content": raw_text[:6000]},
+            {
+                "role": "user",
+                "content": (
+                    f"上一次返回的 JSON 结构解析失败（{parse_err}）。"
+                    "请严格修复并只输出合法 JSON 对象 {\"items\": [...]}，不要附加任何解释。"
+                ),
+            },
+        ]
+        repair_body: dict[str, Any] = (
+            {"model": model_id, "max_tokens": 8192, "messages": repair_messages}
+            if use_openai
+            else {"model": model_id, "max_tokens": 4096, "system": system_prompt, "messages": repair_messages}
+        )
+        if not use_openai and model_id == "deepseek-flash":
+            # The single recovery attempt should spend its budget producing JSON.
+            # If the gateway returned no usable text, do not send an empty assistant turn.
+            repair_body["max_tokens"] = 8192
+            repair_body["thinking"] = {"type": "disabled"}
+            if not raw_text.strip():
+                repair_body["messages"] = [
+                    {"role": "user", "content": [
+                        *user_content,
+                        {"type": "text", "text": "直接返回完整 JSON 对象，包含 items 数组。"},
+                    ]}
+                ]
         try:
             resp2 = await _post_gateway_messages(endpoint, headers, repair_body)
         except httpx.TimeoutException:
@@ -597,7 +827,7 @@ async def extract_components_via_vision(
             raise ValueError(f"连接模型网关失败: {sanitize_text(str(exc), 300)}")
         if resp2.status_code >= 400:
             raise ValueError(f"AI 返回结构无法解析，请改用「手画框」或重试（HTTP {resp2.status_code}）")
-        raw_text2 = _extract_anthropic_text(resp2.json())
+        raw_text2 = _extract_chat_completion_text(resp2.json()) if use_openai else _extract_anthropic_text(resp2.json())
         try:
             items, warnings = _validate_extracted_items(
                 raw_text2,
@@ -610,6 +840,9 @@ async def extract_components_via_vision(
             )
         except Exception as err2:
             raise ValueError(f"AI 识别返回格式经修复后仍不合法，请直接使用「手画框」标注: {sanitize_text(str(err2), 200)}")
+
+    if items or catalog_elements:
+        await asyncio.to_thread(_refine_suggestions, png_bytes, items, catalog_elements or [], warnings)
 
     latency_ms = int((time.monotonic() - t0) * 1000)
     return items, latency_ms, repaired, warnings

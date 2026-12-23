@@ -284,6 +284,8 @@ export const TraceStream: React.FC<TraceStreamProps> = ({
   // Style A: Figma UI3 Collapsible Summary Pill (default collapsed when finished!)
   if (traceStyle === 'summary-pill') {
     const open = isRunning || showErrSummary || summaryExpanded
+    const latest = visibleEvents[visibleEvents.length - 1]
+    const stage = !showErrSummary && latest?.rsi_stage
     return (
       <div className="space-y-1.5">
         <button
@@ -301,9 +303,9 @@ export const TraceStream: React.FC<TraceStreamProps> = ({
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-success-text)' }} />
             )}
             <span className="text-[11px] font-medium truncate" style={{ color: 'var(--pf-text)' }}>
-              {isRunning
+              {stage || (isRunning
                 ? `执行中 · 第 ${visibleEvents.length} 步`
-                : `已完成 ${visibleEvents.length} 步（读 ${readCount} · 改 ${editCount}）`}
+                : `已完成 ${visibleEvents.length} 步（读 ${readCount} · 改 ${editCount}）`)}
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0 text-[10px] font-mono" style={{ color: 'var(--pf-text-muted)' }}>
