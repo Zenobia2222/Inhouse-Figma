@@ -670,7 +670,7 @@ class ConcurrentRunManager:
         # Prepare runtime snapshot parameters: per-user BYOK settings override root .env defaults
         from app.harness import clean_gateway_url, parse_harness
 
-        engine_type = os.getenv("PROTOFORGE_RUNNER_ENGINE", "codex_cli").strip() or "codex_cli"
+        engine_type = settings.protoforge_runner_engine
         gateway_url = (
             clean_gateway_url(user_setting.gateway_base_url if user_setting else None)
             or settings.llm_gateway_base_url
@@ -1191,8 +1191,11 @@ class ConcurrentRunManager:
 
         except Exception as exc:
             final_status = "failed"
-            error_code = error_code or "GATEWAY_ERROR"
             error_safe = humanize_error(exc)
+            if error_code != "ARTIFACT_INVALID" and "并发数已达上限" in error_safe:
+                error_code = "CONCURRENCY_LIMIT"
+            else:
+                error_code = error_code or "GATEWAY_ERROR"
             error_detail = sanitize_text(f"{type(exc).__name__}: {exc}", max_len=2000)
             logger.exception(
                 "Run failed: run_id=%s project_id=%s page_id=%s code=%s error=%s",

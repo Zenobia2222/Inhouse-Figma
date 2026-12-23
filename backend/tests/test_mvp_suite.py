@@ -484,8 +484,11 @@ async def test_us05_us06_validation_gate_rollback_revert_and_timeout():
 async def test_locked_sonnet_runtime_and_byok_masking():
     client = await _login_client("admin", "admin123")
     try:
+        from app.config import settings as app_settings
+
         runtime = (await client.get("/api/config/runtime")).json()
-        assert runtime["engine_type"] == "cc_cli"
+        assert runtime["engine_type"] == app_settings.protoforge_runner_engine
+        assert runtime["engine_type"] in ("codex_cli", "cc_cli")
         assert runtime["locked_model"]
 
         # Verify per-user BYOK save only returns masked key and never leaks plaintext
@@ -493,7 +496,7 @@ async def test_locked_sonnet_runtime_and_byok_masking():
         assert put_res.status_code == 200
         body = put_res.json()
         assert body["configured"] is True
-        assert body["engine_type"] == "cc_cli"
+        assert body["engine_type"] == app_settings.protoforge_runner_engine
         assert "api_key_encrypted" not in body
         assert "sk-test-byok-secret-123456" not in json.dumps(body)
 

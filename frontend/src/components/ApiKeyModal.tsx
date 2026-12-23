@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Cpu, KeyRound, Loader2, RefreshCw, SlidersHorizontal, Trash2, X, Zap } from 'lucide-react'
 import { api } from '../api'
 import type { HarnessSettings, ModelProbeOut, UserApiKeyStatus } from '../types'
@@ -6,6 +6,7 @@ import type { HarnessSettings, ModelProbeOut, UserApiKeyStatus } from '../types'
 interface Props {
   open: boolean
   status: UserApiKeyStatus | null
+  focusSection?: 'mastergo' | null
   onClose: () => void
   onUpdated: (next: UserApiKeyStatus) => void
 }
@@ -87,8 +88,10 @@ const Toggle: React.FC<{ checked: boolean; onChange: (v: boolean) => void; text:
   </label>
 )
 
-export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated }) => {
+export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClose, onUpdated }) => {
   const [tab, setTab] = useState<TabId>('conn')
+  const [highlightMg, setHighlightMg] = useState(false)
+  const mgSectionRef = useRef<HTMLElement | null>(null)
   const [apiKeyInput, setApiKeyInput] = useState('')
   const [gatewayInput, setGatewayInput] = useState('')
   const [genModel, setGenModel] = useState('')
@@ -126,9 +129,18 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
       setDcProbeMsg(null)
       setError('')
       setSuccessMsg('')
+      if (focusSection === 'mastergo') {
+        setHighlightMg(true)
+        window.setTimeout(() => {
+          mgSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        }, 60)
+        window.setTimeout(() => setHighlightMg(false), 2600)
+      } else {
+        setHighlightMg(false)
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
+  }, [open, focusSection])
 
   const toolSet = useMemo(() => new Set(h.gen_allowed_tools.split(',').map((t) => t.trim()).filter(Boolean)), [h.gen_allowed_tools])
 
@@ -214,7 +226,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
       setMgTokenInput('')
       setH({ ...FALLBACK_HARNESS, ...(updated.harness || {}) })
       setSuccessMsg(
-        `已保存 · 网关=${updated.effective_gateway_base_url} · 生成模型=${updated.locked_model} · 拆图元=${updated.deconstruct_model}`,
+        `已保存 · 网关=${updated.effective_gateway_base_url} · 生成模型=${updated.locked_model} · 拆图元=${updated.deconstruct_model} · MasterGo=${updated.mastergo_token_configured ? '已配置' : '未配置'}`,
       )
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败，请重试')
@@ -372,19 +384,33 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
             {tab === 'conn' && (
               <>
                 <div
-                  className="p-3 rounded-lg border flex items-center justify-between gap-2"
+                  className="p-3 rounded-lg border flex flex-wrap items-center justify-between gap-2"
                   style={{ backgroundColor: 'var(--pf-bg-subtle)', borderColor: 'var(--pf-border)' }}
                 >
-                  <div className="min-w-0 text-xs">
-                    <span style={muted}>当前个人密钥：</span>
-                    {status?.configured ? (
-                      <span className="font-mono inline-flex items-center gap-1" style={{ color: 'var(--pf-success-text)' }}>
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        {status.masked_key}
-                      </span>
-                    ) : (
-                      <span style={{ color: 'var(--pf-warn-text)' }}>尚未配置（提交生成前需先配置）</span>
-                    )}
+                  <div className="flex flex-wrap items-center gap-2 min-w-0 text-[11px]">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono ${
+                        status?.configured ? 'pf-pill-success' : 'pf-pill-warn'
+                      }`}
+                    >
+                      {status?.configured ? <CheckCircle2 className="w-3 h-3" /> : null}
+                      LLM Key: {status?.configured ? status.masked_key : '未配置'}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono ${
+                        status?.deconstruct_key_masked || status?.configured ? 'pf-pill-success' : 'pf-pill-warn'
+                      }`}
+                    >
+                      拆图元: {status?.deconstruct_key_masked || (status?.configured ? '复用主 Key' : '未配置')}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono ${
+                        status?.mastergo_token_configured ? 'pf-pill-success' : 'pf-pill-warn'
+                      }`}
+                    >
+                      {status?.mastergo_token_configured ? <CheckCircle2 className="w-3 h-3" /> : null}
+                      MasterGo: {status?.mastergo_token_configured ? (status.mastergo_token_masked || '已配置') : '未配置'}
+                    </span>
                   </div>
                   {status?.configured && (
                     <button
@@ -537,7 +563,12 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
                 </section>
 
                 {/* MasterGo Personal Access Token (Phase 5) */}
-                <section className="pf-card p-3.5 space-y-3">
+                <section
+                  ref={mgSectionRef}
+                  className={`pf-card p-3.5 space-y-3 transition-shadow ${
+                    highlightMg ? 'ring-2 ring-[var(--pf-accent)]' : ''
+                  }`}
+                >
                   <div className="text-xs font-semibold flex items-center justify-between gap-2" style={{ color: 'var(--pf-text)' }}>
                     <span className="flex items-center gap-1.5">
                       <KeyRound className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
@@ -675,7 +706,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, onClose, onUpdated 
               </button>
               <button
                 type="submit"
-                disabled={saving || (!status?.configured && !apiKeyInput.trim())}
+                disabled={saving || (!status?.configured && !apiKeyInput.trim() && !mgTokenInput.trim())}
                 className="pf-btn-primary px-4 py-2 text-xs font-medium disabled:opacity-45 cursor-pointer whitespace-nowrap"
               >
                 {saving ? '保存中...' : '保存全部配置'}

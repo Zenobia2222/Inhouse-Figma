@@ -68,7 +68,7 @@ CODEX_FROZEN_PROMPT_CONTRACT = """Codex CLI 零 Harness 冻结模式，不注入
 以下为实际生效的 3 条精简规则（系统锁定，不可编辑）：
 
 1. 目标画布分辨率为 {viewport_width}×{viewport_height}，最终入口必须为当前目录的 `index.html`（文件组织方式自由发挥）。
-2. 离线自包含底线：禁止任何外链 CDN（`http://` 或 `https://` 脚本、样式、字体或图片），图片与 SVG 使用本地 `./assets/<hash>.(png|svg)`。
+2. 离线自包含底线：禁止任何外链 CDN（`http://` 或 `https://` 脚本、样式、字体或图片），图片与 SVG 使用本地 `./assets/<hash>.(png|svg)`。禁止在终端执行 `npm install`（浏览器、字体包或 CLI 工具）及调用不存在的 `apply_patch` 命令，请直接使用本地已安装环境或标准文件读写修改代码。
 3. 动态挂载上下文路径（按当前运行实际存在项注入）：
    - MasterGo 离线设计快照位于 `.context/mastergo/index.json` 与 `.context/mastergo/sections/chunk_*.json`。
    - 所有 `./assets/<hash>.(png|svg)` 资产已就绪于当前目录 `./assets/` 下，直接检查或引用即可，无需搜索工作区外目录；需要查看本地图片内容时请直接调用内置 `view_image` 工具，禁止使用 PIL/montage/chafa/viu 拼图或终端预览。
@@ -89,7 +89,7 @@ def _build_minimal_codex_prompt(ctx: AgentRunContext, ref_images: Optional[list[
 
     lines: list[str] = [
         f"1. 目标画布分辨率为 {ctx.viewport_width}×{ctx.viewport_height}，最终入口必须为当前目录的 `index.html`（文件组织方式自由发挥）。",
-        "2. 离线自包含底线：禁止任何外链 CDN（`http://` 或 `https://` 脚本、样式、字体或图片），图片与 SVG 使用本地 `./assets/<hash>.(png|svg)`。",
+        "2. 离线自包含底线：禁止任何外链 CDN（`http://` 或 `https://` 脚本、样式、字体或图片），图片与 SVG 使用本地 `./assets/<hash>.(png|svg)`。禁止在终端执行 `npm install`（浏览器、字体包或 CLI 工具）及调用不存在的 `apply_patch` 命令，请直接使用本地已安装环境或标准文件读写修改代码。",
     ]
 
     ctx_facts: list[str] = []

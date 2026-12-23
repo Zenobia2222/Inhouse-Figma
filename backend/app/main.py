@@ -584,7 +584,7 @@ def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
         or (settings.deconstruct_model_id or "").strip()
         or eff_model
     )
-    engine_type = os.getenv("PROTOFORGE_RUNNER_ENGINE", "codex_cli").strip() or "codex_cli"
+    engine_type = settings.protoforge_runner_engine
     is_codex = engine_type == "codex_cli"
     return UserApiKeyOut(
         configured=bool(row and row.api_key_encrypted),
@@ -730,7 +730,7 @@ async def get_runtime_config(
     _user: UserInfo = Depends(get_current_user),
 ):
     return RuntimeConfigOut(
-        engine_type="cc_cli",
+        engine_type=settings.protoforge_runner_engine,
         locked_model=_effective_locked_model(),
         task_timeout_sec=settings.run_timeout_seconds,
         max_concurrent_runs=settings.max_concurrent_runs,
@@ -806,7 +806,7 @@ async def get_ops_metrics(
         total_versions=total_versions,
         total_runs=total_runs,
         success_rate=overall_rate,
-        engine_type="cc_cli",
+        engine_type=settings.protoforge_runner_engine,
         locked_model=_effective_locked_model(),
         claude_cli_available=bool(_shutil.which("claude")),
         loaded_profiles=len(list_experiment_profiles()),

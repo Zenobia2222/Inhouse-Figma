@@ -26,13 +26,26 @@ interface Props {
 }
 
 const STATE_LABELS: Record<string, string> = {
-  QUEUED: '排队中，准备启动 MasterGo MCP 适配器...',
-  FETCHING: '正在拉取 MasterGo 全量设计分区（Sections）...',
+  QUEUED: '排队中，准备连接 MasterGo 设计服务...',
+  FETCHING: '正在拉取 MasterGo 全量设计分区...',
   LOCALIZING: '正在安全净化 SVG 并本地化位图资产...',
   READY: '离线设计快照编译完成',
   FAILED: '快照编译失败',
   CANCELLED: '导入已取消',
-  EXPIRED: '快照已过期',
+  EXPIRED: '快照已过期，请重新导入',
+}
+
+const REFERENCE_SOURCE_LABELS: Record<string, string> = {
+  mcp_render: '云端自动渲染',
+  user_upload: '手动上传',
+  none: '无（纯结构化数据）',
+}
+
+function formatElapsedMmSs(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  const mm = String(Math.floor(s / 60)).padStart(2, '0')
+  const ss = String(s % 60).padStart(2, '0')
+  return `${mm}:${ss}`
 }
 
 export const MasterGoImportModal: React.FC<Props> = ({
@@ -57,14 +70,25 @@ export const MasterGoImportModal: React.FC<Props> = ({
   const [cancelling, setCancelling] = useState(false)
   const [bundle, setBundle] = useState<MasterGoBundleOut | null>(null)
   const [error, setError] = useState('')
+  const [pollPaused, setPollPaused] = useState(false)
+  const [elapsedSec, setElapsedSec] = useState(0)
 
   const pollTimerRef = useRef<number | null>(null)
+  const elapsedTimerRef = useRef<number | null>(null)
+  const pollFailCountRef = useRef(0)
   const refInputRef = useRef<HTMLInputElement | null>(null)
 
   const stopPolling = () => {
     if (pollTimerRef.current !== null) {
       window.clearInterval(pollTimerRef.current)
       pollTimerRef.current = null
+    }
+  }
+
+  const stopElapsedTimer = () => {
+    if (elapsedTimerRef.current !== null) {
+      window.clearInterval(elapsedTimerRef.current)
+      elapsedTimerRef.current = null
     }
   }
 
@@ -75,36 +99,76 @@ export const MasterGoImportModal: React.FC<Props> = ({
       setSelectedLayerId('')
       setRefHash(null)
       setRefPreviewUrl(null)
-      if (initialBundle && initialBundle.state === 'READY') {
+      setPollPaused(false)
+      pollFailCountRef.current = 0
+      if (
+        initialBundle &&
+        ['READY', 'QUEUED', 'FETCHING', 'LOCALIZING'].includes(initialBundle.state)
+      ) {
         setBundle(initialBundle)
+        const startMs = Date.parse(initialBundle.created_at)
+        setElapsedSec(Number.isFinite(startMs) ? Math.max(0, Math.floor((Date.now() - startMs) / 1000)) : 0)
       } else {
         setBundle(null)
+        setElapsedSec(0)
       }
     } else {
       stopPolling()
+      stopElapsedTimer()
     }
-    return () => stopPolling()
+    return () => {
+      stopPolling()
+      stopElapsedTimer()
+    }
   }, [open, initialBundle])
 
   useEffect(() => {
     stopPolling()
+    stopElapsedTimer()
     if (!open || !projectId || !bundle) return
     if (!['QUEUED', 'FETCHING', 'LOCALIZING'].includes(bundle.state)) return
+
+    const createdMs = Date.parse(bundle.created_at)
+    if (Number.isFinite(createdMs)) {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - createdMs) / 1000)))
+    }
+    elapsedTimerRef.current = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1)
+    }, 1000)
+
+    if (pollPaused) {
+      return () => {
+        stopElapsedTimer()
+      }
+    }
 
     pollTimerRef.current = window.setInterval(async () => {
       try {
         const latest = await api.getMasterGoBundle(projectId, bundle.id)
+        pollFailCountRef.current = 0
         setBundle(latest)
         if (!['QUEUED', 'FETCHING', 'LOCALIZING'].includes(latest.state)) {
           stopPolling()
+          stopElapsedTimer()
         }
       } catch (err) {
-        stopPolling()
-        setError(err instanceof Error ? err.message : '轮询导入状态失败')
+        pollFailCountRef.current += 1
+        if (pollFailCountRef.current >= 3) {
+          stopPolling()
+          setPollPaused(true)
+          setError(
+            err instanceof Error
+              ? `连续 3 次查询进度失败：${err.message}`
+              : '连续 3 次查询进度失败，请检查网络后点击「继续检查进度」。',
+          )
+        }
       }
     }, 1500)
-    return () => stopPolling()
-  }, [open, projectId, bundle?.id, bundle?.state])
+    return () => {
+      stopPolling()
+      stopElapsedTimer()
+    }
+  }, [open, projectId, bundle?.id, bundle?.state, pollPaused])
 
   if (!open) return null
 
@@ -115,7 +179,7 @@ export const MasterGoImportModal: React.FC<Props> = ({
     if (!projectId) return
     const trimmed = url.trim()
     if (!trimmed) {
-      setError('请粘贴 MasterGo 设计稿链接（https://mastergo.com/file/...）')
+      setError('请粘贴 MasterGo 设计稿链接（https://mastergo.com/file/... 或 mastergo_mcp://...）')
       return
     }
     setParsing(true)
@@ -165,6 +229,9 @@ export const MasterGoImportModal: React.FC<Props> = ({
     }
     setSubmitting(true)
     setError('')
+    setPollPaused(false)
+    pollFailCountRef.current = 0
+    setElapsedSec(0)
     try {
       const created = await api.startMasterGoImport(projectId, {
         url: trimmed,
@@ -281,10 +348,18 @@ export const MasterGoImportModal: React.FC<Props> = ({
                       style={{ color: 'var(--pf-text-muted)' }}
                     />
                     <input
-                      type="url"
+                      type="text"
                       value={url}
-                      onChange={(e) => setUrl(e.target.value)}
-                      placeholder="https://mastergo.com/file/<file_id>?page_id=...&layer_id=..."
+                      onChange={(e) => {
+                        setUrl(e.target.value)
+                        setLayers([])
+                        setSelectedLayerId('')
+                        setError('')
+                        setBundle((prev) =>
+                          prev && ['FAILED', 'CANCELLED', 'EXPIRED'].includes(prev.state) ? null : prev,
+                        )
+                      }}
+                      placeholder="https://mastergo.com/file/... 或 mastergo_mcp://<file_id>?page_id=...&layer_id=..."
                       className="pf-input w-full pl-8 pr-3 py-2 text-xs font-mono"
                     />
                   </div>
@@ -298,7 +373,7 @@ export const MasterGoImportModal: React.FC<Props> = ({
                   </button>
                 </div>
                 <p className="text-[11px]" style={{ color: 'var(--pf-text-muted)' }}>
-                  支持含 <code>layer_id</code> / <code>source_layer_id</code> 的画板链接，或仅含 <code>page_id</code> 的页面链接（不支持 <code>/goto/</code> 短链）。
+                  支持 <code>https://mastergo.com/file/...</code> 与 <code>mastergo_mcp://...</code> 协议链接（含 <code>layer_id</code> / <code>source_layer_id</code> 或 <code>page_id</code>，不支持 <code>/goto/</code> 短链）。
                 </p>
               </div>
 
@@ -377,7 +452,7 @@ export const MasterGoImportModal: React.FC<Props> = ({
                   </div>
                 </div>
                 <p className="text-[11px]" style={{ color: 'var(--pf-text-muted)' }}>
-                  留空时系统自动尝试云端渲染（若账号无 10020 权限将自动降级，不影响编译）；若手动上传，须与画板宽高比一致（偏差 ≤5%）。
+                  留空时系统自动尝试云端渲染（若云端渲染不可用将自动降级，不影响编译）；若手动上传，须与画板宽高比一致（偏差 ≤5%）。
                 </p>
                 {refPreviewUrl && (
                   <img
@@ -389,17 +464,31 @@ export const MasterGoImportModal: React.FC<Props> = ({
                 )}
               </div>
 
-              {bundle && (bundle.state === 'FAILED' || bundle.state === 'CANCELLED') && (
+              {bundle && (bundle.state === 'FAILED' || bundle.state === 'CANCELLED' || bundle.state === 'EXPIRED') && (
                 <div
-                  className="rounded-lg border p-2.5 text-xs"
+                  className="rounded-lg border p-2.5 text-xs flex flex-wrap items-center justify-between gap-2"
                   style={{
-                    backgroundColor: 'var(--pf-danger-bg)',
-                    borderColor: 'var(--pf-danger-border)',
-                    color: 'var(--pf-danger-text)',
+                    backgroundColor: bundle.state === 'EXPIRED' ? 'var(--pf-warn-bg)' : 'var(--pf-danger-bg)',
+                    borderColor: bundle.state === 'EXPIRED' ? 'var(--pf-warn-border)' : 'var(--pf-danger-border)',
+                    color: bundle.state === 'EXPIRED' ? 'var(--pf-warn-text)' : 'var(--pf-danger-text)',
                   }}
                 >
-                  上次导入状态：{STATE_LABELS[bundle.state] || bundle.state}
-                  {bundle.error_message ? ` — ${bundle.error_message}` : ''}
+                  <span className="leading-relaxed">
+                    上次导入状态：{STATE_LABELS[bundle.state] || bundle.state}
+                    {bundle.error_message ? ` — ${bundle.error_message}` : ''}
+                  </span>
+                  {bundle.state === 'FAILED' && bundle.error_code === 'MASTERGO_AUTH_ERROR' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose()
+                        onOpenSettings()
+                      }}
+                      className="pf-btn px-2.5 py-1 text-[11px] font-medium shrink-0 cursor-pointer"
+                    >
+                      去更新 Token
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -412,17 +501,40 @@ export const MasterGoImportModal: React.FC<Props> = ({
               <div className="text-sm font-medium" style={{ color: 'var(--pf-text)' }}>
                 {STATE_LABELS[bundle.state] || bundle.state}
               </div>
+              <div className="text-xs font-mono" style={{ color: 'var(--pf-text-secondary)' }}>
+                已用时 {formatElapsedMmSs(elapsedSec)}
+              </div>
+              {elapsedSec >= 15 && (
+                <p className="text-[11px] max-w-md" style={{ color: 'var(--pf-warn-text)' }}>
+                  复杂画板包含较多分区或高清图片，或当前正在排队等待，请耐心等待片刻，无需重复点击。
+                </p>
+              )}
               <p className="text-xs max-w-md" style={{ color: 'var(--pf-text-muted)' }}>
                 正在后台离线编译画板 <code>{bundle.layer_id}</code>，下载位图并净化矢量 SVG。完成后即可脱离 MasterGo 离线生成 V1。
               </p>
-              <button
-                type="button"
-                onClick={handleCancelImport}
-                disabled={cancelling}
-                className="pf-pill-danger px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer disabled:opacity-45"
-              >
-                {cancelling ? '正在取消...' : '取消导入'}
-              </button>
+              <div className="flex items-center gap-2">
+                {pollPaused && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pollFailCountRef.current = 0
+                      setError('')
+                      setPollPaused(false)
+                    }}
+                    className="pf-btn px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer"
+                  >
+                    继续检查进度
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleCancelImport}
+                  disabled={cancelling}
+                  className="pf-pill-danger px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer disabled:opacity-45"
+                >
+                  {cancelling ? '正在取消...' : '取消导入'}
+                </button>
+              </div>
             </div>
           )}
 
@@ -465,6 +577,15 @@ export const MasterGoImportModal: React.FC<Props> = ({
                     </div>
                     <div className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>净化 SVG</div>
                   </div>
+                </div>
+                <div
+                  className="rounded px-2.5 py-1.5 flex items-center justify-between text-[11px]"
+                  style={{ backgroundColor: 'var(--pf-bg-elevated)' }}
+                >
+                  <span style={{ color: 'var(--pf-text-muted)' }}>参考图状态</span>
+                  <span className="font-medium" style={{ color: 'var(--pf-text)' }}>
+                    {REFERENCE_SOURCE_LABELS[bundle.reference_source] || '无（纯结构化数据）'}
+                  </span>
                 </div>
               </div>
 

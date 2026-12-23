@@ -141,7 +141,6 @@ interface ChatTracePaneProps {
   onTogglePickForChat?: () => void
   activeMasterGoBundle?: MasterGoBundleOut | null
   recoverableMasterGoBundle?: MasterGoBundleOut | null
-  onOpenMasterGoModal?: () => void
   onClearMasterGoBundle?: () => void
   onRecoverMasterGoBundle?: (bundle: MasterGoBundleOut) => void
 }
@@ -197,7 +196,6 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   onTogglePickForChat,
   activeMasterGoBundle = null,
   recoverableMasterGoBundle = null,
-  onOpenMasterGoModal,
   onClearMasterGoBundle,
   onRecoverMasterGoBundle,
 }) => {
@@ -587,6 +585,17 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                         <p className="text-[13px] font-medium leading-relaxed whitespace-pre-wrap break-words" style={{ color: 'var(--pf-text)' }}>
                           {run.prompt}
                         </p>
+                        {run.mastergo_bundle_id && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            <span
+                              className="pf-btn-accent-soft inline-flex items-center gap-1 px-2 py-0.5 text-[10px] rounded"
+                              title={`本轮基于 MasterGo 设计快照 ${run.mastergo_bundle_id} 生成`}
+                            >
+                              <Layers className="w-2.5 h-2.5 shrink-0" />
+                              <span>MasterGo 快照</span>
+                            </span>
+                          </div>
+                        )}
                         {run.source_page_ids && run.source_page_ids.length > 0 && (
                           <div className="flex flex-wrap gap-1.5 pt-0.5">
                             {run.source_page_ids.map((spid) => (
@@ -717,6 +726,17 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                               ))}
                             </div>
                           )}
+                          {run.mastergo_bundle_id && (
+                            <div className="flex flex-wrap gap-1">
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/20 border border-white/25 text-[10px]"
+                                title={`本轮基于 MasterGo 设计快照 ${run.mastergo_bundle_id} 生成`}
+                              >
+                                <Layers className="w-2.5 h-2.5 shrink-0" />
+                                <span>MasterGo 快照</span>
+                              </span>
+                            </div>
+                          )}
                           <p className="text-xs leading-relaxed whitespace-pre-wrap break-words">{run.prompt}</p>
                         </div>
                       </div>
@@ -758,7 +778,11 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                                   ? '超时已还原上一版'
                                   : run.status === 'cancelled'
                                     ? '任务已中止'
-                                    : '校验失败已自动回滚'}
+                                    : run.error_code === 'CONCURRENCY_LIMIT'
+                                      ? '并发已达上限'
+                                      : run.error_code === 'ARTIFACT_INVALID'
+                                        ? '校验失败已自动回滚'
+                                        : '生成失败已保留上一版'}
                           </span>
                         </div>
 
@@ -1089,37 +1113,15 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   )}
                 </button>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {onOpenMasterGoModal && (
-                    <button
-                      type="button"
-                      onClick={onOpenMasterGoModal}
-                      disabled={
-                        !project ||
-                        isRunning ||
-                        !activePage ||
-                        activePage.page_type !== 'screen' ||
-                        activePage.current_version > 0 ||
-                        activePage.baseline_version > 0
-                      }
-                      title={
-                        activePage &&
-                        activePage.page_type === 'screen' &&
-                        activePage.current_version === 0 &&
-                        activePage.baseline_version === 0
-                          ? '从 MasterGo 链接导入离线设计快照并生成高保真 V1'
-                          : '仅空白普通页面（screen）支持从 MasterGo 导入 V1'
-                      }
-                      className="pf-btn px-2 py-0.5 text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
-                    >
-                      <Layers className="w-3 h-3" style={{ color: 'var(--pf-accent)' }} />
-                      <span>从 MasterGo 导入</span>
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => designPoolInputRef.current?.click()}
-                    disabled={!project || isRunning || uploadingDesigns}
-                    title="批量上传本页参考设计稿（支持多选 PNG/JPG），勾选后可多屏叠加生成"
+                    disabled={!project || isRunning || uploadingDesigns || Boolean(activeMasterGoBundle)}
+                    title={
+                      activeMasterGoBundle
+                        ? '已绑定 MasterGo 快照，如需混用请先点击 × 解除绑定'
+                        : '批量上传本页参考设计稿（支持多选 PNG/JPG），勾选后可多屏叠加生成'
+                    }
                     className="pf-btn px-2 py-0.5 text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
                   >
                     {uploadingDesigns ? (
@@ -1133,7 +1135,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
               </div>
 
               {!designsCollapsed && projectDesigns.length > 0 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                <div className={`flex items-center gap-1.5 overflow-x-auto pb-0.5 ${activeMasterGoBundle ? 'opacity-50 pointer-events-none' : ''}`}>
                   {projectDesigns.map((d) => {
                     const checked = selectedDesignIds.includes(d.id)
                     return (
@@ -1275,33 +1277,45 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
           )}
 
           {activeMasterGoBundle && (
-            <div
-              className="rounded-lg border px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
-              style={{
-                backgroundColor: 'var(--pf-accent-soft)',
-                borderColor: 'var(--pf-accent)',
-                color: 'var(--pf-text)',
-              }}
-            >
-              <div className="flex items-center gap-1.5 min-w-0">
-                <Layers className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
-                <span className="font-medium truncate">
-                  MasterGo 快照：{activeMasterGoBundle.frame_name || activeMasterGoBundle.layer_id}
-                </span>
-                <span className="text-[10px] font-mono shrink-0 opacity-75">
-                  {activeMasterGoBundle.canvas_width}×{activeMasterGoBundle.canvas_height} · {activeMasterGoBundle.section_count}分区
-                </span>
+            <div className="space-y-1.5 mb-1.5">
+              <div
+                className="rounded-lg border px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                style={{
+                  backgroundColor: 'var(--pf-accent-soft)',
+                  borderColor: 'var(--pf-accent)',
+                  color: 'var(--pf-text)',
+                }}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Layers className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+                  <span className="font-medium truncate">
+                    MasterGo 快照：{activeMasterGoBundle.frame_name || activeMasterGoBundle.layer_id}
+                  </span>
+                  <span className="text-[10px] font-mono shrink-0 opacity-75">
+                    {activeMasterGoBundle.canvas_width}×{activeMasterGoBundle.canvas_height} · {activeMasterGoBundle.section_count}分区
+                  </span>
+                </div>
+                {onClearMasterGoBundle && (
+                  <button
+                    type="button"
+                    onClick={onClearMasterGoBundle}
+                    title="解除当前对话的 MasterGo 快照绑定（不删除后端快照）"
+                    className="p-0.5 rounded hover:opacity-75 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
-              {onClearMasterGoBundle && (
-                <button
-                  type="button"
-                  onClick={onClearMasterGoBundle}
-                  title="解除当前对话的 MasterGo 快照绑定（不删除后端快照）"
-                  className="p-0.5 rounded hover:opacity-75 cursor-pointer shrink-0"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+              <div
+                className="rounded-md border px-2.5 py-1 text-[10px] leading-snug"
+                style={{
+                  backgroundColor: 'var(--pf-bg-subtle)',
+                  borderColor: 'var(--pf-border)',
+                  color: 'var(--pf-text-muted)',
+                }}
+              >
+                当前已绑定 MasterGo 快照，本轮仅使用该快照生成 V1；如需混用请先点击 <code>×</code> 解除绑定
+              </div>
             </div>
           )}
 
@@ -1422,7 +1436,8 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 <button
                   type="button"
                   onClick={onOpenElementPicker}
-                  disabled={!project || isRunning || !visionEnabled}
+                  disabled={!project || isRunning || !visionEnabled || Boolean(activeMasterGoBundle)}
+                  title={activeMasterGoBundle ? '已绑定 MasterGo 快照，如需混用请先点击 × 解除绑定' : undefined}
                   className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
                 >
                   {!visionEnabled ? (
@@ -1436,8 +1451,12 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDeconstructModal}
-                  disabled={!project || isRunning}
-                  title="上传设计稿并精准拆解图元带入本轮对话"
+                  disabled={!project || isRunning || Boolean(activeMasterGoBundle)}
+                  title={
+                    activeMasterGoBundle
+                      ? '已绑定 MasterGo 快照，如需混用请先点击 × 解除绑定'
+                      : '上传设计稿并精准拆解图元带入本轮对话'
+                  }
                   className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
                 >
                   <Sparkles className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />

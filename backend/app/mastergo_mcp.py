@@ -274,8 +274,9 @@ def _extract_mcp_payload(result: dict[str, Any]) -> Any:
         if code == "MASTERGO_FORBIDDEN":
             raise MasterGoMCPError("MASTERGO_FORBIDDEN", "当前 MasterGo 账号无权读取该设计文件，请检查项目权限。")
         if code == "MASTERGO_UNSUPPORTED_ACCOUNT":
-            raise MasterGoMCPError("MASTERGO_UNSUPPORTED_ACCOUNT", "当前 MasterGo 账号未开通 MCP 访问能力。")
-        raise MasterGoMCPError("MASTERGO_TOOL_ERROR", combined[:300] or "MasterGo MCP 工具调用失败。")
+            raise MasterGoMCPError("MASTERGO_UNSUPPORTED_ACCOUNT", "当前 MasterGo 账号未开通设计直连访问能力，请联系管理员或改用上传设计稿。")
+        logger.warning("MasterGo tool returned error: %s", combined[:500])
+        raise MasterGoMCPError("MASTERGO_TOOL_ERROR", "MasterGo 服务请求失败，请确认链接有效且账号有权限后重试。")
 
     if images and not combined:
         return {"images": images}
@@ -360,7 +361,7 @@ class MasterGoMCPClient:
         if not entry.exists():
             raise MasterGoMCPError(
                 "MASTERGO_ADAPTER_MISSING",
-                "后端未预装 MasterGo MCP 适配器，请在部署环境执行 npm ci --omit=dev --ignore-scripts。",
+                "MasterGo 设计直连服务组件尚未就绪，请联系管理员检查部署配置。",
             )
 
         self._temp_dir = Path(tempfile.mkdtemp(prefix="mg_mcp_job_"))
@@ -426,12 +427,14 @@ class MasterGoMCPClient:
             pass
         finally:
             err_tail = _sanitize_stderr(self._stderr_buf.decode("utf-8", errors="replace"), self._token)
+            if err_tail:
+                logger.warning("MasterGo MCP process exited; stderr tail: %s", err_tail[-500:])
             for fut in list(self._pending.values()):
                 if not fut.done():
                     fut.set_exception(
                         MasterGoMCPError(
                             "MASTERGO_PROCESS_EOF",
-                            f"MasterGo MCP 进程提前退出。{(' ' + err_tail[-200:]) if err_tail else ''}",
+                            "MasterGo 连接意外中断，请重试；如持续失败请联系管理员。",
                         )
                     )
             self._pending.clear()
@@ -474,19 +477,25 @@ class MasterGoMCPClient:
             msg = await asyncio.wait_for(fut, timeout=timeout_s)
         except asyncio.TimeoutError as exc:
             self._pending.pop(rid, None)
-            raise MasterGoMCPError("MASTERGO_TIMEOUT", f"MasterGo MCP 请求 {method} 超时（>{int(timeout_s)}s）。") from exc
+            logger.warning("MasterGo RPC timeout on %s (>%ss)", method, int(timeout_s))
+            raise MasterGoMCPError("MASTERGO_TIMEOUT", f"MasterGo 服务响应超时（>{int(timeout_s)}s），请稍后重试。") from exc
 
         if "error" in msg and msg["error"]:
             err = msg["error"]
             emsg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+            logger.warning("MasterGo RPC error on %s: %s", method, emsg[:400])
             code = _detect_error_code(emsg)
             if code == "10020":
                 raise MasterGoRenderPermissionError("10020", "当前 MasterGo 账号未开放云端图层渲染权限（10020）。")
             if code == "10015":
                 raise MasterGoMCPError("10015", "MasterGo 服务端繁忙或解析超时（10015），请稍后重试。")
-            if code in ("MASTERGO_AUTH_ERROR", "MASTERGO_FORBIDDEN", "MASTERGO_UNSUPPORTED_ACCOUNT"):
-                raise MasterGoMCPError(code, emsg[:300])
-            raise MasterGoMCPError("MASTERGO_RPC_ERROR", emsg[:300])
+            if code == "MASTERGO_AUTH_ERROR":
+                raise MasterGoMCPError(code, "MasterGo 个人访问令牌无效或已过期，请在设置中更新。")
+            if code == "MASTERGO_FORBIDDEN":
+                raise MasterGoMCPError(code, "当前 MasterGo 账号无权读取该设计文件，请检查项目权限。")
+            if code == "MASTERGO_UNSUPPORTED_ACCOUNT":
+                raise MasterGoMCPError(code, "当前 MasterGo 账号未开通设计直连访问能力，请联系管理员或改用上传设计稿。")
+            raise MasterGoMCPError("MASTERGO_RPC_ERROR", "MasterGo 服务调用失败，请确认链接有效并稍后重试。")
         return msg.get("result")
 
     def _resolve_tool_name(self, *candidates: str) -> str:
@@ -672,12 +681,20 @@ class MasterGoMCPClient:
                         p_res = p.resolve()
                         p_res.relative_to(self._temp_dir.resolve())
                         return p_res.read_bytes(), False, ""
-            return None, True, "云端渲染未返回有效 PNG 数据，已降级为无参考图模式。"
+            return None, True, "云端参考图未返回有效图片，已跳过参考图并继续使用结构化设计事实编译。"
         except MasterGoRenderPermissionError as exc:
-            return None, True, exc.message
+            return None, True, f"{exc.message} 已使用纯结构化设计事实编译。"
+        except MasterGoRateLimitError as exc:
+            logger.info("MasterGo optional renderLayers rate limited: %s", exc)
+            return None, True, "云端参考图渲染触发限流，已跳过参考图并继续使用结构化设计事实编译。"
+        except MasterGoMCPError as exc:
+            logger.info("MasterGo optional renderLayers degraded (%s): %s", exc.code, exc)
+            if exc.code == "MASTERGO_TIMEOUT":
+                return None, True, "云端参考图渲染超时，已跳过参考图并继续使用结构化设计事实编译。"
+            return None, True, "云端参考图渲染暂时不可用，已使用纯结构化设计事实编译。"
         except Exception as exc:
             logger.info("MasterGo optional renderLayers degraded: %s", exc)
-            return None, True, "云端参考图渲染不可用，已降级为纯设计事实模式。"
+            return None, True, "云端参考图渲染暂时不可用，已使用纯结构化设计事实编译。"
 
     async def close(self) -> None:
         if self._closed:

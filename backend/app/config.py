@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Literal, Optional
-from pydantic import PositiveInt
+from pydantic import Field, PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -73,6 +73,10 @@ class Settings(BaseSettings):
     plugins_dir: str = str((BASE_DIR.parent / "plugins").resolve())
 
     # Claude Code + Claude Sonnet (Single Locked Runtime Stack, configured via root .env)
+    protoforge_runner_engine: Literal["codex_cli", "cc_cli"] = Field(
+        default="codex_cli",
+        validation_alias="PROTOFORGE_RUNNER_ENGINE",
+    )
     llm_gateway_base_url: str = "http://localhost:3000/v1"
     llm_api_key: str = ""
     llm_default_engine: Literal["cc_cli"] = "cc_cli"

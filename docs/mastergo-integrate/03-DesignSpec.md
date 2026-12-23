@@ -149,11 +149,12 @@ flowchart TB
 
 | 组件文件 | 变更要点 | 
 | ----- | ----- | 
-| `MasterGoImportModal.tsx`（新增） | 链接输入、画板单选列表、异步进度与取消、摘要卡片（含降级与缺字体提示）、绑定并预填聊天框 | 
-| `PromptConfigModal.tsx` | 读取 `engine_type`：`codex_cli` 下展示只读冻结契约与说明；`cc_cli` 下保持原自定义编辑 | 
-| `ApiKeyModal.tsx` | 新增 MasterGo Token 加密配置、掩码显示、清空操作及网关/配置提示横幅 | 
-| `ChatTracePane.tsx` | 支持渲染 Codex 工具调用轨迹（含 `view_image` 看图卡片）与分类后的中文错误提示 | 
-| `App.tsx` / `api.ts` / `types.ts` | 空白 `screen` 页并列展示「从 MasterGo 导入」入口、页面刷新自动恢复 `latest-bundle` 绑定 | 
+| `PreviewCanvas.tsx` | 空白 `screen` 页中央引导区与「拆图元」并列展示单一「从 MasterGo 导入设计稿」入口（等宽三列布局）；空白 `flow` 页独立渲染 Flow 引导，不展示 MasterGo / 拆图元入口 |
+| `MasterGoImportModal.tsx`（新增） | 链接输入（兼容 `https://` 与 `mastergo_mcp://`）、画板单选列表、异步进度（含已用时与网络抖动 3 次容错）与取消、摘要卡片（含参考图状态、降级原因与缺字体提示，不展示有效期）、绑定并预填聊天框 |
+| `PromptConfigModal.tsx` | 读取 `engine_type`：`codex_cli` 下展示只读冻结契约、引导在聊天框补充业务规则并隐藏「保存提示词」按钮；`cc_cli` 下保持原自定义编辑 |
+| `ApiKeyModal.tsx` | 顶部状态条拆为 `LLM Key` / `拆图元` / `MasterGo` 三胶囊；支持首次仅填 MasterGo Token 保存；支持 `focusSection="mastergo"` 滚动高亮；保存后不自动关闭弹窗 |
+| `ChatTracePane.tsx` | 移除「本页设计稿池」右上角小「从 MasterGo 导入」入口；绑定态禁用互斥入口并显示说明条；渲染历史「MasterGo 快照」角标、Codex 工具调用轨迹及分类后的中文错误标题 |
+| `App.tsx` / `api.ts` / `types.ts` | 空白 `screen` 页入口透传至 `PreviewCanvas`、清空输入框不静默解绑快照、失败/超时/中止保留并恢复 `recoverableMasterGoBundle` |
 
 ## 六、合并前收口改动清单（Code Review 4 项修复）
 

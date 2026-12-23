@@ -72,6 +72,8 @@ def test_minimal_codex_prompt_zero_harness_and_dynamic_context(tmp_path: Path) -
     assert "1920×1200" in prompt
     assert "index.html" in prompt
     assert "./assets/<hash>.(png|svg)" in prompt
+    assert "npm install" in prompt
+    assert "apply_patch" in prompt
     assert ".context/mastergo/index.json" in prompt
     assert ".context/mastergo/sections/chunk_*.json" in prompt
     assert "当前目录 `./assets/` 下" in prompt
@@ -319,7 +321,7 @@ async def test_settings_api_reports_codex_engine_and_frozen_contract(
         login = await client.post("/api/auth/login", json={"username": "zhangsan", "password": "123456"})
         assert login.status_code == 200
 
-        monkeypatch.setenv("PROTOFORGE_RUNNER_ENGINE", "codex_cli")
+        monkeypatch.setattr("app.main.settings.protoforge_runner_engine", "codex_cli")
         resp = await client.get("/api/settings")
         assert resp.status_code == 200
         data = resp.json()
@@ -328,11 +330,45 @@ async def test_settings_api_reports_codex_engine_and_frozen_contract(
         assert data["gen_contract_prompt"] == CODEX_FROZEN_PROMPT_CONTRACT
         assert "Codex CLI 零 Harness 冻结模式" in data["gen_contract_prompt"]
         assert "view_image" in data["gen_contract_prompt"]
+        assert "npm install" in data["gen_contract_prompt"]
+        assert "apply_patch" in data["gen_contract_prompt"]
 
-        monkeypatch.setenv("PROTOFORGE_RUNNER_ENGINE", "cc_cli")
+        monkeypatch.setattr("app.main.settings.protoforge_runner_engine", "cc_cli")
         resp_cc = await client.get("/api/settings")
         assert resp_cc.status_code == 200
         data_cc = resp_cc.json()
         assert data_cc["engine_type"] == "cc_cli"
         assert data_cc["gen_default_rules_prompt"] != ""
+
+        resp_rt = await client.get("/api/config/runtime")
+        assert resp_rt.status_code == 200
+        assert resp_rt.json()["engine_type"] == "cc_cli"
+
+
+def test_settings_loads_runner_engine_from_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.config import Settings
+
+    monkeypatch.delenv("PROTOFORGE_RUNNER_ENGINE", raising=False)
+    env_file = tmp_path / ".env.test"
+    env_file.write_text("PROTOFORGE_RUNNER_ENGINE=cc_cli\n", encoding="utf-8")
+    loaded = Settings(_env_file=str(env_file))
+    assert loaded.protoforge_runner_engine == "cc_cli"
+
+    env_default = tmp_path / ".env.empty"
+    env_default.write_text("", encoding="utf-8")
+    loaded_default = Settings(_env_file=str(env_default))
+    assert loaded_default.protoforge_runner_engine == "codex_cli"
+
+
+def test_humanize_error_classifies_concurrency_and_rate_limit() -> None:
+    from app.sanitizer import humanize_error
+
+    for raw in (
+        "APIError: Concurrency limit exceeded for account",
+        "HTTP 429 rate limit reached",
+        "gateway_concurrency_limit",
+    ):
+        msg = humanize_error(raw)
+        assert "并发数已达上限" in msg
+        assert "无法连接至内网" not in msg
 

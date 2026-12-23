@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 ALLOWED_BITMAP_HOST = "image-resource.mastergo.com"
 MAX_BITMAP_BYTES = 20 * 1024 * 1024
+MAX_MASTERGO_SECTIONS = 80
 JOB_HARD_TIMEOUT_SECONDS = 480.0
 
 _NOISE_KEYS = frozenset(
@@ -599,6 +600,28 @@ def _parse_canvas_meta(
     return frame_name, w, h, bg, sections
 
 
+def _toc_has_canvas_dims(toc: dict[str, Any]) -> bool:
+    canvas = toc.get("canvas") if isinstance(toc.get("canvas"), dict) else {}
+    bbox = toc.get("bbox") or toc.get("absoluteBoundingBox") or {}
+    root = toc.get("rootContainer") if isinstance(toc.get("rootContainer"), dict) else {}
+    has_w = bool(
+        root.get("width")
+        or canvas.get("width")
+        or toc.get("width")
+        or (isinstance(bbox, dict) and bbox.get("width"))
+    )
+    has_h = bool(
+        root.get("height")
+        or root.get("minHeight")
+        or canvas.get("height")
+        or toc.get("height")
+        or (isinstance(bbox, dict) and bbox.get("height"))
+    )
+    if isinstance(bbox, list) and len(bbox) >= 4 and bbox[2] and bbox[3]:
+        return True
+    return has_w and has_h
+
+
 def prepare_reference_image(
     *,
     user_ldap: str,
@@ -640,7 +663,8 @@ def prepare_reference_image(
         except MasterGoPipelineError:
             raise
         except Exception as exc:
-            raise MasterGoPipelineError("MASTERGO_REF_INVALID", f"参考截图读取失败：{exc}") from exc
+            logger.warning("MasterGo user reference image read failed: %s", exc)
+            raise MasterGoPipelineError("MASTERGO_REF_INVALID", "参考截图读取失败，请确认文件为有效 PNG/JPG 后重新上传。") from exc
         norm_sha = hashlib.sha256(norm_bytes).hexdigest()
         out_path = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", norm_sha)
         if not out_path.exists():
@@ -704,7 +728,18 @@ def serialize_bundle_out(bundle: MasterGoBundle) -> MasterGoBundleOut:
 
     warnings: list[str] = []
     if bundle.state == "READY" and bundle.reference_source == "none":
-        warnings.append("未获取到云端参考截图（可能账号未开放 10020 渲染权限），已使用纯结构化设计事实编译。")
+        degrade_reason = ""
+        try:
+            idx_path = get_nas_mastergo_bundle_dir(bundle.user_ldap, bundle.project_id, bundle.id) / "index.json"
+            if idx_path.exists():
+                idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+                if isinstance(idx_data, dict):
+                    degrade_reason = str(idx_data.get("reference_degrade_reason") or "").strip()
+        except Exception:
+            degrade_reason = ""
+        warnings.append(
+            degrade_reason or "未获取到云端参考截图，已使用纯结构化设计事实编译。"
+        )
     if missing_fonts:
         warnings.append(f"运行环境缺少设计稿字体：{', '.join(missing_fonts[:6])}，将使用离线安全字体回退。")
 
@@ -766,6 +801,23 @@ async def compile_mastergo_bundle_from_client(
 
     raw_sections: list[dict[str, Any]] = []
     total_sections = len(toc_sections)
+    if total_sections > MAX_MASTERGO_SECTIONS:
+        raise MasterGoPipelineError(
+            "MASTERGO_TOO_MANY_SECTIONS",
+            f"检测到该链接包含 {total_sections} 个区块（超过单画板上限 {MAX_MASTERGO_SECTIONS}），疑似选中了多画板总览容器或整页。请在 MasterGo 中单独选中一个业务画板后再复制链接。",
+        )
+
+    # Step 1 fast-fail: validate optional user-uploaded reference aspect ratio before fetching sections
+    if optional_reference_image_hash and _toc_has_canvas_dims(toc):
+        prepare_reference_image(
+            user_ldap=user_ldap,
+            project_id=project_id,
+            canvas_width=canvas_w,
+            canvas_height=canvas_h,
+            optional_reference_image_hash=optional_reference_image_hash,
+            rendered_png_bytes=None,
+        )
+
     for idx in range(total_sections):
         sec_data = await client.get_design_section(file_id, layer_id, idx)
         if not sec_data:
@@ -825,10 +877,11 @@ async def compile_mastergo_bundle_from_client(
             asset_dims[rel_asset] = (0, 0)
         asset_records.append({"hash": sha, "kind": "png"})
 
-    # Step 4: Optional reference image (user upload preferred; else renderLayers with 10020 graceful degrade)
+    # Step 4: Optional reference image (user upload preferred; else renderLayers with graceful degrade)
     rendered_png_bytes: Optional[bytes] = None
+    ref_degrade_reason = ""
     if not optional_reference_image_hash:
-        rendered_png_bytes, _degraded, _reason = await client.try_render_layer_png(file_id, layer_id)
+        rendered_png_bytes, _degraded, ref_degrade_reason = await client.try_render_layer_png(file_id, layer_id)
 
     ref_hash, ref_source = prepare_reference_image(
         user_ldap=user_ldap,
@@ -838,6 +891,8 @@ async def compile_mastergo_bundle_from_client(
         optional_reference_image_hash=optional_reference_image_hash,
         rendered_png_bytes=rendered_png_bytes,
     )
+    if ref_source == "none" and not ref_degrade_reason:
+        ref_degrade_reason = "未获取到云端参考截图，已使用纯结构化设计事实编译。"
 
     # Step 5: Denoise DSL & write ProtoForge Design IR v1
     bundle_dir = get_nas_mastergo_bundle_dir(user_ldap, project_id, bundle_id)
@@ -951,6 +1006,7 @@ async def compile_mastergo_bundle_from_client(
         "localized_assets": localized_assets,
         "missing_fonts": missing_fonts,
         "required_texts": required_texts[:200],
+        "reference_degrade_reason": ref_degrade_reason if ref_source == "none" else "",
     }
     index_bytes = json.dumps(ir_index, ensure_ascii=False, indent=2).encode("utf-8")
     atomic_write_bytes(bundle_dir / "index.json", index_bytes)
@@ -1137,7 +1193,7 @@ class MasterGoImportManager:
                     .values(
                         state="FAILED",
                         error_code="MASTERGO_JOB_TIMEOUT",
-                        error_message="MasterGo 设计快照编译超过 8 分钟硬超时，请重试。",
+                        error_message="MasterGo 设计快照编译超时，请缩小目标画板范围或稍后重试。",
                         updated_at=utcnow(),
                     )
                 )
@@ -1167,7 +1223,7 @@ class MasterGoImportManager:
                     .values(
                         state="FAILED",
                         error_code="MASTERGO_INTERNAL_ERROR",
-                        error_message=f"MasterGo 设计快照编译失败：{str(exc)[:300]}",
+                        error_message="MasterGo 设计快照编译失败，请稍后重试；如持续失败请联系管理员。",
                         updated_at=utcnow(),
                     )
                 )

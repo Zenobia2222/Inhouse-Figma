@@ -875,3 +875,110 @@ async def test_call_tool_retries_on_10001_rate_limit_with_backoff() -> None:
 
     assert sleep_delays == [31.0, 62.0]
     assert "已自动重试 2 次" in exc_exhaust.value.message
+
+
+@pytest.mark.asyncio
+async def test_mastergo_section_limit_and_step1_aspect_fast_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.config import settings as app_settings
+    from app.mastergo_pipeline import MAX_MASTERGO_SECTIONS, serialize_bundle_out
+
+    monkeypatch.setattr(app_settings, "storage_nas_dir", str(tmp_path / "nas"))
+    assert MAX_MASTERGO_SECTIONS == 80
+
+    # 1) Exceeding MAX_MASTERGO_SECTIONS fails immediately before fetching any section
+    class _TooManyClient:
+        def __init__(self) -> None:
+            self.section_calls = 0
+
+        async def get_design_sections_toc(self, _file_id: str, _layer_id: str) -> dict[str, Any]:
+            return {
+                "frameName": "全页总览",
+                "width": 1920,
+                "height": 1080,
+                "sections": [{"id": f"0:{i}", "name": f"S{i}"} for i in range(MAX_MASTERGO_SECTIONS + 1)],
+            }
+
+        async def get_design_section(self, _file_id: str, _layer_id: str, _idx: int) -> dict[str, Any]:
+            self.section_calls += 1
+            return {}
+
+    too_many = _TooManyClient()
+    with pytest.raises(MasterGoPipelineError) as exc_many:
+        await compile_mastergo_bundle_from_client(
+            client=too_many,  # type: ignore[arg-type]
+            bundle_id="mgb_too_many",
+            user_ldap="zhangsan",
+            project_id="prj_fastfail",
+            file_id="123456",
+            layer_id="0:1",
+        )
+    assert exc_many.value.code == "MASTERGO_TOO_MANY_SECTIONS"
+    assert too_many.section_calls == 0
+
+    # 2) Step 1 fast-fail on user-uploaded reference image aspect mismatch before fetching any section
+    bad_ref_bytes = _make_png(500, 500)  # 1:1 vs 16:9 canvas
+    bad_ref_hash = hashlib.sha256(bad_ref_bytes).hexdigest()
+    bad_ref_path = get_nas_deconstruct_asset_path("zhangsan", "prj_fastfail", "sources", bad_ref_hash)
+    atomic_write_bytes(bad_ref_path, bad_ref_bytes)
+
+    class _AspectFailClient:
+        def __init__(self) -> None:
+            self.section_calls = 0
+
+        async def get_design_sections_toc(self, _file_id: str, _layer_id: str) -> dict[str, Any]:
+            return {
+                "frameName": "宽屏画板",
+                "width": 1920,
+                "height": 1080,
+                "sections": [{"id": "0:1", "name": "首屏"}],
+            }
+
+        async def get_design_section(self, _file_id: str, _layer_id: str, _idx: int) -> dict[str, Any]:
+            self.section_calls += 1
+            return {}
+
+    aspect_client = _AspectFailClient()
+    with pytest.raises(MasterGoPipelineError) as exc_aspect:
+        await compile_mastergo_bundle_from_client(
+            client=aspect_client,  # type: ignore[arg-type]
+            bundle_id="mgb_aspect_fail",
+            user_ldap="zhangsan",
+            project_id="prj_fastfail",
+            file_id="123456",
+            layer_id="0:1",
+            optional_reference_image_hash=bad_ref_hash,
+        )
+    assert exc_aspect.value.code == "MASTERGO_REF_ASPECT_MISMATCH"
+    assert aspect_client.section_calls == 0
+
+    # 3) Preserves real degrade reason from index.json instead of falsely blaming 10020
+    bdir = get_nas_mastergo_bundle_dir("zhangsan", "prj_fastfail", "mgb_degrade_real")
+    bdir.mkdir(parents=True, exist_ok=True)
+    (bdir / "index.json").write_text(
+        json.dumps({"reference_degrade_reason": "云端参考图渲染超时，已跳过参考图并继续使用结构化设计事实编译。"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    bundle = MasterGoBundle(
+        id="mgb_degrade_real",
+        project_id="prj_fastfail",
+        page_id="pag_1",
+        user_ldap="zhangsan",
+        state="READY",
+        file_id="123456",
+        layer_id="0:1",
+        frame_name="超时降级画板",
+        canvas_width=1920,
+        canvas_height=1080,
+        reference_source="none",
+        section_count=1,
+        asset_count=0,
+        asset_hashes_json="[]",
+        missing_fonts_json="[]",
+        created_at=utcnow(),
+        updated_at=utcnow(),
+    )
+    out = serialize_bundle_out(bundle)
+    assert any("渲染超时" in w for w in out.degraded_warnings)
+    assert all("10020" not in w for w in out.degraded_warnings)

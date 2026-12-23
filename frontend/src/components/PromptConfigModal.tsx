@@ -318,6 +318,9 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
                   >
                     {status?.gen_contract_prompt || ''}
                   </pre>
+                  <p className="text-[11px]" style={{ color: 'var(--pf-text-muted)' }}>
+                    系统级规范由 Codex 引擎锁定；业务规则与交互偏好请直接在聊天输入框中说明。
+                  </p>
                 </section>
               ) : (
                 <section className="space-y-3">
@@ -555,14 +558,16 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
             <button type="button" onClick={onClose} className="pf-btn px-3 py-1.5 text-xs cursor-pointer">
               关闭
             </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="pf-btn-primary px-4 py-1.5 text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              <Save className="w-3.5 h-3.5" />
-              {saving ? '保存中...' : '保存提示词'}
-            </button>
+            {!(tab === 'gen' && isCodexFrozenGen) && (
+              <button
+                type="submit"
+                disabled={saving}
+                className="pf-btn-primary px-4 py-1.5 text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {saving ? '保存中...' : '保存提示词'}
+              </button>
+            )}
           </div>
         </form>
       </div>

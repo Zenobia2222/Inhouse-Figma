@@ -156,6 +156,7 @@ export default function App() {
   const [activeMasterGoBundle, setActiveMasterGoBundle] = useState<MasterGoBundleOut | null>(null)
   const [recoverableMasterGoBundle, setRecoverableMasterGoBundle] = useState<MasterGoBundleOut | null>(null)
   const [byokModalOpen, setByokModalOpen] = useState(false)
+  const [byokFocusSection, setByokFocusSection] = useState<'mastergo' | null>(null)
   const [promptModalOpen, setPromptModalOpen] = useState(false)
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false)
   const [importModalOpen, setImportModalOpen] = useState(false)
@@ -437,13 +438,31 @@ export default function App() {
               }),
             )
             if (donePayload.status === 'success' && donePayload.result_version) {
+              setRecoverableMasterGoBundle(null)
               setSelectedVersion(donePayload.result_version)
               await loadVersionPreview(pageId, donePayload.result_version)
               toast(`已生成并落盘新版本 V${donePayload.result_version}`, 'success')
-            } else if (donePayload.status === 'timeout') {
-              toast('任务超过硬超时限制，已自动还原上一版', 'error')
-            } else if (donePayload.status === 'failed') {
-              toast('生成校验未通过，上一版本已自动保留完好', 'error')
+            } else {
+              const targetPg = freshProjects
+                .flatMap((p) => p.pages || [])
+                .find((pg) => pg.id === pageId)
+              if (targetPg && targetPg.page_type === 'screen' && targetPg.current_version === 0) {
+                api
+                  .getLatestPageMasterGoBundle(pageId)
+                  .then((latestBundle) => {
+                    if (latestBundle && latestBundle.state === 'READY') {
+                      setRecoverableMasterGoBundle(latestBundle)
+                    }
+                  })
+                  .catch(() => {
+                    // ignore
+                  })
+              }
+              if (donePayload.status === 'timeout') {
+                toast('任务超过硬超时限制，已自动还原上一版', 'error')
+              } else if (donePayload.status === 'failed') {
+                toast(donePayload.error_message_safe || '生成失败，上一版本已自动保留完好', 'error')
+              }
             }
           } catch {
             // ignore secondary refresh error
@@ -824,7 +843,6 @@ export default function App() {
       setPromptDraft('')
       if (isMasterGo) {
         setActiveMasterGoBundle(null)
-        setRecoverableMasterGoBundle(null)
       }
       if (mode === 'redesign') {
         commitOverridesRef.current.delete(`${activePage.id}:1`)
@@ -1158,6 +1176,7 @@ export default function App() {
               onSetBaseline={handleSetBaseline}
               onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
               onOpenImportHtml={() => setImportModalOpen(true)}
+              onOpenMasterGoModal={() => setMasterGoModalOpen(true)}
               onRepairRuntimeError={handleRepairRuntimeError}
               onVisualPatched={async (res) => {
                 setProjects((prev) => prev.map((p) => (p.id === res.project.id ? res.project : p)))
@@ -1252,12 +1271,7 @@ export default function App() {
                   onToggleSelectDesign={handleToggleSelectDesign}
                   onRenameProjectDesign={handleRenameProjectDesign}
                   onDeleteProjectDesign={handleDeleteProjectDesign}
-                  onPromptDraftChange={(val) => {
-                    setPromptDraft(val)
-                    if (!val.trim() && activeMasterGoBundle) {
-                      setActiveMasterGoBundle(null)
-                    }
-                  }}
+                  onPromptDraftChange={setPromptDraft}
                   onRemoveAttachedElement={(id) =>
                     setAttachedElements((prev) => prev.filter((e) => e.id !== id))
                   }
@@ -1286,7 +1300,6 @@ export default function App() {
               onTogglePickForChat={() => setPickForChatActive((v) => !v)}
               activeMasterGoBundle={activeMasterGoBundle}
               recoverableMasterGoBundle={recoverableMasterGoBundle}
-              onOpenMasterGoModal={() => setMasterGoModalOpen(true)}
               onClearMasterGoBundle={() => setActiveMasterGoBundle(null)}
               onRecoverMasterGoBundle={(bundle) => {
                 setActiveMasterGoBundle(bundle)
@@ -1492,7 +1505,10 @@ export default function App() {
         masterGoTokenConfigured={Boolean(byokStatus?.mastergo_token_configured)}
         initialBundle={activeMasterGoBundle || recoverableMasterGoBundle}
         onClose={() => setMasterGoModalOpen(false)}
-        onOpenSettings={() => setByokModalOpen(true)}
+        onOpenSettings={() => {
+          setByokFocusSection('mastergo')
+          setByokModalOpen(true)
+        }}
         onApplyBundleToChat={(bundle) => {
           setActiveMasterGoBundle(bundle)
           setRecoverableMasterGoBundle(bundle)
@@ -1512,7 +1528,11 @@ export default function App() {
       <ApiKeyModal
         open={byokModalOpen}
         status={byokStatus}
-        onClose={() => setByokModalOpen(false)}
+        focusSection={byokFocusSection}
+        onClose={() => {
+          setByokModalOpen(false)
+          setByokFocusSection(null)
+        }}
         onUpdated={(next) => setByokStatus(next)}
       />
 
