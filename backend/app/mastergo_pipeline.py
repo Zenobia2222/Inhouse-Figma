@@ -529,16 +529,11 @@ def _parse_canvas_meta(
     toc: dict[str, Any],
     first_section: Optional[dict[str, Any]] = None,
 ) -> tuple[str, int, int, str, list[dict[str, Any]]]:
-    frame_name = str(
-        toc.get("frameName")
-        or toc.get("name")
-        or (toc.get("canvas") or {}).get("name")
-        or "MasterGo 画板"
-    ).strip()[:200]
     canvas = toc.get("canvas") if isinstance(toc.get("canvas"), dict) else {}
     bbox = toc.get("bbox") or toc.get("absoluteBoundingBox") or {}
 
     root_container: dict[str, Any] = {}
+    root_metadata: dict[str, Any] = {}
     if isinstance(first_section, dict):
         if isinstance(first_section.get("rootContainer"), dict):
             root_container = first_section["rootContainer"]
@@ -546,8 +541,29 @@ def _parse_canvas_meta(
             first_section["dsl"].get("rootContainer"), dict
         ):
             root_container = first_section["dsl"]["rootContainer"]
+        if isinstance(first_section.get("rootMetadata"), dict):
+            root_metadata = first_section["rootMetadata"]
+        elif isinstance(first_section.get("dsl"), dict) and isinstance(
+            first_section["dsl"].get("rootMetadata"), dict
+        ):
+            root_metadata = first_section["dsl"]["rootMetadata"]
     if not root_container and isinstance(toc.get("rootContainer"), dict):
         root_container = toc["rootContainer"]
+    if not root_metadata and isinstance(toc.get("rootMetadata"), dict):
+        root_metadata = toc["rootMetadata"]
+
+    raw_name = None
+    for cand in (
+        root_container.get("name"),
+        root_metadata.get("name"),
+        toc.get("name"),
+        toc.get("frameName"),
+        canvas.get("name"),
+    ):
+        if cand is not None and str(cand).strip():
+            raw_name = str(cand).strip()
+            break
+    frame_name = (raw_name or "MasterGo 画板")[:200]
 
     def _to_int(val: Any, default: int) -> int:
         try:

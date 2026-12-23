@@ -488,7 +488,7 @@ async def test_locked_sonnet_runtime_and_byok_masking():
 
         runtime = (await client.get("/api/config/runtime")).json()
         assert runtime["engine_type"] == app_settings.protoforge_runner_engine
-        assert runtime["engine_type"] in ("codex_cli", "cc_cli")
+        assert runtime["engine_type"] in ("auto", "codex_cli", "cc_cli")
         assert runtime["locked_model"]
 
         # Verify per-user BYOK save only returns masked key and never leaks plaintext

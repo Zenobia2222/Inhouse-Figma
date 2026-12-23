@@ -114,7 +114,7 @@ flowchart TB
 
 ### 3.4 Codex 极简直出引擎与配置收口（`config.py` / `runners/codex_cli.py`）
 
-* **配置收口（P0 修复）**：在 `Settings`（`config.py`）中新增 `protoforge_runner_engine: Literal["codex_cli", "cc_cli"] = Field(default="codex_cli", validation_alias="PROTOFORGE_RUNNER_ENGINE")`，`main.py` 与 `run_manager.py` 统一读取 `settings.protoforge_runner_engine`（修复 `.env` 配置被 `os.getenv` 忽略的问题）。
+* **配置收口与自动分流**：在 `Settings`（`config.py`）中维护 `protoforge_runner_engine: Literal["auto", "cc_cli", "codex_cli"] = Field(default="auto", validation_alias="PROTOFORGE_RUNNER_ENGINE")` 与 `codex_model_id: str = Field(default="GPT-6.3-Astra", validation_alias="CODEX_MODEL_ID")`。`run_manager.py` 在 `auto` 模式下仅对 `clean_mg_bundle_id` 非空路由至 `codex_cli` 并固定使用 `settings.codex_model_id`，其余场景全量走 `cc_cli`；`cc_cli` / `codex_cli` 仍作为强制模式保留。
 
 * **隔离运行（`CodexCLIRunner`）**：通过 `write_isolated_codex_config` 生成隔离配置并规范化网关 `/v1` 地址；启用原生 `view_image`，解析并透传 `tool_call` / `view_image` SSE 事件。
 
@@ -151,10 +151,10 @@ flowchart TB
 | ----- | ----- | 
 | `PreviewCanvas.tsx` | 空白 `screen` 页中央引导区与「拆图元」并列展示单一「从 MasterGo 导入设计稿」入口（等宽三列布局）；空白 `flow` 页独立渲染 Flow 引导，不展示 MasterGo / 拆图元入口 |
 | `MasterGoImportModal.tsx`（新增） | 链接输入（兼容 `https://` 与 `mastergo_mcp://`）、画板单选列表、异步进度（含已用时与网络抖动 3 次容错）与取消、摘要卡片（含参考图状态、降级原因与缺字体提示，不展示有效期）、绑定并预填聊天框 |
-| `PromptConfigModal.tsx` | 读取 `engine_type`：`codex_cli` 下展示只读冻结契约、引导在聊天框补充业务规则并隐藏「保存提示词」按钮；`cc_cli` 下保持原自定义编辑 |
+| `PromptConfigModal.tsx` | 读取 `engine_type`：仅强制 `codex_cli` 下展示只读冻结契约并隐藏「保存提示词」按钮；`auto` / `cc_cli` 下保持可编辑并在 `auto` 下提示 MasterGo V1 自动走 Codex 冻结契约 |
 | `ApiKeyModal.tsx` | 顶部状态条拆为 `LLM Key` / `拆图元` / `MasterGo` 三胶囊；支持首次仅填 MasterGo Token 保存；支持 `focusSection="mastergo"` 滚动高亮；保存后不自动关闭弹窗 |
-| `ChatTracePane.tsx` | 移除「本页设计稿池」右上角小「从 MasterGo 导入」入口；绑定态禁用互斥入口并显示说明条；渲染历史「MasterGo 快照」角标、Codex 工具调用轨迹及分类后的中文错误标题 |
-| `App.tsx` / `api.ts` / `types.ts` | 空白 `screen` 页入口透传至 `PreviewCanvas`、清空输入框不静默解绑快照、失败/超时/中止保留并恢复 `recoverableMasterGoBundle` |
+| `ChatTracePane.tsx` / `TraceCard.tsx` | 移除「本页设计稿池」右上角小「从 MasterGo 导入」入口；绑定态禁用互斥入口并显示说明条；渲染历史「MasterGo 快照」角标、Codex 工具调用轨迹及分类后的中文错误标题；修复耗时 `0s` 回落与 `success` 态误亮红标 |
+| `App.tsx` / `api.ts` / `types.ts` | 画布视口按 `activePage?.id` 动态维护并持久化（应用/恢复 MasterGo 快照自动同步尺寸，兼容窄画板与 4K）；空白 `screen` 页入口透传至 `PreviewCanvas`、清空输入框不静默解绑快照、失败/超时/中止保留并恢复 `recoverableMasterGoBundle` |
 
 ## 六、合并前收口改动清单（Code Review 4 项修复）
 

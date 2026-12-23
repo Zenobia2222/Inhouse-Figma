@@ -240,6 +240,7 @@ interface TraceStreamProps {
   runId: string
   events: StandardTraceEvent[]
   isRunning: boolean
+  runStatus?: string
   elapsedSec: number
   traceStyle: TraceStyle
 }
@@ -248,6 +249,7 @@ export const TraceStream: React.FC<TraceStreamProps> = ({
   runId,
   events,
   isRunning,
+  runStatus,
   elapsedSec,
   traceStyle,
 }) => {
@@ -273,10 +275,15 @@ export const TraceStream: React.FC<TraceStreamProps> = ({
   const editCount = visibleEvents.filter((e) => e.card_type === 'edit').length
   const readCount = visibleEvents.filter((e) => e.card_type === 'read').length
   const hasErr = visibleEvents.some((e) => e.status === 'error')
+  const showErrSummary = hasErr && runStatus !== 'success'
+  const eventSumSec = Math.round(
+    visibleEvents.reduce((sum, e) => sum + (e.duration_ms > 0 ? e.duration_ms : 0), 0) / 1000,
+  )
+  const displayElapsedSec = elapsedSec > 0 ? elapsedSec : eventSumSec
 
   // Style A: Figma UI3 Collapsible Summary Pill (default collapsed when finished!)
   if (traceStyle === 'summary-pill') {
-    const open = isRunning || hasErr || summaryExpanded
+    const open = isRunning || showErrSummary || summaryExpanded
     return (
       <div className="space-y-1.5">
         <button
@@ -288,7 +295,7 @@ export const TraceStream: React.FC<TraceStreamProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             {isRunning ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: 'var(--pf-accent)' }} />
-            ) : hasErr ? (
+            ) : showErrSummary ? (
               <ShieldAlert className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-danger-text)' }} />
             ) : (
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-success-text)' }} />
@@ -300,7 +307,7 @@ export const TraceStream: React.FC<TraceStreamProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0 text-[10px] font-mono" style={{ color: 'var(--pf-text-muted)' }}>
-            <span>{elapsedSec}s</span>
+            <span>{displayElapsedSec}s</span>
             {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
           </div>
         </button>
@@ -324,7 +331,7 @@ export const TraceStream: React.FC<TraceStreamProps> = ({
 
   // Style B: Vercel v0 / Linear Vertical Hairline Timeline Stepper (zero nested boxes)
   if (traceStyle === 'stepper') {
-    const showAll = isRunning || hasErr || summaryExpanded || visibleEvents.length <= 5
+    const showAll = isRunning || showErrSummary || summaryExpanded || visibleEvents.length <= 5
     const slice = showAll ? visibleEvents : visibleEvents.slice(-4)
     return (
       <div className="pt-1">
@@ -391,11 +398,11 @@ export const TraceStream: React.FC<TraceStreamProps> = ({
   }
 
   // Style D: IBM Carbon Editorial Grouped Document Stream
-  const open = isRunning || hasErr || summaryExpanded
+  const open = isRunning || showErrSummary || summaryExpanded
   return (
     <div
       className="border-l-2 pl-3 py-0.5 space-y-1.5"
-      style={{ borderColor: hasErr ? 'var(--pf-danger-text)' : 'var(--pf-accent)' }}
+      style={{ borderColor: showErrSummary ? 'var(--pf-danger-text)' : 'var(--pf-accent)' }}
     >
       <button
         type="button"

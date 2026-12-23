@@ -42,9 +42,9 @@
 * **互斥与优先级**：带 `mastergo_bundle_id` 生成 V1 时，拒绝混传多参考图、Flow 联调源页或局部拾取目标，并关闭共享图元匹配。冲突优先级：`平台安全与离线红线 > 用户明确指令 > MasterGo 设计事实 > 参考图 > AI 推断`。
 
 ## F-06：Codex 极简直出与双引擎透明化（US-03, US-05）
-* **引擎切换**：后端统一通过配置中心读取 `PROTOFORGE_RUNNER_ENGINE`（`codex_cli` 默认 / `cc_cli` 兜底，同时支持 `.env` 与环境变量），经 `GET /api/config/runtime` 上报真实 `engine_type` 与冻结提示词。
+* **自动分流与强制模式**：后端通过 `Settings.protoforge_runner_engine` 读取 `PROTOFORGE_RUNNER_ENGINE`（默认 `auto`，亦支持 `cc_cli` / `codex_cli` 强制模式）。`auto` 模式下仅 MasterGo 导入生成 V1 自动路由到 `codex_cli`（模型取 `CODEX_MODEL_ID`，默认 `GPT-6.3-Astra`，不误传用户 Claude `preferred_model`），其余 PNG V1、V2+ 迭代、Flow 与 `redesign` 均走 `cc_cli`。经 `GET /api/config/runtime` 与 `GET /api/settings` 上报真实 `engine_type`。
 * **Codex 契约**：使用冻结极简契约（`CODEX_FROZEN_PROMPT_CONTRACT`），直读 `.context/mastergo/` 与 `assets/`，启用内置 `view_image` 自检；**明令禁止**工作区执行 `npm install` 及调用 `apply_patch` 命令。
-* **前端透明化**：`PromptConfigModal` 在 `codex_cli` 下展示只读冻结契约（切回 `cc_cli` 恢复自定义编辑）；`ChatTracePane` 实时展示 Codex 工具调用与 `view_image` 轨迹。
+* **前端透明化**：`PromptConfigModal` 仅在强制 `codex_cli` 下全页只读锁定；`auto` 模式下保持可编辑并提示 MasterGo V1 自动走 Codex 冻结契约。`ChatTracePane` / `TraceCard` 实时展示 Codex 工具调用与 `view_image` 轨迹，总耗时零值自动回落 `finished_at - created_at`，且 `success` 态不被中间探测非零退出码误标红。
 
 ## F-07：质量门禁、错误分类与下游脱钩（US-03, US-04, US-05）
 * **离线门禁（`run_mastergo_preflight`）**：V1 入库前拦截外链 URL、`.context/` 路径、缺失/不可读资产、单图覆盖 `≥ 85%` 整页死图及明显占位符。

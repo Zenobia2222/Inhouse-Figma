@@ -982,3 +982,26 @@ async def test_mastergo_section_limit_and_step1_aspect_fast_fail(
     out = serialize_bundle_out(bundle)
     assert any("渲染超时" in w for w in out.degraded_warnings)
     assert all("10020" not in w for w in out.degraded_warnings)
+
+
+def test_parse_canvas_meta_prefers_real_frame_names() -> None:
+    # 1) rootContainer.name wins
+    name1, *_ = _parse_canvas_meta(
+        {"name": "TOC 名称", "frameName": "FrameName"},
+        {"rootContainer": {"name": "扫描协议主画板", "width": 1920, "height": 1080}},
+    )
+    assert name1 == "扫描协议主画板"
+
+    # 2) rootMetadata.name wins when rootContainer.name is blank
+    name2, *_ = _parse_canvas_meta(
+        {"name": "TOC 名称"},
+        {"rootContainer": {"name": "   "}, "rootMetadata": {"name": "右侧检查面板"}},
+    )
+    assert name2 == "右侧检查面板"
+
+    # 3) toc.name fallback, then default "MasterGo 画板"
+    name3, *_ = _parse_canvas_meta({"name": "页面默认名"})
+    assert name3 == "页面默认名"
+
+    name4, *_ = _parse_canvas_meta({"name": "  ", "frameName": ""})
+    assert name4 == "MasterGo 画板"

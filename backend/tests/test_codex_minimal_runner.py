@@ -357,7 +357,8 @@ def test_settings_loads_runner_engine_from_env_file(tmp_path: Path, monkeypatch:
     env_default = tmp_path / ".env.empty"
     env_default.write_text("", encoding="utf-8")
     loaded_default = Settings(_env_file=str(env_default))
-    assert loaded_default.protoforge_runner_engine == "codex_cli"
+    assert loaded_default.protoforge_runner_engine == "auto"
+    assert loaded_default.codex_model_id == "GPT-6.3-Astra"
 
 
 def test_humanize_error_classifies_concurrency_and_rate_limit() -> None:
@@ -371,4 +372,162 @@ def test_humanize_error_classifies_concurrency_and_rate_limit() -> None:
         msg = humanize_error(raw)
         assert "并发数已达上限" in msg
         assert "无法连接至内网" not in msg
+
+
+@pytest.mark.asyncio
+async def test_auto_mode_routes_only_mastergo_v1_to_codex_with_codex_model_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    import httpx
+
+    test_root = Path(__file__).resolve().parent / ".pytest_runtime"
+    os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{(test_root / 'test.db').as_posix()}")
+    os.environ.setdefault("STORAGE_WORK_DIR", str((test_root / "work").resolve()))
+    os.environ.setdefault("STORAGE_NAS_DIR", str((test_root / "nas").resolve()))
+    os.environ.setdefault("CC_HOME_ROOT", str((test_root / "cc_home").resolve()))
+    os.environ.setdefault("AUTH_LDAP_ENABLED", "false")
+    os.environ.setdefault("LDAP_MODE", "mock")
+
+    from app.config import settings as app_settings
+    from app.crypto import encrypt_api_key, mask_api_key
+    from app.database import async_session_factory, init_db
+    from app.main import app
+    from app.models import MasterGoBundle, UserSetting, utcnow
+    from app.runners.base import BaseAgentRunner, TraceCallback
+
+    await init_db()
+    monkeypatch.setattr(app_settings, "protoforge_runner_engine", "auto")
+    monkeypatch.setattr(app_settings, "codex_model_id", "GPT-6.3-Astra-Auto")
+
+    recorded: list[tuple[str, str, str]] = []
+
+    class _FakeRunner(BaseAgentRunner):
+        def __init__(self, name: str) -> None:
+            self.engine_name = name
+
+        async def run(self, ctx: AgentRunContext, emit: TraceCallback) -> str:
+            recorded.append((self.engine_name, ctx.model_name, ctx.mastergo_bundle_id or ""))
+            (ctx.project_dir / "index.html").write_text(
+                "<!doctype html><html><head><title>Auto Route</title></head>"
+                "<body><main><h1>自动路由测试页面完整标题内容</h1></main>"
+                "<script>document.body.dataset.ready='1';</script></body></html>",
+                encoding="utf-8",
+            )
+            return "sess-auto"
+
+    def _fake_get_runner(engine_type: str) -> BaseAgentRunner:
+        return _FakeRunner(engine_type)
+
+    async with async_session_factory() as db:
+        us = await db.get(UserSetting, "zhangsan")
+        if not us:
+            us = UserSetting(
+                user_ldap="zhangsan",
+                api_key_encrypted=encrypt_api_key("sk-test-auto-route-123456"),
+                api_key_masked=mask_api_key("sk-test-auto-route-123456"),
+            )
+            db.add(us)
+        us.preferred_model = "claude-user-custom"
+        await db.commit()
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        assert (await client.post("/api/auth/login", json={"username": "zhangsan", "password": "123456"})).status_code == 200
+        # 1) /api/settings in auto mode keeps gen rules editable (not locked to Codex frozen contract)
+        st = (await client.get("/api/settings")).json()
+        assert st["engine_type"] == "auto"
+        assert st["gen_default_rules_prompt"] != ""
+
+        proj = (await client.post("/api/projects", json={"name": "Auto Route Proj"})).json()
+        pid = proj["id"]
+        page_plain = next(p for p in proj["pages"] if p["page_type"] == "screen")
+        page_mg = (await client.post(f"/api/projects/{pid}/pages", json={"name": "MG 页"})).json()
+
+        # Seed a READY MasterGoBundle for page_mg
+        import uuid
+
+        from app.mastergo_pipeline import get_nas_mastergo_bundle_dir
+
+        bid = f"mgb_auto_{uuid.uuid4().hex[:10]}"
+        bdir = get_nas_mastergo_bundle_dir("zhangsan", pid, bid)
+        bdir.mkdir(parents=True, exist_ok=True)
+        (bdir / "index.json").write_text(
+            json.dumps(
+                {
+                    "schema": "protoforge.design-ir/v1",
+                    "bundle_id": bid,
+                    "canvas": {"width": 1920, "height": 1080, "background": "#101010"},
+                    "sections": [],
+                    "localized_assets": [],
+                    "missing_fonts": [],
+                    "required_texts": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        async with async_session_factory() as db:
+            db.add(
+                MasterGoBundle(
+                    id=bid,
+                    project_id=pid,
+                    page_id=page_mg["id"],
+                    user_ldap="zhangsan",
+                    state="READY",
+                    file_id="123",
+                    layer_id="0:1",
+                    frame_name="测试画板",
+                    canvas_width=1920,
+                    canvas_height=1080,
+                    reference_source="none",
+                    section_count=0,
+                    asset_count=0,
+                    asset_hashes_json="[]",
+                    missing_fonts_json="[]",
+                    created_at=utcnow(),
+                    updated_at=utcnow(),
+                )
+            )
+            await db.commit()
+
+        with patch("app.run_manager.get_agent_runner", side_effect=_fake_get_runner), patch(
+            "app.run_manager.run_mastergo_preflight",
+            return_value=type("PF", (), {"ok": True, "errors": []})(),
+        ):
+            # Non-MasterGo run -> cc_cli with user's Claude preferred_model
+            r1 = (
+                await client.post(
+                    f"/api/pages/{page_plain['id']}/runs",
+                    json={"prompt": "普通生成", "element_ids": []},
+                )
+            ).json()
+            for _ in range(60):
+                runs_list = (await client.get(f"/api/pages/{page_plain['id']}/runs")).json()
+                cur = next((x for x in runs_list if x["id"] == r1["id"]), None)
+                if cur and cur["status"] != "running":
+                    break
+                await asyncio.sleep(0.05)
+
+            # MasterGo V1 run -> codex_cli with settings.codex_model_id (NOT Claude preferred_model)
+            r2 = (
+                await client.post(
+                    f"/api/pages/{page_mg['id']}/runs",
+                    json={
+                        "prompt": "MasterGo 生成",
+                        "element_ids": [],
+                        "mode": "create",
+                        "mastergo_bundle_id": bid,
+                    },
+                )
+            ).json()
+            for _ in range(60):
+                runs_list2 = (await client.get(f"/api/pages/{page_mg['id']}/runs")).json()
+                cur2 = next((x for x in runs_list2 if x["id"] == r2["id"]), None)
+                if cur2 and cur2["status"] != "running":
+                    break
+                await asyncio.sleep(0.05)
+
+    assert ("cc_cli", "claude-user-custom", "") in recorded
+    assert ("codex_cli", "GPT-6.3-Astra-Auto", bid) in recorded
 

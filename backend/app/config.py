@@ -72,10 +72,14 @@ class Settings(BaseSettings):
     cc_home_root: str = str((BASE_DIR / "local_ssd_data" / "cc_home").resolve())
     plugins_dir: str = str((BASE_DIR.parent / "plugins").resolve())
 
-    # Claude Code + Claude Sonnet (Single Locked Runtime Stack, configured via root .env)
-    protoforge_runner_engine: Literal["codex_cli", "cc_cli"] = Field(
-        default="codex_cli",
+    # Claude Code + Claude Sonnet / Codex CLI auto-routing (configured via root .env)
+    protoforge_runner_engine: Literal["auto", "cc_cli", "codex_cli"] = Field(
+        default="auto",
         validation_alias="PROTOFORGE_RUNNER_ENGINE",
+    )
+    codex_model_id: str = Field(
+        default="GPT-6.3-Astra",
+        validation_alias="CODEX_MODEL_ID",
     )
     llm_gateway_base_url: str = "http://localhost:3000/v1"
     llm_api_key: str = ""

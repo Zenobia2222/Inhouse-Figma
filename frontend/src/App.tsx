@@ -123,7 +123,40 @@ export default function App() {
   const [loadingPreview, setLoadingPreview] = useState(false)
   const [runs, setRuns] = useState<RunItem[]>([])
 
-  const viewport: ViewportSpec = VIEWPORT_PRESETS[0]
+  const [viewport, setViewport] = useState<ViewportSpec>(VIEWPORT_PRESETS[0])
+
+  const readStoredPageViewport = useCallback((pageId: string | null | undefined): ViewportSpec => {
+    if (!pageId) return VIEWPORT_PRESETS[0]
+    try {
+      const raw = localStorage.getItem(`pf_page_viewport:${pageId}`)
+      if (raw) {
+        const parsed = JSON.parse(raw) as { width?: number; height?: number }
+        const w = Math.round(Number(parsed?.width))
+        const h = Math.round(Number(parsed?.height))
+        if (Number.isFinite(w) && Number.isFinite(h) && w >= 120 && h >= 120 && w <= 7680 && h <= 7680) {
+          return { id: 'widescreen', label: `${w}×${h}`, width: w, height: h }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return VIEWPORT_PRESETS[0]
+  }, [])
+
+  const applyAndPersistPageViewport = useCallback((pageId: string | null | undefined, width: number, height: number) => {
+    const w = Math.round(Number(width))
+    const h = Math.round(Number(height))
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w < 120 || h < 120 || w > 7680 || h > 7680) return
+    const next: ViewportSpec = { id: 'widescreen', label: `${w}×${h}`, width: w, height: h }
+    setViewport(next)
+    if (pageId) {
+      try {
+        localStorage.setItem(`pf_page_viewport:${pageId}`, JSON.stringify({ width: w, height: h }))
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [])
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('define')
   const [lastNonPresentMode, setLastNonPresentMode] = useState<'define' | 'edit'>('define')
   const [pendingPatchCount, setPendingPatchCount] = useState(0)
@@ -543,6 +576,7 @@ export default function App() {
   const effectivePageId = activePage?.id ?? null
 
   useEffect(() => {
+    setViewport(readStoredPageViewport(effectivePageId))
     setSfsTargets(null)
     setHtmlStudioOpen(false)
     setVersions([])
@@ -1303,6 +1337,7 @@ export default function App() {
               onClearMasterGoBundle={() => setActiveMasterGoBundle(null)}
               onRecoverMasterGoBundle={(bundle) => {
                 setActiveMasterGoBundle(bundle)
+                applyAndPersistPageViewport(effectivePageId, bundle.canvas_width, bundle.canvas_height)
                 if (!promptDraft.trim() && bundle.prefill_prompt) {
                   setPromptDraft(bundle.prefill_prompt)
                 }
@@ -1512,6 +1547,7 @@ export default function App() {
         onApplyBundleToChat={(bundle) => {
           setActiveMasterGoBundle(bundle)
           setRecoverableMasterGoBundle(bundle)
+          applyAndPersistPageViewport(effectivePageId, bundle.canvas_width, bundle.canvas_height)
           setAttachedElements([])
           setAttachedPrivateAssets([])
           setSelectedCanvasTargets([])

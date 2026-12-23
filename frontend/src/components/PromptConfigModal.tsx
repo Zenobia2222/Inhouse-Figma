@@ -324,6 +324,19 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
                 </section>
               ) : (
                 <section className="space-y-3">
+                  {status?.engine_type === 'auto' && (
+                    <div
+                      className="flex items-center gap-2 rounded-lg border px-3 py-2 text-xs"
+                      style={{
+                        backgroundColor: 'var(--pf-accent-soft)',
+                        borderColor: 'var(--pf-accent-border)',
+                        color: 'var(--pf-accent-text)',
+                      }}
+                    >
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                      <span>MasterGo 导入生成 V1 将自动使用 Codex 极简冻结契约，后续 V2+ 与其他生成沿用下方规则。</span>
+                    </div>
+                  )}
                   <div className="space-y-1.5">
                     <label className="block text-xs font-medium" style={{ color: 'var(--pf-text-secondary)' }}>
                       Demo 视觉与编码规则提示词（可编辑；目标视口、单/多屏结构与收尾策略由系统动态注入，不会被此处覆盖）

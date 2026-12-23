@@ -670,7 +670,11 @@ class ConcurrentRunManager:
         # Prepare runtime snapshot parameters: per-user BYOK settings override root .env defaults
         from app.harness import clean_gateway_url, parse_harness
 
-        engine_type = settings.protoforge_runner_engine
+        configured_engine = settings.protoforge_runner_engine
+        if configured_engine == "auto":
+            engine_type = "codex_cli" if clean_mg_bundle_id else "cc_cli"
+        else:
+            engine_type = configured_engine
         gateway_url = (
             clean_gateway_url(user_setting.gateway_base_url if user_setting else None)
             or settings.llm_gateway_base_url
@@ -678,10 +682,14 @@ class ConcurrentRunManager:
         temperature: Optional[float] = 0.4
         if engine_type == "codex_cli":
             protocol = "openai-responses"
-            model_name = (
-                (user_setting.preferred_model if user_setting and user_setting.preferred_model else None)
-                or "GPT-6.3-Astra"
-            ).strip()
+            if configured_engine == "auto":
+                model_name = (settings.codex_model_id or "GPT-6.3-Astra").strip()
+            else:
+                model_name = (
+                    (user_setting.preferred_model if user_setting and user_setting.preferred_model else None)
+                    or settings.codex_model_id
+                    or "GPT-6.3-Astra"
+                ).strip()
             allowed_tools = ""
             max_tokens = 32768
             timeout_seconds = settings.run_timeout_seconds
