@@ -358,7 +358,7 @@ def test_settings_loads_runner_engine_from_env_file(tmp_path: Path, monkeypatch:
     env_default.write_text("", encoding="utf-8")
     loaded_default = Settings(_env_file=str(env_default))
     assert loaded_default.protoforge_runner_engine == "auto"
-    assert loaded_default.codex_model_id == "GPT-6.3-Astra"
+    assert loaded_default.codex_model_id == "uih-oa-6.3"
 
 
 def test_humanize_error_classifies_concurrency_and_rate_limit() -> None:
@@ -509,7 +509,7 @@ async def test_auto_mode_routes_only_mastergo_v1_to_codex_with_codex_model_id(
                     break
                 await asyncio.sleep(0.05)
 
-            # MasterGo V1 run -> codex_cli with settings.codex_model_id (NOT Claude preferred_model)
+            # 1) MasterGo V1 run with preferred_model configured -> codex_cli uses preferred_model
             r2 = (
                 await client.post(
                     f"/api/pages/{page_mg['id']}/runs",
@@ -528,6 +528,58 @@ async def test_auto_mode_routes_only_mastergo_v1_to_codex_with_codex_model_id(
                     break
                 await asyncio.sleep(0.05)
 
+            # 2) Clear preferred_model -> MasterGo V1 falls back to settings.codex_model_id
+            page_mg2 = (await client.post(f"/api/projects/{pid}/pages", json={"name": "MG 页 2"})).json()
+            bid2 = f"mgb_auto_{uuid.uuid4().hex[:10]}"
+            bdir2 = get_nas_mastergo_bundle_dir("zhangsan", pid, bid2)
+            bdir2.mkdir(parents=True, exist_ok=True)
+            (bdir2 / "index.json").write_text((bdir / "index.json").read_text(encoding="utf-8"), encoding="utf-8")
+            async with async_session_factory() as db:
+                us2 = await db.get(UserSetting, "zhangsan")
+                assert us2 is not None
+                us2.preferred_model = None
+                db.add(
+                    MasterGoBundle(
+                        id=bid2,
+                        project_id=pid,
+                        page_id=page_mg2["id"],
+                        user_ldap="zhangsan",
+                        state="READY",
+                        file_id="123",
+                        layer_id="0:2",
+                        frame_name="测试画板 2",
+                        canvas_width=1920,
+                        canvas_height=1080,
+                        reference_source="none",
+                        section_count=0,
+                        asset_count=0,
+                        asset_hashes_json="[]",
+                        missing_fonts_json="[]",
+                        created_at=utcnow(),
+                        updated_at=utcnow(),
+                    )
+                )
+                await db.commit()
+
+            r3 = (
+                await client.post(
+                    f"/api/pages/{page_mg2['id']}/runs",
+                    json={
+                        "prompt": "MasterGo 回落模型生成",
+                        "element_ids": [],
+                        "mode": "create",
+                        "mastergo_bundle_id": bid2,
+                    },
+                )
+            ).json()
+            for _ in range(60):
+                runs_list3 = (await client.get(f"/api/pages/{page_mg2['id']}/runs")).json()
+                cur3 = next((x for x in runs_list3 if x["id"] == r3["id"]), None)
+                if cur3 and cur3["status"] != "running":
+                    break
+                await asyncio.sleep(0.05)
+
     assert ("cc_cli", "claude-user-custom", "") in recorded
-    assert ("codex_cli", "GPT-6.3-Astra-Auto", bid) in recorded
+    assert ("codex_cli", "claude-user-custom", bid) in recorded
+    assert ("codex_cli", "GPT-6.3-Astra-Auto", bid2) in recorded
 

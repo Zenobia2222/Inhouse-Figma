@@ -78,7 +78,7 @@ class Settings(BaseSettings):
         validation_alias="PROTOFORGE_RUNNER_ENGINE",
     )
     codex_model_id: str = Field(
-        default="GPT-6.3-Astra",
+        default="uih-oa-6.3",
         validation_alias="CODEX_MODEL_ID",
     )
     llm_gateway_base_url: str = "http://localhost:3000/v1"

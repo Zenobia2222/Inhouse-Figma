@@ -114,7 +114,7 @@ flowchart TB
 
 ### 3.4 Codex 极简直出引擎与配置收口（`config.py` / `runners/codex_cli.py`）
 
-* **配置收口与自动分流**：在 `Settings`（`config.py`）中维护 `protoforge_runner_engine: Literal["auto", "cc_cli", "codex_cli"] = Field(default="auto", validation_alias="PROTOFORGE_RUNNER_ENGINE")` 与 `codex_model_id: str = Field(default="GPT-6.3-Astra", validation_alias="CODEX_MODEL_ID")`。`run_manager.py` 在 `auto` 模式下仅对 `clean_mg_bundle_id` 非空路由至 `codex_cli` 并固定使用 `settings.codex_model_id`，其余场景全量走 `cc_cli`；`cc_cli` / `codex_cli` 仍作为强制模式保留。
+* **配置收口与自动分流**：在 `Settings`（`config.py`）中维护 `protoforge_runner_engine: Literal["auto", "cc_cli", "codex_cli"] = Field(default="auto", validation_alias="PROTOFORGE_RUNNER_ENGINE")` 与 `codex_model_id: str = Field(default="uih-oa-6.3", validation_alias="CODEX_MODEL_ID")`。`run_manager.py` 在 `auto` 模式下仅对 `clean_mg_bundle_id` 非空路由至 `codex_cli`（模型优先复用 `user_setting.preferred_model`，未配置时回落 `settings.codex_model_id`），其余场景全量走 `cc_cli`；`cc_cli` / `codex_cli` 仍作为强制模式保留。
 
 * **隔离运行（`CodexCLIRunner`）**：通过 `write_isolated_codex_config` 生成隔离配置并规范化网关 `/v1` 地址；启用原生 `view_image`，解析并透传 `tool_call` / `view_image` SSE 事件。
 

@@ -682,14 +682,11 @@ class ConcurrentRunManager:
         temperature: Optional[float] = 0.4
         if engine_type == "codex_cli":
             protocol = "openai-responses"
-            if configured_engine == "auto":
-                model_name = (settings.codex_model_id or "GPT-6.3-Astra").strip()
-            else:
-                model_name = (
-                    (user_setting.preferred_model if user_setting and user_setting.preferred_model else None)
-                    or settings.codex_model_id
-                    or "GPT-6.3-Astra"
-                ).strip()
+            model_name = (
+                (user_setting.preferred_model if user_setting and user_setting.preferred_model else None)
+                or settings.codex_model_id
+                or "uih-oa-6.3"
+            ).strip()
             allowed_tools = ""
             max_tokens = 32768
             timeout_seconds = settings.run_timeout_seconds
