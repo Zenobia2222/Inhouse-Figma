@@ -34,7 +34,7 @@ export function saveV0DirectPrompt(value: string): void {
 type PromptTabId = 'gen' | 'v0' | 'dc' | 'sfs'
 
 const FALLBACK_HARNESS: HarnessSettings = {
-  gen_max_output_tokens: 128000,
+  gen_max_output_tokens: 100000,
   gen_timeout_seconds: 1800,
   gen_file_layout: 'four_files',
   gen_early_stop: true,

@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = BASE_DIR.parent
+MAX_RUN_TIMEOUT_SECONDS = 3600
 
 
 def _resolve_env_file() -> str:
@@ -98,7 +99,7 @@ class Settings(BaseSettings):
 
     # Concurrency & Safety Controls
     ds_static_batch_enabled: bool = False
-    run_timeout_seconds: int = 1800
+    run_timeout_seconds: int = Field(default=1800, le=MAX_RUN_TIMEOUT_SECONDS)
     interaction_summary_timeout_seconds: PositiveInt = 90
     deconstruct_timeout_seconds: int = 600
     log_level: str = "INFO"

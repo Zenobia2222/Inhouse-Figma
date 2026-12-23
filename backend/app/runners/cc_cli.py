@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from app.harness import DEFAULT_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
 from app.sanitizer import sanitize_text
 
@@ -610,7 +611,7 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
             "ANTHROPIC_API_KEY": ctx.api_key,
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             # Per-user harness: single-step output ceiling, optional thinking budget and background/small model
-            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(max(1024, min(int(ctx.max_tokens or 128000), 128000))),
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(max(1024, min(int(ctx.max_tokens or DEFAULT_OUTPUT_TOKENS), MAX_OUTPUT_TOKENS))),
             # Claude Code uses a "small fast model" for background tasks; non-Anthropic gateways need it pinned
             "ANTHROPIC_SMALL_FAST_MODEL": (ctx.small_model or ctx.model_name),
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": (ctx.small_model or ctx.model_name),

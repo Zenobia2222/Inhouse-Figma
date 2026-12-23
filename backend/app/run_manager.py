@@ -19,7 +19,7 @@ from app.config import settings
 from app.commit_suggester import fallback_suggest_from_prompt, schedule_ai_commit_suggestion
 from app.crypto import decrypt_api_key
 from app.database import async_session_factory
-from app.harness import DEFAULT_FIDELITY_TARGET, clean_gateway_url, parse_harness, resolve_deconstruct
+from app.harness import DEFAULT_FIDELITY_TARGET, DEFAULT_RSI_ROUNDS, MAX_RSI_ROUNDS, clean_gateway_url, parse_harness, resolve_deconstruct
 from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
 from app.mastergo_pipeline import get_nas_mastergo_bundle_dir
 from app.mastergo_preflight import run_mastergo_preflight
@@ -970,7 +970,7 @@ class ConcurrentRunManager:
         is_primary_screen: bool = True,
         source_page_specs: Optional[list[dict]] = None,
         mastergo_bundle_id: Optional[str] = None,
-        v0_rsi_max_rounds: int = 3,
+        v0_rsi_max_rounds: int = DEFAULT_RSI_ROUNDS,
         v0_rsi_target_score: int = DEFAULT_FIDELITY_TARGET,
         critic_gateway_url: str = "",
         critic_api_key: str = "",
@@ -1190,7 +1190,7 @@ class ConcurrentRunManager:
 
             else:
                 # US-09: Bounded V0 Static Reconstruction + 3-Tier Quantitative Constraint & Visual RSI Loop
-                max_rounds = max(1, min(int(v0_rsi_max_rounds), 6))
+                max_rounds = max(1, min(int(v0_rsi_max_rounds), MAX_RSI_ROUNDS))
                 target_score = max(70, min(int(v0_rsi_target_score or DEFAULT_FIDELITY_TARGET), 99))
                 required_texture_hashes = [
                     str(e.get("image_hash")).strip().lower()

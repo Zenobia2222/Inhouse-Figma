@@ -9,7 +9,7 @@ import { ElementLibraryModal } from './components/ElementLibraryModal'
 import { ImportHtmlModal } from './components/ImportHtmlModal'
 import { MasterGoImportModal } from './components/MasterGoImportModal'
 import { SfsGeneratorModal } from './components/SfsGeneratorModal'
-import { showLegacySfs } from './documentFeatures'
+import { showDesignPool, showLegacySfs } from './documentFeatures'
 import { HtmlStudioHost } from './components/HtmlStudioHost'
 import { LoginPage } from './components/LoginPage'
 import { PreviewCanvas, type PreviewCanvasHandle } from './components/PreviewCanvas'
@@ -539,7 +539,7 @@ export default function App() {
           api.getProject(projectId),
           api.listPageVersions(pageId),
           api.listPageRuns(pageId),
-          api.listPageDesigns(pageId).catch(() => []),
+          showDesignPool ? api.listPageDesigns(pageId).catch(() => []) : [],
         ])
         if (requestId !== pageRequest.current) return
         setProjects((prev) => prev.map((p) => (p.id === proj.id ? proj : p)))
@@ -1348,7 +1348,7 @@ export default function App() {
                   projectDesigns={projectDesigns}
                   selectedDesignId={referenceImage?.designId}
                   uploadingDesigns={uploadingDesigns}
-                  onUploadProjectDesigns={handleUploadProjectDesigns}
+                  onUploadProjectDesigns={showDesignPool ? handleUploadProjectDesigns : undefined}
                   onToggleSelectDesign={handleToggleSelectDesign}
                   onRenameProjectDesign={handleRenameProjectDesign}
                   onDeleteProjectDesign={handleDeleteProjectDesign}

@@ -5,7 +5,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.config import settings
+from app.config import MAX_RUN_TIMEOUT_SECONDS, settings
 from app.crypto import decrypt_api_key
 from app.models import UserSetting
 
@@ -13,6 +13,10 @@ from app.models import UserSetting
 SAFE_CC_TOOLS = ("Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "LS", "TodoWrite")
 DEFAULT_CC_TOOLS = "Read,Write,Edit,Glob,Grep"
 DEFAULT_FIDELITY_TARGET = 85
+DEFAULT_OUTPUT_TOKENS = 100000
+MAX_OUTPUT_TOKENS = 128000
+DEFAULT_RSI_ROUNDS = 2
+MAX_RSI_ROUNDS = 4
 
 
 def _clean_url(v: str) -> str:
@@ -28,15 +32,14 @@ class HarnessSettings(BaseModel):
     """Per-user tunable harness for (A) Claude Code prototype generation and (B) design-draft deconstruction."""
 
     # --- A. Prototype generation (Claude Code CLI) ---
-    gen_max_output_tokens: int = Field(default=128000, ge=1024, le=128000)
-    gen_timeout_seconds: int = Field(default_factory=lambda: settings.run_timeout_seconds, ge=30, le=7200)
+    gen_max_output_tokens: int = Field(default=DEFAULT_OUTPUT_TOKENS, ge=1024, le=MAX_OUTPUT_TOKENS)
+    gen_timeout_seconds: int = Field(default_factory=lambda: settings.run_timeout_seconds, ge=30, le=MAX_RUN_TIMEOUT_SECONDS)
     gen_allowed_tools: str = DEFAULT_CC_TOOLS
     gen_file_layout: Literal["four_files", "single_file"] = "four_files"
     gen_early_stop: bool = True
     gen_thinking_tokens: int = Field(default=0, ge=0, le=64000)
     gen_small_model: str = Field(default="", max_length=120)
-    # V0 Visual RSI Constraint Loop: 0=off, 1=audit-only benchmark, 2..6=bounded visual refinement
-    gen_v0_rsi_max_rounds: int = Field(default=3, ge=0, le=6)
+    gen_v0_rsi_max_rounds: int = Field(default=DEFAULT_RSI_ROUNDS, ge=0, le=MAX_RSI_ROUNDS)
     # Target composite fidelity score (0-100%) required for early convergence
     gen_v0_rsi_target_score: int = Field(default=DEFAULT_FIDELITY_TARGET, ge=70, le=99)
     # Full replacement for the editable guidance-rules portion of the generation prompt
@@ -81,6 +84,9 @@ def parse_harness(raw_json: Optional[str]) -> HarnessSettings:
         data = json.loads(raw_json)
         if not isinstance(data, dict):
             return HarnessSettings()
+        for field, limit in (("gen_timeout_seconds", MAX_RUN_TIMEOUT_SECONDS), ("gen_v0_rsi_max_rounds", MAX_RSI_ROUNDS)):
+            if isinstance(data.get(field), int) and data[field] > limit:
+                data[field] = limit
         known = set(HarnessSettings.model_fields)
         return HarnessSettings.model_validate({k: v for k, v in data.items() if k in known})
     except Exception:

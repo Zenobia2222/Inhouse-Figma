@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable, Literal, Optional
 
+from app.harness import DEFAULT_OUTPUT_TOKENS
+
 
 CardType = Literal["thinking", "read", "edit", "validate"]
 CardStatus = Literal["running", "success", "error"]
@@ -28,7 +30,7 @@ class AgentRunContext:
     api_key: str = ""
     allowed_tools: str = "Read,Write,Edit,Glob,Grep"
     supports_vision: bool = True
-    max_tokens: int = 128000
+    max_tokens: int = DEFAULT_OUTPUT_TOKENS
     temperature: Optional[float] = 0.4
     timeout_seconds: int = 1800
     max_steps: int = 10

@@ -11,14 +11,27 @@ from app.runners.base import AgentRunContext
 
 
 def test_png_output_defaults_match_and_existing_overrides_survive():
-    assert parse_harness(None).gen_max_output_tokens == 128000
-    assert parse_harness('{"gen_early_stop":false}').gen_max_output_tokens == 128000
-    assert AgentRunContext.__dataclass_fields__["max_tokens"].default == 128000
+    assert parse_harness(None).gen_max_output_tokens == 100000
+    assert parse_harness('{"gen_early_stop":false}').gen_max_output_tokens == 100000
+    assert AgentRunContext.__dataclass_fields__["max_tokens"].default == 100000
     for chosen in (32768, 48000, 125000, 128000):
         old = parse_harness('{"gen_max_output_tokens":%d}' % chosen)
         assert merge_harness(old, {"gen_early_stop": False}).gen_max_output_tokens == chosen
     with pytest.raises(ValidationError):
-        HarnessSettings(gen_max_output_tokens=250000)
+        HarnessSettings(gen_max_output_tokens=128001)
+
+
+def test_new_limits_preserve_other_saved_preferences():
+    assert parse_harness(None).gen_v0_rsi_max_rounds == 2
+    saved = parse_harness('{"gen_v0_rsi_max_rounds":6,"gen_timeout_seconds":7200,"gen_early_stop":false,"gen_max_output_tokens":48000}')
+    assert saved.gen_v0_rsi_max_rounds == 4
+    assert saved.gen_timeout_seconds == 3600
+    assert not saved.gen_early_stop
+    assert saved.gen_max_output_tokens == 48000
+    for field, limit in (("gen_v0_rsi_max_rounds", 4), ("gen_timeout_seconds", 3600)):
+        assert getattr(merge_harness(saved, {field: limit}), field) == limit
+        with pytest.raises(ValidationError):
+            merge_harness(saved, {field: limit + 1})
 
 
 def test_cc_required_never_falls_back_when_cli_is_absent():
@@ -125,6 +138,7 @@ async def test_cc_waits_for_successful_edits(tmp_path, monkeypatch, has_review, 
     await ClaudeCodeCLIRunner().run(ctx,AsyncMock())
     assert seen[-1] == ("user",10)
     env = spawn.call_args.kwargs["env"]
+    assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "100000"
     if explicit:
         assert env["MAX_THINKING_TOKENS"] == "8000" and "CLAUDE_CODE_EXTRA_BODY" not in env
     elif has_review:

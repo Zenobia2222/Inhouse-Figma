@@ -36,7 +36,7 @@ docker compose --env-file .env.prod -f deploy/docker-compose.prod.yml up -d --bu
 
 PNG 单页重建需要在后端虚拟环境安装 `backend/requirements.txt` 中的依赖，并准备 Chromium（可用 `CHROMIUM_EXECUTABLE_PATH` 指定已安装的浏览器）。没有系统浏览器时，可在该虚拟环境运行 `python -m playwright install chromium`。
 
-默认自动路由下，单张设计稿首次生成或重构 V1 使用 Claude Code，按 1920×1200 等比居中，视觉评审使用拆图元模型配置。在「模型与 API Key → 原型生成 Harness」中设置精修轮数（默认 3，0 关闭，1 仅质检，最多 6）和目标保真度（默认 85%）。目标分数用于提前停止，不保证每次达到；渲染或评审不可用时请查看运行记录。MasterGo 快照、联调页面和已有版本的普通修改不进入 PNG 精修流程。
+默认自动路由下，单张设计稿首次生成或重构 V1 使用 Claude Code，按 1920×1200 等比居中，视觉评审使用拆图元模型配置。在「模型与 API Key → 原型生成 Harness」中设置单步输出（默认 100000，最高 128000 tokens，受模型和网关限制）、硬超时（默认 1800 秒，最高 3600 秒）、精修轮数（默认 2，0 关闭，1 仅质检，最多 4）和目标保真度（默认 85%）。目标分数用于提前停止，不保证每次达到；渲染或评审不可用时请查看运行记录。MasterGo 快照、联调页面和已有版本的普通修改不进入 PNG 精修流程。
 
 ```bash
 # 1. 构建前端静态产物（供 FastAPI 统一托管）

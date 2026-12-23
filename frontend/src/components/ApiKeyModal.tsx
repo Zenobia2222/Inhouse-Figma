@@ -20,9 +20,9 @@ const defaultProtocols: Record<ProbeTarget, ProbeProtocol> = { generation: 'anth
 const DEFAULT_FIDELITY_TARGET = 85
 
 const FALLBACK_HARNESS: HarnessSettings = {
-  gen_max_output_tokens: 128000,
+  gen_max_output_tokens: 100000,
   gen_timeout_seconds: 1800,
-  gen_v0_rsi_max_rounds: 3,
+  gen_v0_rsi_max_rounds: 2,
   gen_v0_rsi_target_score: DEFAULT_FIDELITY_TARGET,
   gen_allowed_tools: 'Read,Write,Edit,Glob,Grep',
   gen_file_layout: 'four_files',
@@ -639,10 +639,10 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
                 )}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <FieldBox title="单步最大输出 tokens" hint="写入 CLAUDE_CODE_MAX_OUTPUT_TOKENS（上限 128000，受模型/网关硬顶限制）">
-                    <NumInput value={h.gen_max_output_tokens} min={1024} max={128000} step={1024} onChange={(n) => setHK('gen_max_output_tokens', n)} />
+                    <NumInput value={h.gen_max_output_tokens} min={1024} max={128000} onChange={(n) => setHK('gen_max_output_tokens', n)} />
                   </FieldBox>
-                  <FieldBox title="单轮硬超时（秒）" hint="超时强杀并回滚到上一版">
-                    <NumInput value={h.gen_timeout_seconds} min={30} max={7200} step={30} onChange={(n) => setHK('gen_timeout_seconds', n)} />
+                  <FieldBox title="单轮硬超时（秒）" hint="上限 3600 秒，超时终止并回滚到上一版">
+                    <NumInput value={h.gen_timeout_seconds} min={30} max={3600} onChange={(n) => setHK('gen_timeout_seconds', n)} />
                   </FieldBox>
                   <FieldBox title="思考预算 tokens" hint="0=不设置；>0 写入 MAX_THINKING_TOKENS">
                     <NumInput value={h.gen_thinking_tokens} min={0} max={64000} step={1024} onChange={(n) => setHK('gen_thinking_tokens', n)} />
@@ -672,15 +672,15 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <FieldBox
-                    title="V0 视觉约束精修轮数（0=关 / 1=仅质检 / 2-6=自动精修）"
-                    hint="空页带设计稿首次重建或重构 V1 时启用 Playwright 渲染+像素量化+视觉质检闭环"
+                    title="V0 视觉约束精修轮数（0=关 / 1=仅质检 / 2-3=检查精修）"
+                    hint="默认 2 轮，最多 4 轮。首次生成或重构 V1 时进行渲染、像素对比和视觉质检。"
                   >
                     <NumInput
-                      value={h.gen_v0_rsi_max_rounds ?? 3}
+                      value={h.gen_v0_rsi_max_rounds ?? 2}
                       min={0}
-                      max={6}
+                      max={4}
                       step={1}
-                      onChange={(n) => setHK('gen_v0_rsi_max_rounds', Math.max(0, Math.min(6, Math.round(n))))}
+                      onChange={(n) => setHK('gen_v0_rsi_max_rounds', Math.max(0, Math.min(4, Math.round(n))))}
                     />
                   </FieldBox>
                   <FieldBox
