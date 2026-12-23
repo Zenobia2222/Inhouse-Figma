@@ -75,7 +75,7 @@ CODEX_FROZEN_PROMPT_CONTRACT = """Codex CLI 零 Harness 冻结模式，不注入
    - 设计稿参考图已通过 `-i` 参数直接挂载。
    - 可用图元清单位于 `.context/elements/manifest.json`。
    - 若工作区无以上上下文，则告知当前为干净目录，直接按需求实现。
-
+4. 环境已预装 chromium、中文字体（Noto Sans CJK）与 imagemagick；写文件直接用 cat <<'EOF' > file 或 Python，禁止在 bash 中调用 apply_patch 或 npm install 安装浏览器/字体/Codex。
 （随后原样附加可选的【基线回退提示】与【用户需求】）"""
 
 
