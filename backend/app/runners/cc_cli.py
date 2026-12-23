@@ -173,6 +173,14 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
 
     source_pages = manifest.get("source_pages") or []
     inherited_assets = manifest.get("inherited_assets") or []
+    if is_flow:
+        parts.append(
+            "【联调事件隔离】只使用当前联调基线和本轮明确挂载的页面。保留源页业务逻辑、表单校验和 data-pf-logic。"
+            "不要复制或重建单页的 data-pf-runtime 演示脚本，不能按全局 DOM 序号绑定事件。"
+            "根据源页显式的 aria-controls、aria-expanded、tablist 和表单关联在页内恢复对应交互，不能将按压反馈当作业务操作。"
+            "每个页面的选择器和事件代理限制在自身 .pf-page-<slug> 根节点内，重复 ID 及关联引用按页面加前缀。"
+            "切页时解除旧监听，避免重复绑定；仅由联调层负责跨页导航、返回和共享状态，不能全局拦截表单或按键。"
+        )
     if is_flow and source_pages:
         sp_lines: list[str] = [
             "【联调原型组装协议（已孵化源单页挂载与样式隔离）】",
@@ -201,14 +209,16 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
         )
         if ctx.baseline_version > 0:
             sp_lines.append(
-                "4. **增量加页防退化**：当前联调原型已有基线版本，请先 `Read` 现有 `index.html` 与 `state.js`，仅将本次新挂载的源单页封装为新模块并接入交互，**严禁破坏已有联调模块**。"
+                "4. **增量加页防退化**：先读取联调基线及已有状态，同一 slug 更新原模块而不是重复添加；保留未选页面及已有跳转。"
             )
         parts.append("\n".join(sp_lines))
 
     if ctx.pending_revert_note:
         parts.append(f"【基线回退提示】\n{ctx.pending_revert_note}")
 
-    if ctx.mode in ("create", "redesign"):
+    if is_flow and not ctx.baseline_version:
+        parts.append("【本轮模式：首次联调组装】基于已挂载的源页面搭建联调外壳，保留页面设计，只补充所需的导航与状态联动。")
+    elif not is_flow and ctx.mode in ("create", "redesign"):
         parts.append(f"【本轮模式：重新设计】请从零重构整体视觉布局与交互架构，直接覆盖写入上述文件（{files_phrase}）。")
     elif is_multi_screen and ctx.baseline_version > 0 and ctx.has_modular_src:
         parts.append(
@@ -216,10 +226,9 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             "- 请先 `Read` `index.html` 与 `state.js`（需要时 `Glob` 列出 `views/` 与 `modals/`），**仅新建或编辑本轮涉及的 `views/*.js` / `modals/*.js` 并在 `index.html` 注册 `<script src>`**。\n"
             "- **严禁重写或破坏未涉及的其他 `views/*.js` / `modals/*.js` 文件**；若存在 `visual_overrides.js`，请保持其引入不受影响。"
         )
-    elif is_multi_screen and ctx.baseline_version > 0 and not ctx.has_modular_src:
+    elif is_flow and ctx.baseline_version > 0:
         parts.append(
-            "【本轮模式：从单页基线平滑升级为多屏模块化架构】当前工作区 `index.html` 为上一版本单页原型。\n"
-            "- 请先 `Read` 现有 `index.html`，**100% 保留原有顶部外壳与主界面视觉作为 `index.html` 外壳与初始主视图（如 `views/home.js`）**，抽离共享 `state.js`（`window.APP_STATE`），并将本轮新增设计稿作为独立的 `views/<slug>.js` 或 `modals/<slug>.js` 增量挂入。"
+            "【本轮模式：单文件联调增量迭代】先读取已有的 `index.html`，保留现有页面、导航和共享状态，仅按本轮需求修改。"
         )
     elif ctx.baseline_version > 0:
         parts.append(
@@ -256,7 +265,7 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             )
         if has_any_ref:
             header_lines.append(
-                "- **【FIXED_REFERENCE_IMAGE: DESIGN_DRAFT_ORIGINAL】**: `.context/elements/reference_design.png`（及 `ref_XX.png`）是本轮唯一设计稿原图输入；"
+                "- **【FIXED_REFERENCE_IMAGE: DESIGN_DRAFT_ORIGINAL】**: `.context/elements/reference_design.png` 是本轮唯一设计稿原图输入；"
                 "请先用 `Read` 查看，并将其作为唯一视觉标准。严禁直接嵌入 HTML；参考设计稿的 `image_hash` "
                 "**仅供 `Read` 工具视觉参考，严禁作为 `<img src>` 或 CSS `url()` 嵌入 HTML**；"
                 "HTML 中只允许引用下方「可用图元列表」明确给出的 `./assets/<hash>.png`（或 `.svg`）路径。"

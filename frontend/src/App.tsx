@@ -171,9 +171,13 @@ export default function App() {
   const [defineFocusedControlId, setDefineFocusedControlId] = useState<string | null>(null)
   const [pickForChatActive, setPickForChatActive] = useState(false)
   const [deselectTargetSignal, setDeselectTargetSignal] = useState<{ pf_id: string; seq: number } | null>(null)
-  const [referenceImage, setReferenceImage] = useState<{ hash: string; url: string } | null>(null)
+  const [referenceImage, setReferenceImage] = useState<{
+    designId?: string
+    hash: string
+    url: string
+    linkedIds: string[]
+  } | null>(null)
   const [projectDesigns, setProjectDesigns] = useState<ProjectDesign[]>([])
-  const [selectedDesignIds, setSelectedDesignIds] = useState<string[]>([])
   const [uploadingDesigns, setUploadingDesigns] = useState(false)
   const [sseState, setSseState] = useState<'idle' | 'connected' | 'reconnecting'>('idle')
 
@@ -517,7 +521,6 @@ export default function App() {
       localStorage.setItem(LAST_PAGE_KEY, pageId)
 
       setProjectDesigns([])
-      setSelectedDesignIds([])
       setSelectedSourcePageIds([])
       setSelectedCanvasTargets([])
       try {
@@ -579,6 +582,9 @@ export default function App() {
     setViewport(readStoredPageViewport(effectivePageId))
     setSfsTargets(null)
     setHtmlStudioOpen(false)
+    setReferenceImage(null)
+    setAttachedPrivateAssets([])
+    setAttachedElements([])
     setVersions([])
     setRuns([])
     setSelectedVersion(null)
@@ -800,6 +806,17 @@ export default function App() {
     }
   }
 
+  const bindMasterGoBundle = (bundle: MasterGoBundleOut) => {
+    setActiveMasterGoBundle(bundle)
+    setRecoverableMasterGoBundle(bundle)
+    applyAndPersistPageViewport(effectivePageId, bundle.canvas_width, bundle.canvas_height)
+    setAttachedElements([])
+    setAttachedPrivateAssets([])
+    setSelectedCanvasTargets([])
+    setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
+    setReferenceImage(null)
+  }
+
   const handleSubmitPrompt = async (
     prompt: string,
     elementIds: string[],
@@ -830,7 +847,7 @@ export default function App() {
         viewport_width: isMasterGo ? activeMasterGoBundle!.canvas_width : viewport.width,
         viewport_height: isMasterGo ? activeMasterGoBundle!.canvas_height : viewport.height,
         base_version: isMasterGo ? 0 : baseVer,
-        auto_match_elements: isMasterGo ? false : !hasExplicitAssets,
+        auto_match_elements: !hasExplicitAssets,
         private_assets: isMasterGo
           ? []
           : effectivePrivate.map((pa) => ({
@@ -845,18 +862,12 @@ export default function App() {
               bbox_rel: pa.bbox_rel,
             })),
         reference_image_hash: isFlow || isMasterGo ? null : effectiveRefHash,
-        reference_image_hashes:
-          isFlow || isMasterGo
-            ? []
-            : projectDesigns
-                .filter((d) => selectedDesignIds.includes(d.id))
-                .map((d) => d.image_hash),
         source_page_ids: isFlow ? selectedSourcePageIds : [],
         target_components: isMasterGo ? [] : selectedCanvasTargets,
         mastergo_bundle_id: isMasterGo ? activeMasterGoBundle!.id : null,
       })
       const runForDisplay =
-        !isFlow && effectiveRefHash && !newRun.attached_elements.some((item) => item.source === 'reference_design')
+        !isFlow && !isMasterGo && effectiveRefHash && !newRun.attached_elements.some((item) => item.source === 'reference_design')
           ? {
               ...newRun,
               attached_elements: [
@@ -886,8 +897,8 @@ export default function App() {
         setSelectedCanvasTargets([])
         setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
         setReferenceImage(null)
-        setSelectedDesignIds([])
       }
+      if (isFlow) setSelectedSourcePageIds([])
       setRuns((prev) => [...prev, runForDisplay])
       setProjects((prev) =>
         prev.map((p) =>
@@ -935,9 +946,23 @@ export default function App() {
   }
 
   const handleToggleSelectDesign = (designId: string) => {
-    setSelectedDesignIds((prev) =>
-      prev.includes(designId) ? prev.filter((id) => id !== designId) : [...prev, designId],
-    )
+    const design = projectDesigns.find(item => item.id === designId)
+    if (!design) return
+    if (referenceImage?.designId === designId) {
+      setReferenceImage(null)
+      return
+    }
+    if (referenceImage?.hash === design.image_hash) {
+      setReferenceImage({ ...referenceImage, designId })
+      return
+    }
+    const linked = new Set(referenceImage?.linkedIds)
+    if (linked.size || attachedPrivateAssets.length) {
+      if (!window.confirm('切换设计稿将移除上一张图的拆解图元，继续吗？')) return
+      setAttachedElements(items => items.filter(item => !linked.has(item.id)))
+      setAttachedPrivateAssets([])
+    }
+    setReferenceImage({ designId, hash: design.image_hash, url: design.image_url, linkedIds: [] })
   }
 
   const handleRenameProjectDesign = async (designId: string, name: string) => {
@@ -956,7 +981,7 @@ export default function App() {
     try {
       await api.deletePageDesign(effectivePageId, designId)
       setProjectDesigns((prev) => prev.filter((d) => d.id !== designId))
-      setSelectedDesignIds((prev) => prev.filter((id) => id !== designId))
+      setReferenceImage(current => current?.designId === designId ? null : current)
       toast('已移除设计稿', 'info')
     } catch (err) {
       toast(err instanceof Error ? err.message : '删除设计稿失败', 'error')
@@ -1299,7 +1324,7 @@ export default function App() {
                   onGenerateSfsFromSelection={showLegacySfs ? setSfsTargets : undefined}
                   referenceImageUrl={referenceImage?.url ?? null}
                   projectDesigns={projectDesigns}
-                  selectedDesignIds={selectedDesignIds}
+                  selectedDesignId={referenceImage?.designId}
                   uploadingDesigns={uploadingDesigns}
                   onUploadProjectDesigns={handleUploadProjectDesigns}
                   onToggleSelectDesign={handleToggleSelectDesign}
@@ -1336,8 +1361,7 @@ export default function App() {
               recoverableMasterGoBundle={recoverableMasterGoBundle}
               onClearMasterGoBundle={() => setActiveMasterGoBundle(null)}
               onRecoverMasterGoBundle={(bundle) => {
-                setActiveMasterGoBundle(bundle)
-                applyAndPersistPageViewport(effectivePageId, bundle.canvas_width, bundle.canvas_height)
+                bindMasterGoBundle(bundle)
                 if (!promptDraft.trim() && bundle.prefill_prompt) {
                   setPromptDraft(bundle.prefill_prompt)
                 }
@@ -1509,14 +1533,13 @@ export default function App() {
           referenceImageUrl,
         }) => {
           setAttachedPrivateAssets(privateAssets)
-          const mergedSharedMap = new Map(attachedElements.map((x) => [x.id, x]))
-          for (const s of linked) mergedSharedMap.set(s.id, s)
-          const mergedShared = Array.from(mergedSharedMap.values())
-          if (linked.length > 0) {
-            setAttachedElements(mergedShared)
-          }
+          const previous = new Set(referenceImage?.linkedIds)
+          const retained = attachedElements.filter(item => !previous.has(item.id))
+          const libraryIds = new Set(retained.map(item => item.id))
+          const additions = linked.filter(item => !libraryIds.has(item.id))
+          setAttachedElements([...retained, ...additions])
           setPromptDraft(loadV0DirectPrompt())
-          setReferenceImage({ hash: referenceImageHash, url: referenceImageUrl })
+          setReferenceImage({ hash: referenceImageHash, url: referenceImageUrl, linkedIds: additions.map(item => item.id) })
           const countText =
             privateAssets.length > 0 || linked.length > 0
               ? `已带入 ${privateAssets.length} 个私有图元${linked.length ? ` + ${linked.length} 个共享图元` : ''}及设计稿至对话`
@@ -1545,14 +1568,7 @@ export default function App() {
           setByokModalOpen(true)
         }}
         onApplyBundleToChat={(bundle) => {
-          setActiveMasterGoBundle(bundle)
-          setRecoverableMasterGoBundle(bundle)
-          applyAndPersistPageViewport(effectivePageId, bundle.canvas_width, bundle.canvas_height)
-          setAttachedElements([])
-          setAttachedPrivateAssets([])
-          setSelectedCanvasTargets([])
-          setReferenceImage(null)
-          setSelectedDesignIds([])
+          bindMasterGoBundle(bundle)
           if (bundle.prefill_prompt) {
             setPromptDraft(bundle.prefill_prompt)
           }

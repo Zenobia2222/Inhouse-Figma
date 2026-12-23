@@ -247,7 +247,6 @@ export const api = {
       profile_id?: string
       private_assets?: PrivateAssetIn[]
       reference_image_hash?: string | null
-      reference_image_hashes?: string[]
       source_page_ids?: string[]
       target_components?: SelectedCanvasTarget[]
       mastergo_bundle_id?: string | null
@@ -260,7 +259,6 @@ export const api = {
         element_ids,
         private_assets: opts?.private_assets ?? [],
         reference_image_hash: opts?.reference_image_hash ?? null,
-        reference_image_hashes: opts?.reference_image_hashes ?? [],
         source_page_ids: opts?.source_page_ids ?? [],
         target_components: opts?.target_components ?? [],
         base_version: opts?.base_version,
@@ -544,7 +542,6 @@ export const api = {
       profile_id?: string
       private_assets?: PrivateAssetIn[]
       reference_image_hash?: string | null
-      reference_image_hashes?: string[]
       target_components?: SelectedCanvasTarget[]
     },
   ) =>
@@ -555,7 +552,6 @@ export const api = {
         element_ids,
         private_assets: opts?.private_assets ?? [],
         reference_image_hash: opts?.reference_image_hash ?? null,
-        reference_image_hashes: opts?.reference_image_hashes ?? [],
         target_components: opts?.target_components ?? [],
         base_version: opts?.base_version,
         auto_match_elements: opts?.auto_match_elements ?? true,

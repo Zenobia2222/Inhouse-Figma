@@ -482,15 +482,20 @@ def commit_workspace_src_to_nas_version(
     return dst
 
 
+def _version_source_dir(
+    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str]
+) -> Path:
+    src = get_nas_version_src_dir(user_ldap, project_id, version_num, page_id=page_id)
+    if page_id and not (src / "index.html").is_file() and not (src.parent / "index.html").is_file():
+        return get_nas_version_src_dir(user_ldap, project_id, version_num, page_id=None)
+    return src
+
+
 def copy_nas_version_src(
     user_ldap: str, project_id: str, from_version: int, to_version: int, page_id: Optional[str] = None
 ) -> Optional[Path]:
     """Copy versions/v{from}/src/ -> versions/v{to}/src/ if modular sources exist."""
-    src = get_nas_version_src_dir(user_ldap, project_id, from_version, page_id=page_id)
-    if not (src.is_dir() and (src / "index.html").is_file()) and page_id:
-        legacy_src = get_nas_version_src_dir(user_ldap, project_id, from_version, page_id=None)
-        if legacy_src.is_dir() and (legacy_src / "index.html").is_file():
-            src = legacy_src
+    src = _version_source_dir(user_ldap, project_id, from_version, page_id)
     if not (src.is_dir() and (src / "index.html").is_file()):
         return None
     return commit_workspace_src_to_nas_version(user_ldap, project_id, to_version, src, page_id=page_id)
@@ -507,11 +512,7 @@ def sync_baseline_to_workdir(
     workdir = get_project_workdir(user_ldap, project_id, page_id=page_id)
     _clear_workdir_sources(workdir)
     if baseline_version > 0:
-        nas_src = get_nas_version_src_dir(user_ldap, project_id, baseline_version, page_id=page_id)
-        if not (nas_src.is_dir() and (nas_src / "index.html").is_file()) and page_id:
-            legacy_src = get_nas_version_src_dir(user_ldap, project_id, baseline_version, page_id=None)
-            if legacy_src.is_dir() and (legacy_src / "index.html").is_file():
-                nas_src = legacy_src
+        nas_src = _version_source_dir(user_ldap, project_id, baseline_version, page_id)
         if nas_src.is_dir() and (nas_src / "index.html").is_file():
             _copy_tree_filtered(nas_src, workdir)
         else:
@@ -732,6 +733,22 @@ def scan_asset_hashes_in_dir(root_dir: Path) -> list[str]:
     return found
 
 
+_SINGLE_PAGE_RUNTIME = re.compile(
+    r'''<script\s+data-pf-runtime\s*=\s*(?:"1"|'1'|1)\s*>.*?</script\s*>''',
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def clean_flow_entry(directory: Path) -> None:
+    entry = directory / "index.html"
+    if not entry.is_file():
+        return
+    html = entry.read_text(encoding="utf-8")
+    cleaned, count = _SINGLE_PAGE_RUNTIME.subn("", html)
+    if count:
+        atomic_write_text(entry, cleaned)
+
+
 def prepare_flow_source_snapshot(
     user_ldap: str,
     project_id: str,
@@ -744,9 +761,10 @@ def prepare_flow_source_snapshot(
     and automatically scan all referenced `./assets/<sha256>.(png|svg)` hashes for silent inheritance.
     """
     workdir = get_project_workdir(user_ldap, project_id, page_id=flow_page_id)
+    clean_flow_entry(workdir)
     src_pages_root = workdir / ".context" / "source_pages"
     if src_pages_root.exists():
-        shutil.rmtree(src_pages_root, ignore_errors=True)
+        shutil.rmtree(src_pages_root)
     src_pages_root.mkdir(parents=True, exist_ok=True)
 
     mounted: list[dict] = []
@@ -771,11 +789,7 @@ def prepare_flow_source_snapshot(
         target_dir = src_pages_root / slug
         target_dir.mkdir(parents=True, exist_ok=True)
 
-        nas_src = get_nas_version_src_dir(user_ldap, project_id, sp_ver, page_id=sp_id)
-        if not (nas_src.is_dir() and (nas_src / "index.html").is_file()):
-            legacy_src = get_nas_version_src_dir(user_ldap, project_id, sp_ver, page_id=None)
-            if legacy_src.is_dir() and (legacy_src / "index.html").is_file():
-                nas_src = legacy_src
+        nas_src = _version_source_dir(user_ldap, project_id, sp_ver, sp_id)
 
         if nas_src.is_dir() and (nas_src / "index.html").is_file():
             _copy_tree_filtered(nas_src, target_dir)
@@ -785,6 +799,7 @@ def prepare_flow_source_snapshot(
             atomic_write_text(target_dir / "index.html", html_content)
             source_kind = "single_html"
 
+        clean_flow_entry(target_dir)
         rel_files = sorted(
             f".context/source_pages/{slug}/{p.relative_to(target_dir).as_posix()}"
             for p in target_dir.rglob("*")

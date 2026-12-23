@@ -371,8 +371,10 @@ async def test_run_with_private_assets_injects_manifest_and_exports_zip():
                 await asyncio.sleep(0.05)
             assert detail["status"] == "success"
             assert detail["result_version"] == 1
-            assert len(detail["attached_elements"]) == 1
-            assert detail["attached_elements"][0]["source"] == "private_crop"
+            assert [(item["source"], item["image_hash"]) for item in detail["attached_elements"]] == [
+                ("reference_design", source_hash),
+                ("private_crop", crop_hash),
+            ]
 
         # Verify manifest had both the cropped element + global reference image
         assert len(seen_manifests) == 1

@@ -1,9 +1,9 @@
 """Phase 4 Milestone 2 tests — Dual-Track Multi-Screen Harness (aligned with 0722e2f two-layer prompt split):
-1. Dual-Track auto-routing (`determine_generation_mode`) across all 4 trigger conditions
+1. Single screen, legacy modular workspace and Flow routing
 2. Single-Page Mode zero regression (no multi-screen boilerplate injected)
 3. Multi-reference designs (even with 0 selected elements) + SVG reference-only redline in frozen `_GEN_SECURITY_CONTRACT`
 4. Custom `extra_prompt` NEVER overrides `_GEN_SECURITY_CONTRACT` (SVG redline) or `_MULTI_SCREEN_RUNTIME_PROTOCOL`
-5. Multi-Screen V1->V2 smooth upgrade, modular V2->V3 surgical click-anchor edit, and `【基线回退提示】`
+5. Single-page revisions, legacy modular click-anchor edits and `【基线回退提示】`
 6. End-to-end `run_manager` integration verifying `ctx.generation_mode`, `ctx.has_modular_src`, and revert note propagation
 """
 from __future__ import annotations
@@ -84,18 +84,10 @@ def _make_png_bytes(width: int = 320, height: int = 200, color=(40, 90, 160, 255
 
 
 def test_m2_dual_track_routing_rules():
-    assert determine_generation_mode(0, 0, 0, False) == "single_page"
-    assert determine_generation_mode(1, 1, 0, False) == "single_page"
-    assert determine_generation_mode(1, 0, 2, False) == "single_page"
-
-    # Trigger 1: project design pool >= 2
-    assert determine_generation_mode(2, 1, 0, False) == "multi_screen"
-    # Trigger 2: current run selects >= 2 reference designs
-    assert determine_generation_mode(1, 2, 0, False) == "multi_screen"
-    # Trigger 3: existing version (baseline > 0) + newly attached design
-    assert determine_generation_mode(1, 1, 1, False) == "multi_screen"
-    # Trigger 4: workspace already has modular src
-    assert determine_generation_mode(0, 0, 2, True) == "multi_screen"
+    assert determine_generation_mode("screen", False) == "single_page"
+    assert determine_generation_mode("screen", True) == "multi_screen"
+    assert determine_generation_mode("flow", False) == "multi_screen"
+    assert determine_generation_mode("flow", True) == "multi_screen"
 
 
 def test_m2_single_page_mode_zero_regression_and_frozen_svg_contract():
@@ -187,19 +179,16 @@ def test_m2_multi_refs_without_elements_and_custom_extra_prompt_preserves_contra
     assert "mix-blend-mode: screen" in prompt_svg
 
 
-def test_m2_multi_screen_upgrade_click_anchor_and_revert_note():
-    # 1. Smooth upgrade from V1 single-page -> V2 multi-screen
+def test_m2_single_page_revision_and_legacy_modular_edit():
     ctx_upgrade = _make_ctx(
-        generation_mode="multi_screen",
+        generation_mode="single_page",
         baseline_version=1,
         has_modular_src=False,
         elements_manifest={"reference_images": [{"name": "规则库（文件夹层）", "path": ".context/elements/reference_design.png"}]},
     )
     p_up = _build_cc_prompt(ctx_upgrade)
-    assert "Phase 4 Multi-Screen Mode" in p_up
-    assert "源码级一致元素编号契约" in p_up
-    assert "data-pf-component=" in p_up
-    assert "从单页基线平滑升级为多屏模块化架构" in p_up
+    assert "Phase 4 Multi-Screen Mode" not in p_up
+    assert "基于已有版本增量迭代" in p_up
 
     # 2. Modular V2 -> V3 with canvas-selected anchor + new modal design + revert note
     ctx_inc = _make_ctx(
@@ -241,6 +230,15 @@ async def test_m2_run_manager_dual_track_and_revert_note_integration():
         )
         assert up.status_code == 201
         designs = up.json()
+        first, second = [design["image_hash"] for design in designs]
+        for payload in [
+            {"reference_image_hashes": [first, second]},
+            {"reference_image_hash": first, "reference_image_hashes": [second]},
+        ]:
+            rejected = await client.post(f"/api/projects/{pid}/runs", json={"prompt": "生成", **payload})
+            assert rejected.status_code == 400
+            assert "联调原型" in rejected.json()["detail"]
+        assert (await client.get(f"/api/projects/{pid}/runs")).json() == []
 
         captured: list[AgentRunContext] = []
 
@@ -267,12 +265,12 @@ async def test_m2_run_manager_dual_track_and_revert_note_integration():
 
         runner = CapturingRunner()
         with patch("app.run_manager.get_agent_runner", return_value=runner):
-            # Turn 1: V0 -> V1 with 1 selected design (pool has 2 -> multi_screen!)
             r1 = await client.post(
                 f"/api/projects/{pid}/runs",
                 json={"prompt": "生成主框架", "element_ids": [], "reference_image_hashes": [designs[0]["image_hash"]]},
             )
             assert r1.status_code == 202
+            assert [item["image_hash"] for item in r1.json()["attached_elements"] if item["source"] == "reference_design"] == [first]
             for _ in range(40):
                 runs = (await client.get(f"/api/projects/{pid}/runs")).json()
                 if runs[-1]["status"] != "running":
@@ -307,8 +305,8 @@ async def test_m2_run_manager_dual_track_and_revert_note_integration():
             assert runs[-1]["status"] == "success"
 
         assert len(captured) == 3
-        assert captured[0].generation_mode == "multi_screen"
-        assert captured[0].project_design_count == 2
+        assert captured[0].generation_mode == "single_page"
+        assert [ref["image_hash"] for ref in captured[0].elements_manifest["reference_images"]] == [first]
         assert captured[0].has_modular_src is False
 
         assert captured[1].generation_mode == "multi_screen"

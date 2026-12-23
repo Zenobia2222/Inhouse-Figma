@@ -481,7 +481,9 @@ class RunCreate(BaseModel):
     private_assets: list[PrivateAssetIn] = Field(default_factory=list, max_length=50)
     target_components: list[TargetComponentIn] = Field(default_factory=list, max_length=50)
     reference_image_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
-    reference_image_hashes: list[str] = Field(default_factory=list, max_length=12)
+    reference_image_hashes: list[str] = Field(
+        default_factory=list, max_length=12, description="仅兼容旧客户端的单图请求，新请求使用 reference_image_hash。"
+    )
     source_page_ids: list[str] = Field(default_factory=list, max_length=20)
     base_version: Optional[int] = Field(default=None, ge=0)
     auto_match_elements: bool = True

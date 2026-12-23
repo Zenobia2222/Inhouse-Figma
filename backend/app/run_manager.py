@@ -26,6 +26,7 @@ from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
 from app.storage import (
     atomic_write_text,
+    clean_flow_entry,
     clear_workdir_mastergo_context,
     commit_html_to_nas_version,
     commit_workspace_src_to_nas_version,
@@ -83,22 +84,10 @@ class RunEventBus:
 
 
 def determine_generation_mode(
-    project_design_count: int,
-    run_reference_count: int,
-    baseline_version: int,
+    page_type: str,
     has_modular_src: bool,
 ) -> Literal["single_page", "multi_screen"]:
-    """Phase 4 Dual-Track auto-routing (Design Spec 1.1):
-    Enable multi_screen if ANY of the 4 conditions holds; otherwise keep Phase 3 single_page.
-    """
-    if (
-        project_design_count >= 2
-        or run_reference_count >= 2
-        or (baseline_version > 0 and run_reference_count >= 1)
-        or has_modular_src
-    ):
-        return "multi_screen"
-    return "single_page"
+    return "multi_screen" if page_type == "flow" or has_modular_src else "single_page"
 
 
 class ConcurrentRunManager:
@@ -354,21 +343,40 @@ class ConcurrentRunManager:
             viewport_height = mg_bundle.canvas_height
             reference_image_hash = mg_bundle.reference_image_hash
 
+        references = {
+            value.strip().lower()
+            for value in [reference_image_hash, *(reference_image_hashes or [])]
+            if value
+        }
+        if len(references) > 1:
+            raise HTTPException(status_code=400, detail="每次只能使用一张设计稿，请分别生成单页后到「联调原型」组合。")
+        reference_image_hash = next(iter(references), None)
+        if target_page.page_type == "flow" and references:
+            raise HTTPException(status_code=400, detail="联调原型只接受已生成的源页面，请先在单页中使用设计稿。")
+        if target_page.page_type != "flow" and source_page_ids:
+            raise HTTPException(status_code=400, detail="请在「联调原型」中组合源页面。")
+
         if mode == "redesign":
             if target_page.page_type != "screen" or target_page.current_version != 1:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="从零重构仅在页面只有有效 V1 时可用；生成 V2 或更高版本后将无法再次启动。",
                 )
-            if reference_image_hash:
-                try:
-                    reference_source = get_nas_deconstruct_asset_path(
-                        user_ldap, project_id, "sources", reference_image_hash.strip().lower()
-                    )
-                except ValueError as exc:
-                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="设计稿原图 Hash 无效") from exc
-                if not reference_source.exists():
-                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="设计稿原图文件不存在，请重新挂载")
+        resolved_reference_images: list[dict] = []
+        if reference_image_hash is not None:
+            try:
+                reference_source = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", reference_image_hash)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="设计稿原图 Hash 无效") from exc
+            if not reference_source.is_file():
+                raise HTTPException(status_code=400, detail="设计稿原图文件不存在，请重新挂载")
+            design_name = await db.scalar(
+                select(ProjectDesign.name).where(
+                    ProjectDesign.page_id == target_page.id,
+                    ProjectDesign.image_hash == reference_image_hash,
+                ).limit(1)
+            )
+            resolved_reference_images.append({"image_hash": reference_image_hash, "name": design_name or "设计稿原图"})
 
         # Validate flow source_page_ids if provided
         clean_source_page_ids: list[str] = []
@@ -417,6 +425,8 @@ class ConcurrentRunManager:
         # 3. Resolve effective base_version (Focus-as-baseline, US-06 / AC-10)
         effective_baseline = target_page.baseline_version if base_version is None else base_version
         build_baseline = 0 if mode == "redesign" else effective_baseline
+        if target_page.page_type == "flow" and not build_baseline and not source_page_specs:
+            raise HTTPException(status_code=400, detail="首次联调请至少选择一个已生成版本的单页。")
         if effective_baseline > 0:
             ver_check = await db.execute(
                 select(ProjectVersion).where(
@@ -736,34 +746,6 @@ class ConcurrentRunManager:
                 f"请以当前磁盘中的最新代码作为唯一事实基准继续执行本次修改。"
             )
 
-        des_count_res = await db.execute(
-            select(func.count(ProjectDesign.id)).where(ProjectDesign.page_id == target_page.id)
-        )
-        project_design_count = int(des_count_res.scalar_one() or 0)
-
-        # Resolve Phase 4 multi-reference design metadata from current page's designs pool
-        raw_ref_hashes: list[str] = []
-        if reference_image_hash:
-            raw_ref_hashes.append(reference_image_hash.strip().lower())
-        for h in (reference_image_hashes or []):
-            hs = (h or "").strip().lower()
-            if hs and hs not in raw_ref_hashes:
-                raw_ref_hashes.append(hs)
-
-        resolved_reference_images: list[dict] = []
-        if raw_ref_hashes:
-            des_res = await db.execute(
-                select(ProjectDesign).where(
-                    ProjectDesign.project_id == project_id,
-                    ProjectDesign.image_hash.in_(raw_ref_hashes),
-                )
-            )
-            name_by_hash = {d.image_hash.lower(): d.name for d in des_res.scalars().all()}
-            for idx, h in enumerate(raw_ref_hashes, start=1):
-                resolved_reference_images.append(
-                    {"image_hash": h, "name": name_by_hash.get(h) or f"设计稿 {idx}"}
-                )
-
         _ = profile_id
         task = asyncio.create_task(
             self._execute_run_background(
@@ -800,7 +782,6 @@ class ConcurrentRunManager:
                 profile_skill_prompt="",
                 harness_opts=harness_opts,
                 target_components=list(target_components or []),
-                project_design_count=project_design_count,
                 mastergo_bundle_id=clean_mg_bundle_id,
             ),
             name=f"proto-run-{run.id}",
@@ -850,7 +831,6 @@ class ConcurrentRunManager:
         reference_images: Optional[list[dict]] = None,
         harness_opts: Optional[dict] = None,
         target_components: Optional[list[dict]] = None,
-        project_design_count: int = 0,
         page_id: Optional[str] = None,
         page_type: str = "screen",
         is_primary_screen: bool = True,
@@ -892,9 +872,9 @@ class ConcurrentRunManager:
             workdir = sync_baseline_to_workdir(user_ldap, project_id, build_baseline, page_id=page_id)
             mounted_source_pages: list[dict] = []
             inherited_asset_hashes: list[str] = []
-            if page_type == "flow" and source_page_specs and page_id:
+            if page_type == "flow" and page_id:
                 mounted_source_pages, inherited_asset_hashes = prepare_flow_source_snapshot(
-                    user_ldap, project_id, page_id, source_page_specs
+                    user_ldap, project_id, page_id, source_page_specs or []
                 )
             manifest_path, manifest = prepare_run_element_snapshot(
                 user_ldap,
@@ -925,17 +905,7 @@ class ConcurrentRunManager:
             user_home_dir.mkdir(parents=True, exist_ok=True)
 
             modular_src_present = has_modular_workspace_sources(workdir)
-            run_ref_count = len(manifest.get("reference_images") or []) or (1 if manifest.get("reference_image_path") else 0)
-            generation_mode = (
-                "multi_screen"
-                if page_type == "flow"
-                else determine_generation_mode(
-                    project_design_count=project_design_count,
-                    run_reference_count=run_ref_count,
-                    baseline_version=build_baseline,
-                    has_modular_src=modular_src_present,
-                )
-            )
+            generation_mode = determine_generation_mode(page_type, modular_src_present)
 
             ctx = AgentRunContext(
                 run_id=run_id,
@@ -968,7 +938,6 @@ class ConcurrentRunManager:
                 page_id=page_id or "",
                 page_type="flow" if page_type == "flow" else "screen",
                 generation_mode=generation_mode,
-                project_design_count=project_design_count,
                 has_modular_src=modular_src_present,
                 mastergo_bundle_id=mastergo_bundle_id,
                 **(harness_opts or {}),
@@ -989,6 +958,8 @@ class ConcurrentRunManager:
                 error_code = "ARTIFACT_INVALID"
                 raise ValueError("HTML 校验未通过：工作区未产出 index.html 文件，已自动保留上一版本。")
 
+            if page_type == "flow":
+                clean_flow_entry(workdir)
             raw_html = index_file.read_text(encoding="utf-8", errors="replace")
             bundled_html, bundled_files = bundle_local_workspace_html(raw_html, workdir)
 

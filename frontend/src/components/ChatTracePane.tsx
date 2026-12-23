@@ -115,7 +115,7 @@ interface ChatTracePaneProps {
   selectedCanvasTargets?: SelectedCanvasTarget[]
   referenceImageUrl?: string | null
   projectDesigns?: ProjectDesign[]
-  selectedDesignIds?: string[]
+  selectedDesignId?: string
   uploadingDesigns?: boolean
   onUploadProjectDesigns?: (files: File[]) => Promise<void>
   onToggleSelectDesign?: (designId: string) => void
@@ -170,7 +170,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   selectedCanvasTargets = [],
   referenceImageUrl,
   projectDesigns = [],
-  selectedDesignIds = [],
+  selectedDesignId,
   uploadingDesigns = false,
   onUploadProjectDesigns,
   onToggleSelectDesign,
@@ -225,6 +225,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
       !isRunning,
   )
   const effectiveBaseline = activePage?.baseline_version ?? project?.baseline_version ?? 0
+  const needsFlowSource = isFlowPage && !(selectedVersion ?? effectiveBaseline) && !selectedSourcePageIds.length
   const effectiveRevertNote = activePage?.pending_revert_note ?? project?.pending_revert_note
   const screenPages = projectPages.filter((pg) => pg.page_type === 'screen')
   const hatchedScreenCount = screenPages.filter((pg) => pg.current_version > 0).length
@@ -247,7 +248,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   }, [runs.length, activeRun?.events.length, inspectorTab])
 
   const handleSend = async () => {
-    if (!project || isRunning || submitting || !promptDraft.trim()) return
+    if (!project || isRunning || submitting || needsFlowSource || !promptDraft.trim()) return
     if (genMode === 'redesign' && !canRedesign) return
     setSubmitting(true)
     setInspectorTab('chat')
@@ -1008,7 +1009,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   )}
                 </span>
                 <span className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>
-                  默认最新快照
+                  {hasExistingVersion ? '不勾选则仅修改当前联调' : '请至少勾选一个已生成的单页'}
                 </span>
               </div>
 
@@ -1113,9 +1114,9 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   <Images className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
                   <span className="whitespace-nowrap">本页设计稿池</span>
                   <span className="opacity-70 whitespace-nowrap">({projectDesigns.length})</span>
-                  {selectedDesignIds.length > 0 && (
+                  {selectedDesignId && (
                     <span className="pf-btn-accent-soft px-1.5 py-0.2 text-[10px] rounded-full">
-                      已选 {selectedDesignIds.length}
+                      已选 1 张
                     </span>
                   )}
                 </button>
@@ -1127,7 +1128,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                     title={
                       activeMasterGoBundle
                         ? '已绑定 MasterGo 快照，如需混用请先点击 × 解除绑定'
-                        : '批量上传本页参考设计稿（支持多选 PNG/JPG），勾选后可多屏叠加生成'
+                        : '可批量上传 PNG/JPG，每次生成只使用一张设计稿'
                     }
                     className="pf-btn px-2 py-0.5 text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45"
                   >
@@ -1144,7 +1145,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
               {!designsCollapsed && projectDesigns.length > 0 && (
                 <div className={`flex items-center gap-1.5 overflow-x-auto pb-0.5 ${activeMasterGoBundle ? 'opacity-50 pointer-events-none' : ''}`}>
                   {projectDesigns.map((d) => {
-                    const checked = selectedDesignIds.includes(d.id)
+                    const checked = selectedDesignId === d.id
                     return (
                       <div
                         key={d.id}
@@ -1156,7 +1157,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                           backgroundColor: 'var(--pf-bg-elevated)',
                         }}
                         onClick={() => onToggleSelectDesign?.(d.id)}
-                        title={`${d.name} (${d.width}×${d.height}) · 点击勾选或取消作为本轮参考图`}
+                        title={`${d.name} (${d.width}×${d.height}) · 点击切换本轮参考图，再次点击取消`}
                       >
                         <div className="relative h-12 bg-black/25 flex items-center justify-center overflow-hidden">
                           <img src={d.image_url} alt={d.name} className="w-full h-full object-cover" />
@@ -1217,14 +1218,9 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 </div>
               )}
 
-              {!designsCollapsed && !hasExistingVersion && projectDesigns.length > 0 && selectedDesignIds.length === 0 && (
+              {!designsCollapsed && projectDesigns.length > 0 && (
                 <div className="text-[10px] leading-snug" style={{ color: 'var(--pf-text-muted)' }}>
-                  💡 建议先勾选 1 张主界面设计稿搭建顶栏与主框架，后续再逐步点选按钮叠加子页与弹窗
-                </div>
-              )}
-              {selectedDesignIds.length > 3 && (
-                <div className="text-[10px] leading-snug" style={{ color: 'var(--pf-warn-text)' }}>
-                  ⚠️ 单轮建议勾选 2~3 张设计稿以获得最佳还原效果（当前已选 {selectedDesignIds.length} 张，仍可直接提交）
+                  每次选择一张设计稿。多页面请分别生成单页，再到「联调原型」组合。
                 </div>
               )}
             </div>
@@ -1501,7 +1497,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   <button
                     type="button"
                     onClick={handleSend}
-                    disabled={!project || isRunning || submitting || !promptDraft.trim() || (genMode === 'redesign' && !canRedesign)}
+                    disabled={!project || isRunning || submitting || needsFlowSource || !promptDraft.trim() || (genMode === 'redesign' && !canRedesign)}
                     className="pf-btn-primary px-3 py-1.5 disabled:opacity-40 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
                     style={{
                       borderRadius: isFloating ? '9999px' : isConsole ? '2px' : 'var(--pf-radius-sm)',
@@ -1543,7 +1539,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
           onChange={event => onPromptDraftChange(event.target.value)}
         />
         <div className="mt-3 flex items-center justify-between gap-2 text-xs">
-          <span>{promptDraft.length} / 5000 字 · 已引用 {attachmentCount} 项素材，{selectedDesignIds.length} 张设计稿</span>
+          <span>{promptDraft.length} / 5000 字 · 已引用 {attachmentCount} 项素材，{isFlowPage ? `${selectedSourcePageIds.length} 个源页面` : `${Number(Boolean(referenceImageUrl))} 张设计稿`}</span>
           <button type="button" className="pf-btn-primary shrink-0 cursor-pointer px-4 py-2" onClick={() => editor.current?.close()}>完成编辑</button>
         </div>
       </dialog>

@@ -1910,6 +1910,7 @@ async def create_run(
         private_assets=merged_private_assets or None,
         reference_image_hash=body.reference_image_hash,
         reference_image_hashes=body.reference_image_hashes or None,
+        source_page_ids=body.source_page_ids,
         target_components=[item.model_dump() for item in body.target_components] if body.target_components else None,
         mastergo_bundle_id=body.mastergo_bundle_id,
     )
@@ -2866,15 +2867,8 @@ async def apply_page_version_visual_patch(
     )
     next_ver = int(max_ver_res.scalar_one()) + 1
 
-    prev_src_dir = get_nas_version_src_dir(user.ldap_username, proj.id, version_num, page_id=pg.id)
-    if not (prev_src_dir.is_dir() and (prev_src_dir / "index.html").is_file()):
-        legacy_src = get_nas_version_src_dir(user.ldap_username, proj.id, version_num, page_id=None)
-        if legacy_src.is_dir() and (legacy_src / "index.html").is_file():
-            prev_src_dir = legacy_src
-
-    if prev_src_dir.is_dir() and (prev_src_dir / "index.html").is_file():
-        next_src_dir = copy_nas_version_src(user.ldap_username, proj.id, version_num, next_ver, page_id=pg.id)
-        assert next_src_dir is not None
+    next_src_dir = copy_nas_version_src(user.ldap_username, proj.id, version_num, next_ver, page_id=pg.id)
+    if next_src_dir is not None:
         overrides_path = next_src_dir / "visual_overrides.js"
         existing_js = overrides_path.read_text(encoding="utf-8", errors="replace") if overrides_path.exists() else ""
         atomic_write_text(overrides_path, build_visual_overrides_script(body.patches, existing_js))
