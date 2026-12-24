@@ -228,6 +228,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       setDraftDrawRect(null)
     } else if (initialLibraryRef) {
       setImageInfo({
+        raw_hash: initialLibraryRef.source_hash,
         source_hash: initialLibraryRef.source_hash,
         image_url: initialLibraryRef.image_url,
         width: initialLibraryRef.width,
