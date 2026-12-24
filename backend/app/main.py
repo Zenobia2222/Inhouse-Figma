@@ -55,14 +55,14 @@ from app.runners.cc_cli import _GEN_SECURITY_CONTRACT, _default_gen_rules_prompt
 from app.runners.codex_cli import CODEX_FROZEN_PROMPT_CONTRACT
 from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness, resolve_deconstruct
 from app.llm_probe import list_gateway_models, ping_model
-from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, SharedElement, SfsRun, UserSetting, utcnow
+from app.models import DesignAssetVersion, MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, SharedElement, SfsRun, UserSetting, utcnow
 from app.mastergo_mcp import MasterGoError, MasterGoMCPClient, MasterGoUrlError, parse_mastergo_url
 from app.mastergo_pipeline import (
     cleanup_expired_and_finished_bundles,
     mastergo_import_manager,
     serialize_bundle_out,
 )
-from app import html_routes
+from app import design_library_routes, html_routes
 from app.sfs_manager import (
     sfs_manager,
     SFS_DEFAULT_RULES_PROMPT,
@@ -150,6 +150,7 @@ from app.storage import (
     get_project_workdir,
     read_nas_version_html,
     resolve_project_asset_image_path,
+    resolve_reference_design_path,
     restore_workdir_from_version,
     save_immutable_element_image,
     sync_baseline_to_workdir,
@@ -198,6 +199,7 @@ app = FastAPI(
 )
 app.include_router(html_routes.router, prefix="/api/projects/{project_id}")
 app.include_router(html_routes.router, prefix="/api/pages/{page_id}")
+app.include_router(design_library_routes.router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -232,6 +234,7 @@ async def request_tracing_middleware(request: Request, call_next):
             path == "/api/health"
             or path.startswith("/assets/")
             or (method == "GET" and path.startswith("/api/elements/assets/"))
+            or (method == "GET" and path.startswith("/api/design-library/assets/"))
         )
         if status_code >= 500:
             logger.error("%s %s -> %d (%.0fms)", method, path, status_code, duration_ms)
@@ -406,7 +409,34 @@ def _serialize_version(v: ProjectVersion, hashes: Optional[list[str]] = None) ->
     )
 
 
-def _serialize_run(r: Run) -> RunOut:
+async def _batch_latest_design_version_map(db: AsyncSession, runs: list[Run]) -> dict[str, int]:
+    """Single grouped query to backfill read-only `latest_version_num` on run snapshots (zero N+1)."""
+    asset_ids: set[str] = set()
+    for r in runs:
+        try:
+            snaps = json.loads(r.element_snapshots_json or "[]")
+        except Exception:
+            continue
+        if isinstance(snaps, list):
+            for s in snaps:
+                if isinstance(s, dict) and s.get("design_asset_id"):
+                    asset_ids.add(str(s["design_asset_id"]))
+    if not asset_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(DesignAssetVersion.asset_id, func.max(DesignAssetVersion.version_num))
+            .where(
+                DesignAssetVersion.asset_id.in_(list(asset_ids)),
+                DesignAssetVersion.is_deleted == False,  # noqa: E712
+            )
+            .group_by(DesignAssetVersion.asset_id)
+        )
+    ).all()
+    return {aid: int(mx or 0) for aid, mx in rows}
+
+
+def _serialize_run(r: Run, latest_version_map: Optional[dict[str, int]] = None) -> RunOut:
     try:
         elem_ids = json.loads(r.element_ids or "[]")
     except Exception:
@@ -419,6 +449,8 @@ def _serialize_run(r: Run) -> RunOut:
     if isinstance(snapshots_raw, list):
         for item in snapshots_raw:
             try:
+                if latest_version_map and isinstance(item, dict) and item.get("design_asset_id"):
+                    item = {**item, "latest_version_num": latest_version_map.get(str(item["design_asset_id"]))}
                 attached.append(AttachedElementSnapshot(**item))
             except Exception:
                 continue
@@ -1521,7 +1553,7 @@ async def extract_deconstruct_components(
 ):
     await _require_owned_project(db, project_id, user)
     try:
-        source_path = get_nas_deconstruct_asset_path(user.ldap_username, project_id, "sources", body.source_hash)
+        source_path = resolve_reference_design_path(user.ldap_username, project_id, body.source_hash)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if not source_path.exists():
@@ -1615,7 +1647,7 @@ async def crop_deconstruct_regions(
 ):
     await _require_owned_project(db, project_id, user)
     try:
-        source_path = get_nas_deconstruct_asset_path(user.ldap_username, project_id, "sources", body.source_hash)
+        source_path = resolve_reference_design_path(user.ldap_username, project_id, body.source_hash)
         crops_raw = crop_design_regions(source_path, body.items, user.ldap_username, project_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -1748,7 +1780,9 @@ async def list_project_runs(
         .where(Run.project_id == project_id)
         .order_by(Run.created_at.asc())
     )
-    return [_serialize_run(r) for r in res.scalars().all()]
+    run_rows = list(res.scalars().all())
+    latest_map = await _batch_latest_design_version_map(db, run_rows)
+    return [_serialize_run(r, latest_map) for r in run_rows]
 
 
 @app.post("/api/projects/{project_id}/sfs-runs", response_model=SfsRunOut, status_code=status.HTTP_202_ACCEPTED)
@@ -1882,6 +1916,7 @@ async def create_run(
         private_assets=merged_private_assets or None,
         reference_image_hash=body.reference_image_hash,
         reference_image_hashes=body.reference_image_hashes or None,
+        reference_designs=[rd.model_dump() for rd in body.reference_designs] or None,
         source_page_ids=body.source_page_ids,
         target_components=[item.model_dump() for item in body.target_components] if body.target_components else None,
         mastergo_bundle_id=body.mastergo_bundle_id,
@@ -1949,8 +1984,11 @@ async def retry_run(
     shared_placements = []
     private_assets = []
     target_components = []
-    reference_hashes = []
-    viewport_width, viewport_height = 1920, 1200
+    reference_designs_retry: list[dict] = []
+    viewport_width = getattr(orig, "viewport_width", None) or 0
+    viewport_height = getattr(orig, "viewport_height", None) or 0
+    snap_vp_w = 0
+    snap_vp_h = 0
     for item in original_snapshots:
         source = item.get("source")
         element_id = str(item.get("element_id") or "")
@@ -1977,9 +2015,19 @@ async def retry_run(
                 }
             )
         elif source == "reference_design" and item.get("image_hash"):
-            viewport_width = item.get("viewport_width") or viewport_width
-            viewport_height = item.get("viewport_height") or viewport_height
-            reference_hashes.append(str(item["image_hash"]).strip().lower())
+            if not snap_vp_w and item.get("viewport_width"):
+                snap_vp_w = int(item["viewport_width"])
+            if not snap_vp_h and item.get("viewport_height"):
+                snap_vp_h = int(item["viewport_height"])
+            dvid = item.get("design_version_id")
+            reference_designs_retry.append(
+                {
+                    "source": "library" if dvid else "temp",
+                    "image_hash": str(item["image_hash"]).strip().lower(),
+                    "design_version_id": dvid,
+                    "name": item.get("design_name") or item.get("name"),
+                }
+            )
         elif source == "canvas_target":
             target_components.append(
                 {
@@ -1993,6 +2041,8 @@ async def retry_run(
                     "y": item.get("y"),
                 }
             )
+    viewport_width = viewport_width or snap_vp_w or 1920
+    viewport_height = viewport_height or snap_vp_h or 1200
 
     retry_mode = getattr(orig, "mode", "auto")
     if retry_mode == "auto":
@@ -2015,8 +2065,8 @@ async def retry_run(
         base_version=orig.baseline_version,
         auto_match_elements=False,
         private_assets=private_assets,
-        reference_image_hash=reference_hashes[0] if reference_hashes else None,
-        reference_image_hashes=reference_hashes[1:] or None,
+        reference_designs=reference_designs_retry or None,
+        allow_deleted_design_versions=True,
         target_components=target_components,
         source_page_ids=original_source_page_ids,
     )
@@ -2611,7 +2661,9 @@ async def list_page_runs(
         .where(Run.page_id == pg.id)
         .order_by(Run.created_at.asc())
     )
-    return [_serialize_run(r) for r in res.scalars().all()]
+    run_rows = list(res.scalars().all())
+    latest_map = await _batch_latest_design_version_map(db, run_rows)
+    return [_serialize_run(r, latest_map) for r in run_rows]
 
 
 @app.post("/api/pages/{page_id}/runs", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED)
@@ -2639,6 +2691,7 @@ async def create_page_run(
         private_assets=[pa.model_dump() for pa in body.private_assets],
         reference_image_hash=body.reference_image_hash,
         reference_image_hashes=body.reference_image_hashes,
+        reference_designs=[rd.model_dump() for rd in body.reference_designs] or None,
         source_page_ids=body.source_page_ids,
         target_components=[tc.model_dump() for tc in body.target_components],
         mastergo_bundle_id=body.mastergo_bundle_id,

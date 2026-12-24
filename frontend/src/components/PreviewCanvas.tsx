@@ -79,6 +79,7 @@ interface PreviewCanvasProps {
   onOpenDeconstructModal: () => void
   onOpenImportHtml: () => void
   onOpenMasterGoModal?: () => void
+  onOpenDesignLibrary?: () => void
   onRepairRuntimeError: (errorMsg: string) => void
   onVisualPatched?: (res: ImportHtmlOut) => Promise<void> | void
   onSelectedTargetsChange?: (targets: SelectedCanvasTarget[]) => void
@@ -154,6 +155,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
   onOpenDeconstructModal,
   onOpenImportHtml,
   onOpenMasterGoModal,
+  onOpenDesignLibrary,
   onRepairRuntimeError,
   onVisualPatched,
   onSelectedTargetsChange,
@@ -1504,6 +1506,18 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
               </button>
             ))}
           </div>
+          {onOpenDesignLibrary && (
+            <div>
+              <button
+                type="button"
+                onClick={onOpenDesignLibrary}
+                className="text-xs underline underline-offset-4 hover:opacity-80 cursor-pointer"
+                style={{ color: 'var(--pf-text-muted)' }}
+              >
+                或从团队「设计稿库」直接选用 →
+              </button>
+            </div>
+          )}
         </div>
       )}
 

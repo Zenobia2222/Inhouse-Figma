@@ -13,13 +13,19 @@ from typing import Iterable, Literal, Optional
 
 from PIL import Image, ImageOps
 
+Image.MAX_IMAGE_PIXELS = 64_000_000
+
 from app.config import settings
 
 ELEMENT_ORIGINAL_MAX_EDGE = 4096
 ELEMENT_DISPLAY_MAX_EDGE = 1024
 ELEMENT_THUMB_MAX_EDGE = 320
+DESIGN_ORIGINAL_MAX_EDGE = 4096
+DESIGN_THUMB_MAX_EDGE = 320
+MAX_DESIGN_UPLOAD_BYTES = 20 * 1024 * 1024
 REFERENCE_AI_MAX_EDGE = 1920
 ElementImageVariant = Literal["original", "display", "thumb"]
+DesignImageVariant = Literal["original", "thumb"]
 
 
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,80}$")
@@ -601,6 +607,113 @@ def sync_workdir_assets_to_project_crops(user_ldap: str, project_id: str, workdi
     return synced
 
 
+def get_nas_designs_dir() -> Path:
+    d = _assert_within(settings.nas_path, settings.nas_path / "assets" / "designs")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def get_nas_design_image_path(image_hash: str) -> Path:
+    if not _SAFE_HASH_RE.match(image_hash):
+        raise ValueError("非法的共享设计稿图片 Hash")
+    base = get_nas_designs_dir()
+    return _assert_within(base, base / f"{image_hash}.png")
+
+
+def get_nas_design_image_variant_path(
+    image_hash: str, variant: DesignImageVariant = "original"
+) -> Path:
+    orig = get_nas_design_image_path(image_hash)
+    if variant == "original" or not orig.exists():
+        return orig
+    vdir = get_nas_designs_dir() / "thumbs"
+    vdir.mkdir(parents=True, exist_ok=True)
+    target = _assert_within(vdir, vdir / f"{image_hash}.png")
+    if target.exists():
+        return target
+    try:
+        with Image.open(orig) as img:
+            img.load()
+            atomic_write_bytes(target, _encode_resized_png(img, DESIGN_THUMB_MAX_EDGE))
+        return target
+    except Exception:
+        return orig
+
+
+def save_immutable_design_image(raw_bytes: bytes) -> tuple[str, Path, int, int, int]:
+    """Validate & normalize PNG/JPG/WebP into immutable SHA-256 PNG + thumb under NAS assets/designs/."""
+    if not raw_bytes:
+        raise ValueError("上传的设计稿文件为空")
+    if len(raw_bytes) > MAX_DESIGN_UPLOAD_BYTES:
+        raise ValueError("设计稿图片体积超过 20MB 上限")
+    try:
+        raw_img = Image.open(io.BytesIO(raw_bytes))
+        raw_format = (raw_img.format or "").upper()
+        if raw_format not in ("PNG", "JPEG", "JPG", "WEBP"):
+            raise ValueError(f"仅支持 PNG / JPG / WebP 图片（当前为 {raw_format or '未知格式'}）")
+        exif_orientation = raw_img.getexif().get(274, 1) if hasattr(raw_img, "getexif") else 1
+        img = ImageOps.exif_transpose(raw_img)
+        img.load()
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"无法解析设计稿图片，请上传合法的 PNG / JPG / WebP: {exc}") from exc
+
+    width, height = img.size
+    if width <= 0 or height <= 0:
+        raise ValueError("设计稿图片尺寸不合法")
+
+    resized_original = False
+    if max(width, height) > DESIGN_ORIGINAL_MAX_EDGE:
+        scale = DESIGN_ORIGINAL_MAX_EDGE / float(max(width, height))
+        width = max(1, int(round(width * scale)))
+        height = max(1, int(round(height * scale)))
+        img = img.resize((width, height), Image.Resampling.LANCZOS)
+        resized_original = True
+
+    if raw_format == "PNG" and exif_orientation == 1 and not resized_original and img.mode in ("RGB", "RGBA"):
+        png_bytes = raw_bytes
+    else:
+        out_buf = io.BytesIO()
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGBA")
+        img.save(out_buf, format="PNG", compress_level=1)
+        png_bytes = out_buf.getvalue()
+
+    sha = hashlib.sha256(png_bytes).hexdigest()
+    target = get_nas_design_image_path(sha)
+    if not target.exists():
+        atomic_write_bytes(target, png_bytes)
+    tdir = get_nas_designs_dir() / "thumbs"
+    tdir.mkdir(parents=True, exist_ok=True)
+    thumb_path = _assert_within(tdir, tdir / f"{sha}.png")
+    if not thumb_path.exists():
+        atomic_write_bytes(thumb_path, _encode_resized_png(img, DESIGN_THUMB_MAX_EDGE))
+    return sha, target, width, height, len(png_bytes)
+
+
+def resolve_reference_design_path(
+    user_ldap: str,
+    project_id: str,
+    image_hash: str,
+    variant: DesignImageVariant = "original",
+) -> Path:
+    """
+    Resolve a reference design image strictly for visual reference / deconstruction:
+      1) Project-private `workspaces/<ldap>/<project_id>/deconstruct/sources/<hash>.png`
+      2) Global shared `assets/designs/<hash>.png` (or `thumbs/<hash>.png` when variant=='thumb')
+    Does NOT check DB `is_deleted` so soft-deleted historical references stay immutable forever.
+    NOTE: Never call this from `resolve_project_asset_image_path_and_ext` (keep reference & asset pools isolated).
+    """
+    h = (image_hash or "").strip().lower()
+    if not _SAFE_HASH_RE.match(h):
+        raise ValueError("非法的参考设计稿 Hash")
+    private_path = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", h)
+    if private_path.exists():
+        return private_path
+    return get_nas_design_image_variant_path(h, variant=variant)
+
+
 def resolve_project_asset_image_path_and_ext(
     user_ldap: str,
     project_id: str,
@@ -885,6 +998,7 @@ def prepare_run_element_snapshot(
     mastergo_bundle_id: Optional[str] = None,
     viewport_w: int = 1920,
     viewport_h: int = 1200,
+    incremental: bool = False,
 ) -> tuple[Path, dict]:
     """
     Snapshot selected elements (shared PNG/SVG or project-private crops) and reference designs into:
@@ -977,7 +1091,7 @@ def prepare_run_element_snapshot(
 
     manifest: dict = {"run_id": run_id, "elements": manifest_items}
 
-    # Merge reference_images list with legacy single reference_image_hash (preserving order, deduped)
+    # Merge reference_images list with legacy single reference_image_hash (strictly preserving order, deduped)
     merged_refs: list[dict] = []
     seen_hashes: set[str] = set()
     for ref in (reference_images or []):
@@ -989,24 +1103,25 @@ def prepare_run_element_snapshot(
         h = reference_image_hash.strip().lower()
         if _SAFE_HASH_RE.match(h) and h not in seen_hashes:
             seen_hashes.add(h)
-            merged_refs.insert(0, {"image_hash": h, "name": "主设计稿"})
+            merged_refs.append({"image_hash": h, "name": "设计稿原图"})
 
     mounted_refs: list[dict] = []
     for idx, ref in enumerate(merged_refs, start=1):
         h = ref["image_hash"]
-        src_ref = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", h)
+        src_ref = resolve_reference_design_path(user_ldap, project_id, h)
         if not src_ref.exists():
             continue
         rel_name = "reference_design.png" if idx == 1 else f"ref_{idx:02d}.png"
         dst_ref = ctx_dir / rel_name
-        if not mastergo_bundle_id and len(merged_refs) == 1 and (viewport_w, viewport_h) == (1920, 1200):
+        if not incremental and not mastergo_bundle_id and len(merged_refs) == 1 and (viewport_w, viewport_h) == (1920, 1200):
             fit = _fit_single_reference(src_ref, dst_ref, viewport_w, viewport_h, manifest_items)
             manifest["canvas_fit"] = fit
             orig_w, orig_h = fit["source"]
             ai_w, ai_h = viewport_w, viewport_h
             src_ref = dst_ref
         else:
-            orig_w, orig_h, ai_w, ai_h = _write_ai_reference_copy(src_ref, dst_ref)
+            ai_max_edge = 1280 if (incremental and len(merged_refs) > 1) else REFERENCE_AI_MAX_EDGE
+            orig_w, orig_h, ai_w, ai_h = _write_ai_reference_copy(src_ref, dst_ref, max_edge=ai_max_edge)
         mounted_refs.append(
             {
                 "index": idx,
@@ -1021,6 +1136,8 @@ def prepare_run_element_snapshot(
         )
         if idx == 1:
             manifest["reference_image_path"] = f".context/elements/{rel_name}"
+            if incremental:
+                continue
             skeleton = _extract_canvas_skeleton(src_ref)
             if skeleton:
                 manifest["canvas_skeleton"] = skeleton

@@ -170,6 +170,8 @@ async def init_db() -> None:
                     ("page_id", "VARCHAR(40)"),
                     ("source_page_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
                     ("mastergo_bundle_id", "VARCHAR(48)"),
+                    ("viewport_width", "INTEGER NOT NULL DEFAULT 1920"),
+                    ("viewport_height", "INTEGER NOT NULL DEFAULT 1200"),
                 ],
                 "project_designs": [
                     ("page_id", "VARCHAR(40)"),
@@ -259,6 +261,8 @@ async def init_db() -> None:
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS source_page_ids_json TEXT NOT NULL DEFAULT '[]';",
                 "ALTER TABLE runs ADD COLUMN IF NOT EXISTS mastergo_bundle_id VARCHAR(48);",
+                "ALTER TABLE runs ADD COLUMN IF NOT EXISTS viewport_width INTEGER NOT NULL DEFAULT 1920;",
+                "ALTER TABLE runs ADD COLUMN IF NOT EXISTS viewport_height INTEGER NOT NULL DEFAULT 1200;",
                 "CREATE INDEX IF NOT EXISTS ix_runs_mastergo_bundle_id ON runs (mastergo_bundle_id);",
                 "ALTER TABLE project_designs ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",
                 "ALTER TABLE sfs_runs ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",

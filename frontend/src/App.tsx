@@ -5,6 +5,7 @@ import { api, ApiError, subscribeRunStream } from './api'
 import { ApiKeyModal } from './components/ApiKeyModal'
 import { ChatTracePane } from './components/ChatTracePane'
 import { DesignDeconstructModal } from './components/DesignDeconstructModal'
+import { DesignLibraryModal, type PickedLibraryDesign } from './components/DesignLibraryModal'
 import { ElementLibraryModal } from './components/ElementLibraryModal'
 import { ImportHtmlModal } from './components/ImportHtmlModal'
 import { MasterGoImportModal } from './components/MasterGoImportModal'
@@ -18,6 +19,7 @@ import { StudioRailAndNav } from './components/StudioRailAndNav'
 import { TopBar } from './components/TopBar'
 import {
   VIEWPORT_PRESETS,
+  type AttachedReferenceDesign,
   type CroppedAssetOut,
   type ImportHtmlOut,
   type MasterGoBundleOut,
@@ -26,11 +28,11 @@ import {
   type ProjectDesign,
   type ProjectPage,
   type ProjectVersion,
+  type ReferenceDesignInput,
   type RunItem,
   type RuntimeConfig,
   type SelectedCanvasTarget,
   type SharedElement,
-  type SharedPlacement,
   type ShellTheme,
   type UserApiKeyStatus,
   type UserInfo,
@@ -172,21 +174,17 @@ export default function App() {
   const [defineFocusedControlId, setDefineFocusedControlId] = useState<string | null>(null)
   const [pickForChatActive, setPickForChatActive] = useState(false)
   const [deselectTargetSignal, setDeselectTargetSignal] = useState<{ pf_id: string; seq: number } | null>(null)
-  const [referenceImage, setReferenceImage] = useState<{
-    designId?: string
-    hash: string
-    url: string
-    linkedIds: string[]
-    placements: SharedPlacement[]
-  } | null>(null)
+  const [referenceDesigns, setReferenceDesigns] = useState<AttachedReferenceDesign[]>([])
   const updateSharedSelection = (selected: SharedElement[]) => {
     const ids = new Set(selected.map(item => item.id))
     setAttachedElements(selected)
-    setReferenceImage(current => current && ({
-      ...current,
-      linkedIds: current.linkedIds.filter(id => ids.has(id)),
-      placements: current.placements.filter(item => ids.has(item.element_id)),
-    }))
+    setReferenceDesigns(current =>
+      current.map(rd => ({
+        ...rd,
+        sharedElements: (rd.sharedElements || []).filter(item => ids.has(item.id)),
+        sharedPlacements: (rd.sharedPlacements || []).filter(item => ids.has(item.element_id)),
+      })),
+    )
   }
   const [projectDesigns, setProjectDesigns] = useState<ProjectDesign[]>([])
   const [uploadingDesigns, setUploadingDesigns] = useState(false)
@@ -200,6 +198,20 @@ export default function App() {
   const [createFormOpen, setCreateFormOpen] = useState(false)
   const [elementModalMode, setElementModalMode] = useState<'pick' | 'manage' | null>(null)
   const [deconstructModalOpen, setDeconstructModalOpen] = useState(false)
+  const [designLibraryOpen, setDesignLibraryOpen] = useState(false)
+  const [designLibraryMode, setDesignLibraryMode] = useState<'manage' | 'pick' | 'deconstruct_pick'>('manage')
+  const [designLibraryUploadFile, setDesignLibraryUploadFile] = useState<File | null>(null)
+  const [deconstructInitialRef, setDeconstructInitialRef] = useState<{
+    source_hash: string
+    image_url: string
+    width: number
+    height: number
+    name: string
+    design_asset_id: string
+    design_version_id: string
+    design_version_num: number
+    version_label?: string
+  } | null>(null)
   const [masterGoModalOpen, setMasterGoModalOpen] = useState(false)
   const [activeMasterGoBundle, setActiveMasterGoBundle] = useState<MasterGoBundleOut | null>(null)
   const [recoverableMasterGoBundle, setRecoverableMasterGoBundle] = useState<MasterGoBundleOut | null>(null)
@@ -547,18 +559,18 @@ export default function App() {
         setRuns((prev) =>
           runList.map((serverRun) => {
             const localRun = prev.find((item) => item.id === serverRun.id)
-            const localReference = localRun?.attached_elements.find(
+            const localReferences = (localRun?.attached_elements || []).filter(
               (item) => item.source === 'reference_design',
             )
             if (
-              !localReference ||
+              localReferences.length === 0 ||
               serverRun.attached_elements.some((item) => item.source === 'reference_design')
             ) {
               return serverRun
             }
             return {
               ...serverRun,
-              attached_elements: [localReference, ...serverRun.attached_elements],
+              attached_elements: [...localReferences, ...serverRun.attached_elements],
             }
           }),
         )
@@ -593,7 +605,9 @@ export default function App() {
     setViewport(readStoredPageViewport(effectivePageId))
     setSfsTargets(null)
     setHtmlStudioOpen(false)
-    setReferenceImage(null)
+    setReferenceDesigns([])
+    setDeconstructInitialRef(null)
+    setDesignLibraryUploadFile(null)
     setAttachedPrivateAssets([])
     setAttachedElements([])
     setVersions([])
@@ -817,7 +831,15 @@ export default function App() {
     }
   }
 
-  const bindMasterGoBundle = (bundle: MasterGoBundleOut) => {
+  const makeRefKey = (source: 'library' | 'temp', idOrHash: string) =>
+    `${source}:${idOrHash}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`
+
+  const bindMasterGoBundle = (bundle: MasterGoBundleOut): boolean => {
+    if (referenceDesigns.length > 0) {
+      if (!window.confirm('绑定 MasterGo 快照将清空当前已挂载的参考设计稿与拆解图元，确定继续吗？')) {
+        return false
+      }
+    }
     setActiveMasterGoBundle(bundle)
     setRecoverableMasterGoBundle(bundle)
     applyAndPersistPageViewport(effectivePageId, bundle.canvas_width, bundle.canvas_height)
@@ -825,7 +847,168 @@ export default function App() {
     setAttachedPrivateAssets([])
     setSelectedCanvasTargets([])
     setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
-    setReferenceImage(null)
+    setReferenceDesigns([])
+    return true
+  }
+
+  const removeReferenceDesignCascade = (target: AttachedReferenceDesign, remaining: AttachedReferenceDesign[]) => {
+    const keepPrivateHashes = new Set<string>()
+    const keepSharedIds = new Set<string>()
+    for (const rd of remaining) {
+      for (const pa of rd.privateAssets || []) keepPrivateHashes.add(pa.crop_hash)
+      for (const se of rd.sharedElements || []) keepSharedIds.add(se.id)
+    }
+    const removedPrivateHashes = new Set((target.privateAssets || []).map((pa) => pa.crop_hash))
+    const removedSharedIds = new Set((target.sharedElements || []).map((se) => se.id))
+    if (removedPrivateHashes.size > 0) {
+      setAttachedPrivateAssets((prev) =>
+        prev.filter((pa) => !removedPrivateHashes.has(pa.crop_hash) || keepPrivateHashes.has(pa.crop_hash)),
+      )
+    }
+    if (removedSharedIds.size > 0) {
+      setAttachedElements((prev) =>
+        prev.filter((se) => !removedSharedIds.has(se.id) || keepSharedIds.has(se.id)),
+      )
+    }
+  }
+
+  const handleRemoveReferenceDesign = (key: string) => {
+    const target = referenceDesigns.find((item) => item.key === key)
+    if (!target) return
+    const hasDeconstruct =
+      (target.privateAssets?.length || 0) > 0 ||
+      (target.sharedElements?.length || 0) > 0 ||
+      (target.sharedPlacements?.length || 0) > 0
+    if (hasDeconstruct) {
+      if (!window.confirm(`移除「${target.name}」将同时移除其带入的拆解图元，确定继续吗？`)) {
+        return
+      }
+    }
+    const remaining = referenceDesigns.filter((item) => item.key !== key)
+    setReferenceDesigns(remaining)
+    if (hasDeconstruct) {
+      removeReferenceDesignCascade(target, remaining)
+    }
+  }
+
+  const appendReferenceDesignWithGuard = (next: AttachedReferenceDesign): boolean => {
+    if (!activePage || activePage.page_type === 'flow') {
+      toast('交互流程页不支持挂载参考设计稿', 'error')
+      return false
+    }
+    if (activeMasterGoBundle) {
+      toast('当前已绑定 MasterGo 快照，请先解除绑定再挂载设计稿', 'error')
+      return false
+    }
+    const baseVer = selectedVersion ?? activePage.baseline_version ?? 0
+    const maxRefs = baseVer === 0 ? 1 : 3
+    if (maxRefs === 1 && referenceDesigns.length >= 1) {
+      if (!window.confirm('当前页面为空页（首版整页还原仅支持 1 张设计稿），确定替换为新设计稿吗？')) {
+        return false
+      }
+      const old = referenceDesigns[0]
+      if (old && ((old.privateAssets?.length || 0) > 0 || (old.sharedElements?.length || 0) > 0)) {
+        removeReferenceDesignCascade(old, [])
+      }
+      setReferenceDesigns([next])
+      return true
+    }
+    if (referenceDesigns.length >= maxRefs) {
+      toast(`单次迭代最多支持挂载 ${maxRefs} 张参考设计稿，请先移除已有设计稿`, 'error')
+      return false
+    }
+    setReferenceDesigns((prev) => [...prev, next])
+    return true
+  }
+
+  const handleUploadTempReference = async (file: File) => {
+    if (!activeProjectId || !activePage) return
+    if (activePage.page_type === 'flow') {
+      toast('交互流程页不支持上传参考设计稿', 'error')
+      return
+    }
+    if (activeMasterGoBundle) {
+      toast('当前已绑定 MasterGo 快照，请先解除绑定再上传参考设计稿', 'error')
+      return
+    }
+    const baseVer = selectedVersion ?? activePage.baseline_version ?? 0
+    const maxRefs = baseVer === 0 ? 1 : 3
+    if (maxRefs === 3 && referenceDesigns.length >= maxRefs) {
+      toast(`单次迭代最多支持挂载 ${maxRefs} 张参考设计稿，请先移除已有设计稿`, 'error')
+      return
+    }
+    try {
+      const uploaded = await api.uploadTempReference(activeProjectId, file)
+      const ok = appendReferenceDesignWithGuard({
+        key: makeRefKey('temp', uploaded.image_hash),
+        source: 'temp',
+        image_hash: uploaded.image_hash,
+        image_url: uploaded.image_url,
+        name: uploaded.name || file.name,
+        width: uploaded.width,
+        height: uploaded.height,
+      })
+      if (ok) {
+        toast(`已挂载临时设计稿「${uploaded.name || file.name}」`, 'success')
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '上传参考设计稿失败', 'error')
+    }
+  }
+
+  const handlePickFromLibrary = (picked: PickedLibraryDesign) => {
+    const { asset, version } = picked
+    if (designLibraryMode === 'deconstruct_pick') {
+      setDeconstructInitialRef({
+        source_hash: version.image_hash,
+        image_url: version.image_url,
+        width: version.width,
+        height: version.height,
+        name: asset.name,
+        design_asset_id: asset.id,
+        design_version_id: version.id,
+        design_version_num: version.version_num,
+        version_label: version.version_label,
+      })
+      setDesignLibraryOpen(false)
+      setDeconstructModalOpen(true)
+      return
+    }
+    const ok = appendReferenceDesignWithGuard({
+      key: makeRefKey('library', version.id),
+      source: 'library',
+      image_hash: version.image_hash,
+      image_url: version.image_url,
+      name: asset.name,
+      width: version.width,
+      height: version.height,
+      design_asset_id: asset.id,
+      design_version_id: version.id,
+      design_version_num: version.version_num,
+      version_label: version.version_label,
+      is_latest: version.is_latest,
+      latest_version_num: asset.latest_version_num,
+    })
+    if (ok) {
+      setDesignLibraryOpen(false)
+      toast(`已挂载「${asset.name} · v${version.version_num}」`, 'success')
+    }
+  }
+
+  const handleSaveTempToLibrary = async (rd: AttachedReferenceDesign) => {
+    try {
+      const resp = await fetch(rd.image_url, { credentials: 'include' })
+      if (!resp.ok) throw new Error('读取临时参考图失败')
+      const blob = await resp.blob()
+      const ext = blob.type === 'image/jpeg' ? '.jpg' : blob.type === 'image/webp' ? '.webp' : '.png'
+      const safeName = (rd.name || 'design').replace(/\.[a-z0-9]+$/i, '') + ext
+      const file = new File([blob], safeName, { type: blob.type || 'image/png' })
+      setDesignLibraryUploadFile(file)
+      setDesignLibraryMode('manage')
+      setDesignLibraryOpen(true)
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '准备存入设计稿库失败', 'error')
+    }
   }
 
   const handleSubmitPrompt = async (
@@ -845,16 +1028,53 @@ export default function App() {
     try {
       const isFlow = activePage.page_type === 'flow'
       const baseVer = overrides?.baseVersion ?? selectedVersion ?? activePage.baseline_version ?? 0
+      const isFullPageBuild = mode === 'create' || mode === 'redesign' || (baseVer === 0 && mode === 'auto')
       const effectivePrivate = overrides?.privateAssets ?? attachedPrivateAssets
-      const effectiveRefHash =
+      const effectiveRefs: AttachedReferenceDesign[] =
         overrides && 'referenceImageHash' in overrides
-          ? overrides.referenceImageHash ?? null
-          : referenceImage?.hash ?? null
+          ? (overrides.referenceImageHash
+              ? [
+                  {
+                    key: `override:${overrides.referenceImageHash}`,
+                    source: 'temp',
+                    image_hash: overrides.referenceImageHash,
+                    image_url: `/api/projects/${activeProjectId}/deconstruct/assets/sources/${overrides.referenceImageHash}.png`,
+                    name: '设计稿原图',
+                    width: 0,
+                    height: 0,
+                  },
+                ]
+              : [])
+          : referenceDesigns
+      if (!isFlow && !activeMasterGoBundle && isFullPageBuild && effectiveRefs.length > 1) {
+        toast(
+          mode === 'redesign'
+            ? '整页重设计最多支持 1 张参考设计稿，请先移除多余参考图后再试'
+            : '首版整页还原最多支持 1 张参考设计稿，请先移除多余参考图后再试',
+          'error',
+        )
+        return
+      }
       const isMasterGo = Boolean(activeMasterGoBundle && !isFlow)
-      const usePngCanvas = !isFlow && !isMasterGo && Boolean(effectiveRefHash || effectivePrivate.length)
+      const usePngCanvas =
+        !isFlow && !isMasterGo && isFullPageBuild && Boolean(effectiveRefs.length || effectivePrivate.length)
       const runViewport = isMasterGo
         ? { width: activeMasterGoBundle!.canvas_width, height: activeMasterGoBundle!.canvas_height }
         : usePngCanvas ? VIEWPORT_PRESETS[0] : viewport
+      const referenceDesignsPayload: ReferenceDesignInput[] =
+        isFlow || isMasterGo
+          ? []
+          : effectiveRefs.map((rd) => ({
+              source: rd.source,
+              image_hash: rd.image_hash,
+              design_version_id: rd.source === 'library' ? (rd.design_version_id ?? null) : null,
+              name: rd.name,
+            }))
+      const aggregatedPlacements = usePngCanvas
+        ? effectiveRefs
+            .flatMap((rd) => rd.sharedPlacements || [])
+            .filter((item) => elementIds.includes(item.element_id))
+        : []
       const hasExplicitAssets =
         isMasterGo || Boolean(overrides?.skipAutoMatch) || elementIds.length > 0 || effectivePrivate.length > 0
       const newRun = await api.createPageRun(activePage.id, prompt, isMasterGo ? [] : elementIds, {
@@ -877,29 +1097,37 @@ export default function App() {
               bbox_rel: pa.bbox_rel,
               element_kind: pa.element_kind,
             })),
-        shared_placements: usePngCanvas && referenceImage && effectiveRefHash === referenceImage.hash
-          ? referenceImage.placements.filter(item => elementIds.includes(item.element_id))
-          : [],
-        reference_image_hash: isFlow || isMasterGo ? null : effectiveRefHash,
+        shared_placements: aggregatedPlacements,
+        reference_image_hash: isFlow || isMasterGo ? null : (effectiveRefs[0]?.image_hash ?? null),
+        reference_designs: referenceDesignsPayload,
         source_page_ids: isFlow ? selectedSourcePageIds : [],
         target_components: isMasterGo ? [] : selectedCanvasTargets,
         mastergo_bundle_id: isMasterGo ? activeMasterGoBundle!.id : null,
       })
       const runForDisplay =
-        !isFlow && !isMasterGo && effectiveRefHash && !newRun.attached_elements.some((item) => item.source === 'reference_design')
+        !isFlow &&
+        !isMasterGo &&
+        effectiveRefs.length > 0 &&
+        !newRun.attached_elements.some((item) => item.source === 'reference_design')
           ? {
               ...newRun,
               attached_elements: [
-                {
-                  element_id: `reference_${effectiveRefHash.slice(0, 12)}`,
+                ...effectiveRefs.map((rd, idx) => ({
+                  element_id: `reference_${rd.image_hash.slice(0, 12)}_${idx + 1}`,
                   source: 'reference_design' as const,
-                  name: '设计稿原图',
-                  category: '设计稿参考',
-                  description: '本次重建的唯一视觉标准',
-                  image_hash: effectiveRefHash,
-                  image_url: `/api/projects/${activeProjectId}/deconstruct/assets/sources/${effectiveRefHash}.png`,
+                  name: rd.name || `设计稿 ${idx + 1}`,
+                  category: rd.source === 'library' ? '共享设计稿' : '设计稿参考',
+                  description: isFullPageBuild ? '首版整页还原参考图' : `迭代融入参考图 ${idx + 1}`,
+                  image_hash: rd.image_hash,
+                  image_url: rd.image_url,
                   auto_matched: false,
-                },
+                  design_asset_id: rd.design_asset_id ?? null,
+                  design_version_id: rd.design_version_id ?? null,
+                  design_version_num: rd.design_version_num ?? null,
+                  design_name: rd.name,
+                  version_label: rd.version_label ?? null,
+                  latest_version_num: rd.latest_version_num ?? null,
+                })),
                 ...newRun.attached_elements,
               ],
             }
@@ -916,7 +1144,7 @@ export default function App() {
         setAttachedPrivateAssets([])
         setSelectedCanvasTargets([])
         setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
-        setReferenceImage(null)
+        setReferenceDesigns([])
       }
       if (isFlow) setSelectedSourcePageIds([])
       setRuns((prev) => [...prev, runForDisplay])
@@ -968,21 +1196,20 @@ export default function App() {
   const handleToggleSelectDesign = (designId: string) => {
     const design = projectDesigns.find(item => item.id === designId)
     if (!design) return
-    if (referenceImage?.designId === designId) {
-      setReferenceImage(null)
+    const existing = referenceDesigns.find(item => item.image_hash === design.image_hash && item.source === 'temp')
+    if (existing) {
+      handleRemoveReferenceDesign(existing.key)
       return
     }
-    if (referenceImage?.hash === design.image_hash) {
-      setReferenceImage({ ...referenceImage, designId })
-      return
-    }
-    const linked = new Set(referenceImage?.linkedIds)
-    if (linked.size || attachedPrivateAssets.length) {
-      if (!window.confirm('切换设计稿将移除上一张图的拆解图元，继续吗？')) return
-      setAttachedElements(items => items.filter(item => !linked.has(item.id)))
-      setAttachedPrivateAssets([])
-    }
-    setReferenceImage({ designId, hash: design.image_hash, url: design.image_url, linkedIds: [], placements: [] })
+    appendReferenceDesignWithGuard({
+      key: makeRefKey('temp', design.image_hash),
+      source: 'temp',
+      image_hash: design.image_hash,
+      image_url: design.image_url,
+      name: design.name || '设计稿',
+      width: 0,
+      height: 0,
+    })
   }
 
   const handleRenameProjectDesign = async (designId: string, name: string) => {
@@ -999,9 +1226,14 @@ export default function App() {
   const handleDeleteProjectDesign = async (designId: string) => {
     if (!effectivePageId) return
     try {
+      const target = projectDesigns.find((d) => d.id === designId)
       await api.deletePageDesign(effectivePageId, designId)
       setProjectDesigns((prev) => prev.filter((d) => d.id !== designId))
-      setReferenceImage(current => current?.designId === designId ? null : current)
+      if (target) {
+        setReferenceDesigns((current) =>
+          current.filter((rd) => !(rd.source === 'temp' && rd.image_hash === target.image_hash)),
+        )
+      }
       toast('已移除设计稿', 'info')
     } catch (err) {
       toast(err instanceof Error ? err.message : '删除设计稿失败', 'error')
@@ -1165,6 +1397,11 @@ export default function App() {
             setSidebarOpen(true)
             setCreateFormOpen(true)
           }}
+          onOpenDesignLibrary={() => {
+            setDesignLibraryUploadFile(null)
+            setDesignLibraryMode('manage')
+            setDesignLibraryOpen(true)
+          }}
           onOpenImportHtml={() => setImportModalOpen(true)}
           onOpenSfsGenerator={() => setSfsTargets([])}
           onOpenHtmlStudio={() => setHtmlStudioOpen(true)}
@@ -1256,6 +1493,11 @@ export default function App() {
               onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
               onOpenImportHtml={() => setImportModalOpen(true)}
               onOpenMasterGoModal={() => setMasterGoModalOpen(true)}
+              onOpenDesignLibrary={() => {
+                setDesignLibraryUploadFile(null)
+                setDesignLibraryMode('pick')
+                setDesignLibraryOpen(true)
+              }}
               onRepairRuntimeError={handleRepairRuntimeError}
               onVisualPatched={async (res) => {
                 setProjects((prev) => prev.map((p) => (p.id === res.project.id ? res.project : p)))
@@ -1339,14 +1581,27 @@ export default function App() {
                   sseState={sseState}
                   promptDraft={promptDraft}
                   attachedElements={attachedElements}
-                  placementCounts={referenceImage?.placements.reduce((counts, item) =>
-                    counts.set(item.element_id, (counts.get(item.element_id) ?? 0) + 1), new Map<string, number>())}
+                  placementCounts={referenceDesigns.reduce((counts, rd) => {
+                    for (const item of rd.sharedPlacements || []) {
+                      counts.set(item.element_id, (counts.get(item.element_id) ?? 0) + 1)
+                    }
+                    return counts
+                  }, new Map<string, number>())}
                   attachedPrivateAssets={attachedPrivateAssets}
                   selectedCanvasTargets={selectedCanvasTargets}
                   onGenerateSfsFromSelection={showLegacySfs ? setSfsTargets : undefined}
-                  referenceImageUrl={referenceImage?.url ?? null}
+                  referenceDesigns={referenceDesigns}
+                  onRemoveReferenceDesign={handleRemoveReferenceDesign}
+                  onOpenDesignLibraryPick={() => {
+                    setDesignLibraryUploadFile(null)
+                    setDesignLibraryMode('pick')
+                    setDesignLibraryOpen(true)
+                  }}
+                  onUploadTempReference={handleUploadTempReference}
+                  onSaveTempToLibrary={handleSaveTempToLibrary}
+                  referenceImageUrl={referenceDesigns[0]?.image_url ?? null}
                   projectDesigns={projectDesigns}
-                  selectedDesignId={referenceImage?.designId}
+                  selectedDesignId={projectDesigns.find((d) => referenceDesigns.some((rd) => rd.image_hash === d.image_hash))?.id}
                   uploadingDesigns={uploadingDesigns}
                   onUploadProjectDesigns={showDesignPool ? handleUploadProjectDesigns : undefined}
                   onToggleSelectDesign={handleToggleSelectDesign}
@@ -1356,9 +1611,15 @@ export default function App() {
                   onRemoveAttachedElement={(id) =>
                     updateSharedSelection(attachedElements.filter(item => item.id !== id))
                   }
-                  onRemovePrivateAsset={(cropHash) =>
+                  onRemovePrivateAsset={(cropHash) => {
                     setAttachedPrivateAssets((prev) => prev.filter((x) => x.crop_hash !== cropHash))
-                  }
+                    setReferenceDesigns((prev) =>
+                      prev.map((rd) => ({
+                        ...rd,
+                        privateAssets: (rd.privateAssets || []).filter((pa) => pa.crop_hash !== cropHash),
+                      })),
+                    )
+                  }}
                   onRemoveSelectedTarget={(pfId) => {
                     setSelectedCanvasTargets((prev) => prev.filter((x) => x.pf_id !== pfId))
                     setDeselectTargetSignal({ pf_id: pfId, seq: Date.now() })
@@ -1367,7 +1628,24 @@ export default function App() {
                     setSelectedCanvasTargets([])
                     setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
                   }}
-                  onClearReferenceImage={() => setReferenceImage(null)}
+                  onClearReferenceImage={() => {
+                    if (referenceDesigns.length === 1) {
+                      handleRemoveReferenceDesign(referenceDesigns[0].key)
+                    } else if (referenceDesigns.length > 0) {
+                      const hasDeconstruct = referenceDesigns.some(
+                        (rd) => (rd.privateAssets?.length || 0) > 0 || (rd.sharedElements?.length || 0) > 0,
+                      )
+                      if (hasDeconstruct && !window.confirm('清空全部参考设计稿将同时移除其拆解图元，确定继续吗？')) {
+                        return
+                      }
+                      if (hasDeconstruct) {
+                        for (const rd of referenceDesigns) {
+                          removeReferenceDesignCascade(rd, [])
+                        }
+                      }
+                      setReferenceDesigns([])
+                    }
+                  }}
               onOpenElementPicker={() => setElementModalMode('pick')}
               onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
               onOpenByokModal={() => setByokModalOpen(true)}
@@ -1383,7 +1661,7 @@ export default function App() {
               recoverableMasterGoBundle={recoverableMasterGoBundle}
               onClearMasterGoBundle={() => setActiveMasterGoBundle(null)}
               onRecoverMasterGoBundle={(bundle) => {
-                bindMasterGoBundle(bundle)
+                if (!bindMasterGoBundle(bundle)) return
                 if (!promptDraft.trim() && bundle.prefill_prompt) {
                   setPromptDraft(bundle.prefill_prompt)
                 }
@@ -1543,27 +1821,132 @@ export default function App() {
         onToast={toast}
       />
 
+      <DesignLibraryModal
+        open={designLibraryOpen}
+        mode={designLibraryMode}
+        currentWorkspaceProjectName={activeProject?.name}
+        initialUploadFile={designLibraryUploadFile}
+        onClose={() => {
+          setDesignLibraryOpen(false)
+          setDesignLibraryUploadFile(null)
+        }}
+        onPickVersion={handlePickFromLibrary}
+        onDeconstructVersion={(picked) => {
+          setDeconstructInitialRef({
+            source_hash: picked.version.image_hash,
+            image_url: picked.version.image_url,
+            width: picked.version.width,
+            height: picked.version.height,
+            name: picked.asset.name,
+            design_asset_id: picked.asset.id,
+            design_version_id: picked.version.id,
+            design_version_num: picked.version.version_num,
+            version_label: picked.version.version_label,
+          })
+          setDesignLibraryOpen(false)
+          setDeconstructModalOpen(true)
+        }}
+        onToast={toast}
+      />
+
       <DesignDeconstructModal
         key={effectivePageId}
         open={deconstructModalOpen}
         projectId={activeProjectId}
         sharedElements={sharedElements}
-        onClose={() => setDeconstructModalOpen(false)}
+        initialLibraryRef={deconstructInitialRef}
+        onOpenDesignLibraryPick={() => {
+          setDeconstructModalOpen(false)
+          setDesignLibraryUploadFile(null)
+          setDesignLibraryMode('deconstruct_pick')
+          setDesignLibraryOpen(true)
+        }}
+        onClose={() => {
+          setDeconstructModalOpen(false)
+          setDeconstructInitialRef(null)
+        }}
         onBringToChat={({
           privateAssets,
           sharedElements: linked,
           sharedPlacements,
           referenceImageHash,
           referenceImageUrl,
+          referenceWidth,
+          referenceHeight,
+          designAssetId,
+          designVersionId,
+          designVersionNum,
+          designName,
+          versionLabel,
         }) => {
-          setAttachedPrivateAssets(privateAssets)
-          const previous = new Set(referenceImage?.linkedIds)
-          const retained = attachedElements.filter(item => !previous.has(item.id))
-          const libraryIds = new Set(retained.map(item => item.id))
-          const additions = linked.filter(item => !libraryIds.has(item.id))
-          setAttachedElements([...retained, ...additions])
-          setPromptDraft(loadV0DirectPrompt())
-          setReferenceImage({ hash: referenceImageHash, url: referenceImageUrl, linkedIds: additions.map(item => item.id), placements: sharedPlacements })
+          const isLibrary = Boolean(designVersionId)
+          const baseVer = selectedVersion ?? activePage?.baseline_version ?? 0
+          const maxRefs = baseVer === 0 ? 1 : 3
+          const existingIdx = referenceDesigns.findIndex((rd) =>
+            isLibrary
+              ? rd.design_version_id === designVersionId
+              : rd.source === 'temp' && rd.image_hash === referenceImageHash,
+          )
+          const newEntry: AttachedReferenceDesign = {
+            key: makeRefKey(isLibrary ? 'library' : 'temp', designVersionId || referenceImageHash),
+            source: isLibrary ? 'library' : 'temp',
+            image_hash: referenceImageHash,
+            image_url: referenceImageUrl,
+            name: designName || (isLibrary ? '共享设计稿' : '拆解设计稿'),
+            width: referenceWidth || 0,
+            height: referenceHeight || 0,
+            design_asset_id: designAssetId ?? null,
+            design_version_id: designVersionId ?? null,
+            design_version_num: designVersionNum ?? null,
+            version_label: versionLabel ?? null,
+            privateAssets,
+            sharedElements: linked,
+            sharedPlacements,
+          }
+          let nextRefs: AttachedReferenceDesign[]
+          let replacedOld: AttachedReferenceDesign[] = []
+          if (existingIdx >= 0) {
+            replacedOld = [referenceDesigns[existingIdx]]
+            nextRefs = referenceDesigns.map((rd, idx) => (idx === existingIdx ? newEntry : rd))
+          } else if (maxRefs === 1 && referenceDesigns.length >= 1) {
+            if (!window.confirm('当前页面为空页（仅支持 1 张设计稿），确定替换为本次拆解的设计稿吗？')) {
+              return
+            }
+            replacedOld = [...referenceDesigns]
+            nextRefs = [newEntry]
+          } else if (referenceDesigns.length >= maxRefs) {
+            toast(`单次迭代最多支持挂载 ${maxRefs} 张参考设计稿，请先移除已有设计稿`, 'error')
+            return
+          } else {
+            nextRefs = [...referenceDesigns, newEntry]
+          }
+
+          const keepPrivateHashes = new Set<string>()
+          const keepSharedIds = new Set<string>()
+          for (const rd of nextRefs) {
+            for (const pa of rd.privateAssets || []) keepPrivateHashes.add(pa.crop_hash)
+            for (const se of rd.sharedElements || []) keepSharedIds.add(se.id)
+          }
+          const removedPrivate = new Set(
+            replacedOld.flatMap((rd) => (rd.privateAssets || []).map((pa) => pa.crop_hash)),
+          )
+          const removedShared = new Set(
+            replacedOld.flatMap((rd) => (rd.sharedElements || []).map((se) => se.id)),
+          )
+          setAttachedPrivateAssets((prev) => {
+            const base = prev.filter((pa) => !removedPrivate.has(pa.crop_hash) || keepPrivateHashes.has(pa.crop_hash))
+            const seen = new Set(base.map((pa) => pa.crop_hash))
+            return [...base, ...privateAssets.filter((pa) => !seen.has(pa.crop_hash))]
+          })
+          setAttachedElements((prev) => {
+            const base = prev.filter((se) => !removedShared.has(se.id) || keepSharedIds.has(se.id))
+            const seen = new Set(base.map((se) => se.id))
+            return [...base, ...linked.filter((se) => !seen.has(se.id))]
+          })
+          setReferenceDesigns(nextRefs)
+          if (versions.length === 0 && !promptDraft.trim()) {
+            setPromptDraft(loadV0DirectPrompt())
+          }
           const countText =
             privateAssets.length > 0 || linked.length > 0
               ? `已带入 ${privateAssets.length} 个私有图元${linked.length ? ` + ${linked.length} 个共享图元` : ''}及设计稿至对话`
@@ -1592,7 +1975,7 @@ export default function App() {
           setByokModalOpen(true)
         }}
         onApplyBundleToChat={(bundle) => {
-          bindMasterGoBundle(bundle)
+          if (!bindMasterGoBundle(bundle)) return
           if (bundle.prefill_prompt) {
             setPromptDraft(bundle.prefill_prompt)
           }

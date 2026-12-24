@@ -357,6 +357,12 @@ export interface AttachedElementSnapshot {
   image_hash: string
   image_url: string
   auto_matched?: boolean
+  design_asset_id?: string | null
+  design_version_id?: string | null
+  design_version_num?: number | null
+  design_name?: string | null
+  version_label?: string | null
+  latest_version_num?: number | null
   appearance_desc?: string | null
   effect_desc?: string | null
   interaction_desc?: string | null
@@ -666,4 +672,105 @@ export interface MasterGoBundleOut {
   expires_at: string | null
   created_at: string
   updated_at: string
+}
+
+// Phase 6: Team Shared Design Library
+export interface DesignLibraryProject {
+  id: string
+  name: string
+  description: string
+  creator_ldap: string
+  can_delete: boolean
+  sort_order: number
+  folder_count: number
+  asset_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface DesignLibraryFolder {
+  id: string
+  library_project_id: string
+  name: string
+  creator_ldap: string
+  can_delete: boolean
+  sort_order: number
+  asset_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface DesignAssetVersion {
+  id: string
+  asset_id: string
+  version_num: number
+  version_label: string
+  note: string
+  image_hash: string
+  image_url: string
+  thumb_url: string
+  width: number
+  height: number
+  file_size: number
+  uploader_ldap: string
+  mastergo_url?: string | null
+  is_latest: boolean
+  can_delete: boolean
+  created_at: string
+}
+
+export interface DesignAsset {
+  id: string
+  library_project_id: string
+  library_project_name: string
+  folder_id: string | null
+  folder_name: string
+  name: string
+  creator_ldap: string
+  can_delete: boolean
+  version_count: number
+  latest_version_num: number
+  latest_version: DesignAssetVersion | null
+  created_at: string
+  updated_at: string
+}
+
+export interface DesignAssetDetail extends DesignAsset {
+  versions: DesignAssetVersion[]
+}
+
+export interface ReferenceDesignInput {
+  source: 'library' | 'temp'
+  image_hash: string
+  design_version_id?: string | null
+  name?: string | null
+}
+
+export interface AttachedReferenceDesign {
+  key: string
+  source: 'library' | 'temp'
+  image_hash: string
+  image_url: string
+  name: string
+  width: number
+  height: number
+  design_asset_id?: string | null
+  design_version_id?: string | null
+  design_version_num?: number | null
+  version_label?: string | null
+  is_latest?: boolean
+  latest_version_num?: number | null
+  // Per-reference deconstruction bindings (cascade-cleaned when this reference is removed)
+  privateAssets?: CroppedAssetOut[]
+  sharedElements?: SharedElement[]
+  sharedPlacements?: SharedPlacement[]
+}
+
+export interface ReferenceUploadOut {
+  image_hash: string
+  image_url: string
+  width: number
+  height: number
+  file_size: number
+  name: string
 }

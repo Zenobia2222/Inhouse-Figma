@@ -493,15 +493,23 @@ class SharedPlacementIn(BaseModel):
         return self
 
 
+class ReferenceDesignInput(BaseModel):
+    source: Literal["library", "temp"] = "temp"
+    image_hash: str = Field(..., min_length=64, max_length=64)
+    design_version_id: Optional[str] = None
+    name: Optional[str] = Field(default=None, max_length=120)
+
+
 class RunCreate(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=5000)
     element_ids: list[str] = Field(default_factory=list, max_length=50)
     shared_placements: list[SharedPlacementIn] = Field(default_factory=list, max_length=50)
     private_assets: list[PrivateAssetIn] = Field(default_factory=list, max_length=50)
     target_components: list[TargetComponentIn] = Field(default_factory=list, max_length=50)
+    reference_designs: list[ReferenceDesignInput] = Field(default_factory=list, max_length=3)
     reference_image_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
     reference_image_hashes: list[str] = Field(
-        default_factory=list, max_length=12, description="仅兼容旧客户端的单图请求，新请求使用 reference_image_hash。"
+        default_factory=list, max_length=12, description="仅兼容旧客户端请求，新请求使用 reference_designs。"
     )
     source_page_ids: list[str] = Field(default_factory=list, max_length=20)
     base_version: Optional[int] = Field(default=None, ge=0)
@@ -528,6 +536,12 @@ class AttachedElementSnapshot(BaseModel):
     description: str = ""
     image_hash: str = ""
     image_url: str = ""
+    design_asset_id: Optional[str] = None
+    design_version_id: Optional[str] = None
+    design_version_num: Optional[int] = None
+    design_name: Optional[str] = None
+    version_label: Optional[str] = None
+    latest_version_num: Optional[int] = None
     auto_matched: bool = False
     appearance_desc: Optional[str] = None
     effect_desc: Optional[str] = None
@@ -644,3 +658,104 @@ class MasterGoBundleOut(BaseModel):
     expires_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
+
+
+# --- Phase 6: Team Shared Design Library ---
+class DesignLibraryProjectCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = Field(default="", max_length=1000)
+    sort_order: int = Field(default=0, ge=0, le=10000)
+
+
+class DesignLibraryProjectUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    description: Optional[str] = Field(default=None, max_length=1000)
+    sort_order: Optional[int] = Field(default=None, ge=0, le=10000)
+
+
+class DesignLibraryProjectOut(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    creator_ldap: str
+    can_delete: bool = False
+    sort_order: int = 0
+    folder_count: int = 0
+    asset_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class DesignLibraryFolderCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    sort_order: int = Field(default=0, ge=0, le=10000)
+
+
+class DesignLibraryFolderUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    sort_order: Optional[int] = Field(default=None, ge=0, le=10000)
+
+
+class DesignLibraryFolderOut(BaseModel):
+    id: str
+    library_project_id: str
+    name: str
+    creator_ldap: str
+    can_delete: bool = False
+    sort_order: int = 0
+    asset_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class DesignAssetVersionOut(BaseModel):
+    id: str
+    asset_id: str
+    version_num: int
+    version_label: str = ""
+    note: str = ""
+    image_hash: str
+    image_url: str
+    thumb_url: str
+    width: int
+    height: int
+    file_size: int
+    uploader_ldap: str
+    mastergo_url: Optional[str] = None
+    is_latest: bool = False
+    can_delete: bool = False
+    created_at: datetime
+
+
+class DesignAssetUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    folder_id: Optional[str] = None
+
+
+class DesignAssetOut(BaseModel):
+    id: str
+    library_project_id: str
+    library_project_name: str = ""
+    folder_id: Optional[str] = None
+    folder_name: str = "未分类"
+    name: str
+    creator_ldap: str
+    can_delete: bool = False
+    version_count: int = 0
+    latest_version_num: int = 0
+    latest_version: Optional[DesignAssetVersionOut] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class DesignAssetDetailOut(DesignAssetOut):
+    versions: list[DesignAssetVersionOut] = Field(default_factory=list)
+
+
+class ReferenceUploadOut(BaseModel):
+    image_hash: str
+    image_url: str
+    width: int
+    height: int
+    file_size: int
+    name: str

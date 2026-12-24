@@ -31,6 +31,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import type {
+  AttachedReferenceDesign,
   CroppedAssetOut,
   MasterGoBundleOut,
   Project,
@@ -114,6 +115,11 @@ interface ChatTracePaneProps {
   placementCounts?: Map<string, number>
   attachedPrivateAssets: CroppedAssetOut[]
   selectedCanvasTargets?: SelectedCanvasTarget[]
+  referenceDesigns?: AttachedReferenceDesign[]
+  onRemoveReferenceDesign?: (key: string) => void
+  onOpenDesignLibraryPick?: () => void
+  onUploadTempReference?: (file: File) => Promise<void>
+  onSaveTempToLibrary?: (design: AttachedReferenceDesign) => void
   referenceImageUrl?: string | null
   projectDesigns?: ProjectDesign[]
   selectedDesignId?: string
@@ -170,6 +176,11 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   placementCounts,
   attachedPrivateAssets,
   selectedCanvasTargets = [],
+  referenceDesigns = [],
+  onRemoveReferenceDesign,
+  onOpenDesignLibraryPick,
+  onUploadTempReference,
+  onSaveTempToLibrary,
   referenceImageUrl,
   projectDesigns = [],
   selectedDesignId,
@@ -205,7 +216,13 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   const promptSize = usePromptHeight()
   const editor = useRef<HTMLDialogElement>(null)
   const [designsCollapsed, setDesignsCollapsed] = useState(false)
-  const attachmentCount = selectedCanvasTargets.length + attachedElements.length + attachedPrivateAssets.length + Number(Boolean(referenceImageUrl))
+  const [designMenuOpen, setDesignMenuOpen] = useState(false)
+  const [uploadingTempRef, setUploadingTempRef] = useState(false)
+  const [refShiftNotice, setRefShiftNotice] = useState(false)
+  const designMenuRef = useRef<HTMLDivElement | null>(null)
+  const tempRefInputRef = useRef<HTMLInputElement | null>(null)
+  const refCount = referenceDesigns.length > 0 ? referenceDesigns.length : Number(Boolean(referenceImageUrl))
+  const attachmentCount = selectedCanvasTargets.length + attachedElements.length + attachedPrivateAssets.length + refCount
   const designPoolInputRef = useRef<HTMLInputElement | null>(null)
   const [previewDesign, setPreviewDesign] = useState<ProjectDesign | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -248,6 +265,43 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
   }, [runs.length, activeRun?.events.length, inspectorTab])
+
+  useEffect(() => {
+    if (!designMenuOpen) return
+    const close = (e: MouseEvent) => {
+      if (designMenuRef.current && !designMenuRef.current.contains(e.target as Node)) {
+        setDesignMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [designMenuOpen])
+
+  useEffect(() => {
+    if (!refShiftNotice) return
+    const t = window.setTimeout(() => setRefShiftNotice(false), 3500)
+    return () => window.clearTimeout(t)
+  }, [refShiftNotice])
+
+  const handleTempRefFile = async (file: File | undefined) => {
+    if (!file || !onUploadTempReference || isFlowPage || activeMasterGoBundle) return
+    if (!/^image\/(png|jpeg|jpg|webp)$/i.test(file.type)) {
+      onVoiceError('仅支持 PNG / JPG / WebP 图片')
+      return
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      onVoiceError('参考图体积不能超过 20MB')
+      return
+    }
+    setUploadingTempRef(true)
+    setDesignMenuOpen(false)
+    try {
+      await onUploadTempReference(file)
+    } finally {
+      setUploadingTempRef(false)
+      if (tempRefInputRef.current) tempRefInputRef.current.value = ''
+    }
+  }
 
   const handleSend = async () => {
     if (!project || isRunning || submitting || needsFlowSource || !promptDraft.trim()) return
@@ -335,7 +389,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                       inspectorTab === 'context' ? 'pf-seg-active font-medium' : 'pf-seg-idle'
                     }`}
                   >
-                    依据({attachedElements.length})
+                    依据({attachedElements.length + refCount})
                   </button>
                 </div>
               )}
@@ -368,7 +422,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 style={{ borderRadius: isFloating ? '9999px' : '2px' }}
               >
                 <Layers className="w-3 h-3" />
-                {isConsole ? `CONTEXT (${attachedElements.length})` : `本轮依据 (${attachedElements.length})`}
+                {isConsole ? `CONTEXT (${attachedElements.length + refCount})` : `本轮依据 (${attachedElements.length + refCount})`}
               </button>
             </div>
           )}
@@ -624,11 +678,24 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                               el.source === 'reference_design' ? (
                                 <div
                                   key={`${run.id}-${el.element_id}-${el.instance_id ?? ""}`}
-                                  className="pf-btn-accent-soft inline-flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 text-[11px]"
-                                  title="固定视觉标准：本次构建使用的设计稿原图"
+                                  className="pf-btn-accent-soft inline-flex items-center gap-1.5 pl-1 pr-2 py-0.5 text-[11px]"
+                                  title={
+                                    el.design_version_num
+                                      ? `${el.design_name || el.name} · v${el.design_version_num}`
+                                      : `本地临时稿 · ${el.name}`
+                                  }
                                 >
-                                  {el.image_url && <img src={el.image_url} alt="设计稿原图" className="w-4 h-4 rounded object-cover" />}
-                                  <span className="max-w-[180px] truncate">设计稿原图</span>
+                                  {el.image_url && <img src={el.image_url} alt={el.name} className="w-4 h-4 rounded object-cover" />}
+                                  <span className="max-w-[160px] truncate">
+                                    {el.design_version_num
+                                      ? `${el.design_name || el.name} · v${el.design_version_num}`
+                                      : `本地临时稿 · ${el.name}`}
+                                  </span>
+                                  {el.design_version_num && el.latest_version_num && el.latest_version_num > el.design_version_num ? (
+                                    <span className="text-[9px] px-1 rounded opacity-75 whitespace-nowrap" style={{ backgroundColor: 'var(--pf-bg-subtle)', color: 'var(--pf-text-muted)' }}>
+                                      已有新版 v{el.latest_version_num}
+                                    </span>
+                                  ) : null}
                                 </div>
                               ) : el.source === 'canvas_target' ? (
                                 <div
@@ -682,11 +749,24 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                                 el.source === 'reference_design' ? (
                                   <div
                                     key={`${run.id}-${el.element_id}-${el.instance_id ?? ""}`}
-                                    className="flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 rounded bg-black/20 border border-white/25 text-[11px]"
-                                    title="固定视觉标准：本次构建使用的设计稿原图"
+                                    className="flex items-center gap-1.5 pl-1 pr-2 py-0.5 rounded bg-black/20 border border-white/25 text-[11px]"
+                                    title={
+                                      el.design_version_num
+                                        ? `${el.design_name || el.name} · v${el.design_version_num}`
+                                        : `本地临时稿 · ${el.name}`
+                                    }
                                   >
-                                    {el.image_url && <img src={el.image_url} alt="设计稿原图" className="w-5 h-5 rounded object-cover" />}
-                                    <span className="max-w-[180px] truncate">设计稿原图</span>
+                                    {el.image_url && <img src={el.image_url} alt={el.name} className="w-5 h-5 rounded object-cover" />}
+                                    <span className="max-w-[160px] truncate">
+                                      {el.design_version_num
+                                        ? `${el.design_name || el.name} · v${el.design_version_num}`
+                                        : `本地临时稿 · ${el.name}`}
+                                    </span>
+                                    {el.design_version_num && el.latest_version_num && el.latest_version_num > el.design_version_num ? (
+                                      <span className="text-[9px] px-1 rounded bg-white/15 opacity-85 whitespace-nowrap">
+                                        已有新版 v{el.latest_version_num}
+                                      </span>
+                                    ) : null}
                                   </div>
                                 ) : el.source === 'canvas_target' ? (
                                   <div
@@ -938,7 +1018,70 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   清空已选 ({selectedCanvasTargets.length})
                 </button>
               )}
-              {referenceImageUrl && (
+              {referenceDesigns.length > 0 ? (
+                <>
+                  <span
+                    className="px-1.5 py-0.5 rounded text-[10px] font-medium border"
+                    style={{
+                      backgroundColor: 'var(--pf-bg-subtle)',
+                      borderColor: 'var(--pf-border)',
+                      color: 'var(--pf-text-secondary)',
+                    }}
+                  >
+                    {!hasExistingVersion || genMode === 'redesign'
+                      ? '模式：首版整页还原'
+                      : '模式：迭代融入参考图'}
+                  </span>
+                  {referenceDesigns.map((rd, idx) => (
+                    <div
+                      key={rd.key}
+                      title={`${rd.name} (${rd.width}×${rd.height})`}
+                      className="pf-btn-accent-soft flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 text-[11px]"
+                    >
+                      <span className="px-1 rounded text-[9px] font-mono bg-black/15">图 {idx + 1}</span>
+                      <img src={rd.image_url} alt={rd.name} className="w-5 h-5 rounded object-cover" />
+                      <span className="max-w-[110px] truncate">
+                        {rd.source === 'library' && rd.design_version_num
+                          ? `${rd.name} · v${rd.design_version_num}`
+                          : `临时 · ${rd.name}`}
+                      </span>
+                      {rd.source === 'library' && rd.is_latest === false && (
+                        <span className="pf-pill-warn px-1 rounded text-[9px] whitespace-nowrap">非最新</span>
+                      )}
+                      {rd.source === 'temp' && onSaveTempToLibrary && (
+                        <button
+                          type="button"
+                          onClick={() => onSaveTempToLibrary(rd)}
+                          className="text-[9px] underline opacity-80 hover:opacity-100 cursor-pointer whitespace-nowrap"
+                          title="将此临时参考图存入团队设计稿库"
+                        >
+                          存入库
+                        </button>
+                      )}
+                      {onRemoveReferenceDesign && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (idx === 0 && referenceDesigns.length > 1) {
+                              setRefShiftNotice(true)
+                            }
+                            onRemoveReferenceDesign(rd.key)
+                          }}
+                          className="p-0.5 rounded cursor-pointer hover:opacity-80"
+                          title="移除参考图"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {refShiftNotice && (
+                    <span className="text-[10px]" style={{ color: 'var(--pf-warn-text)' }}>
+                      剩余参考图序号已顺移
+                    </span>
+                  )}
+                </>
+              ) : referenceImageUrl ? (
                 <div className="pf-btn-accent-soft flex items-center gap-1.5 pl-1 pr-2 py-0.5 text-[11px]">
                   <img src={referenceImageUrl} alt="设计稿参考" className="w-5 h-5 rounded object-cover" />
                   <span className="max-w-[110px] truncate">设计稿原图</span>
@@ -952,7 +1095,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                     </button>
                   )}
                 </div>
-              )}
+              ) : null}
               {attachedElements.map((el) => (
                 <div
                   key={el.id}
@@ -1353,7 +1496,23 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
             )}
 
           <div
-            className="pf-input relative flex min-h-[140px] flex-col overflow-hidden transition"
+            onDragOver={(e) => {
+              if (!isFlowPage && !activeMasterGoBundle && e.dataTransfer.types.includes('Files')) {
+                e.preventDefault()
+              }
+            }}
+            onDrop={(e) => {
+              const f = e.dataTransfer.files?.[0]
+              if (f) {
+                e.preventDefault()
+                if (isFlowPage || activeMasterGoBundle) {
+                  onVoiceError(isFlowPage ? '联调页不支持直接挂载设计稿' : '已绑定 MasterGo 快照，请先解除绑定')
+                  return
+                }
+                void handleTempRefFile(f)
+              }
+            }}
+            className="pf-input relative flex min-h-[140px] flex-col overflow-visible transition"
             style={{
               borderRadius: isFloating ? '14px' : isConsole ? '2px' : isEditorial ? '12px' : 'var(--pf-radius-md)',
               boxShadow: isEditorial ? 'var(--pf-shadow-card)' : undefined,
@@ -1373,6 +1532,25 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
               value={promptDraft}
               maxLength={5000}
               onChange={(e) => onPromptDraftChange(e.target.value)}
+              onPaste={(e) => {
+                const items = e.clipboardData?.items
+                if (!items) return
+                for (let i = 0; i < items.length; i++) {
+                  const it = items[i]
+                  if (it.kind === 'file' && it.type.startsWith('image/')) {
+                    const f = it.getAsFile()
+                    if (f) {
+                      e.preventDefault()
+                      if (isFlowPage || activeMasterGoBundle) {
+                        onVoiceError(isFlowPage ? '联调页不支持粘贴设计稿' : '已绑定 MasterGo 快照，请先解除绑定')
+                        return
+                      }
+                      void handleTempRefFile(f)
+                      return
+                    }
+                  }
+                }
+              }}
               onKeyDown={(e) => {
                 if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                   e.preventDefault()
@@ -1439,11 +1617,83 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   </button>
                 )}
 
+                <input
+                  ref={tempRefInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => void handleTempRefFile(e.target.files?.[0])}
+                />
+
+                {(onOpenDesignLibraryPick || onUploadTempReference) && (
+                  <div className="relative" ref={designMenuRef}>
+                    <button
+                      type="button"
+                      onClick={() => setDesignMenuOpen((v) => !v)}
+                      disabled={!project || isRunning || isFlowPage || Boolean(activeMasterGoBundle) || uploadingTempRef}
+                      title={
+                        isFlowPage
+                          ? '联调页不支持挂载参考设计稿'
+                          : activeMasterGoBundle
+                            ? '已绑定 MasterGo 快照，如需混用请先点击 × 解除绑定'
+                            : '从团队设计稿库选择或临时上传参考图（V1 限 1 张，V2+ 最多 3 张）'
+                      }
+                      className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
+                    >
+                      {uploadingTempRef ? (
+                        <Loader2 className="w-3 h-3 animate-spin shrink-0" style={{ color: 'var(--pf-accent)' }} />
+                      ) : (
+                        <Images className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+                      )}
+                      <span>设计稿</span>
+                    </button>
+                    {designMenuOpen && (
+                      <div className="pf-popover absolute left-0 bottom-9 w-56 py-1.5 z-50 text-xs shadow-xl">
+                        {onOpenDesignLibraryPick && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDesignMenuOpen(false)
+                              onOpenDesignLibraryPick()
+                            }}
+                            className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-[var(--pf-bg-card-hover)] cursor-pointer"
+                          >
+                            <Images className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+                            <div>
+                              <div className="font-medium">从设计稿库选择</div>
+                              <div className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>团队共享 · 版本可追溯</div>
+                            </div>
+                          </button>
+                        )}
+                        {onUploadTempReference && (
+                          <button
+                            type="button"
+                            onClick={() => tempRefInputRef.current?.click()}
+                            className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-[var(--pf-bg-card-hover)] cursor-pointer"
+                          >
+                            <ImagePlus className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+                            <div>
+                              <div className="font-medium">本地上传临时参考图</div>
+                              <div className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>默认仅本轮有效，不污染共享库</div>
+                            </div>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={onOpenElementPicker}
-                  disabled={!project || isRunning || !visionEnabled || Boolean(activeMasterGoBundle)}
-                  title={activeMasterGoBundle ? '已绑定 MasterGo 快照，如需混用请先点击 × 解除绑定' : undefined}
+                  disabled={!project || isRunning || !visionEnabled || isFlowPage || Boolean(activeMasterGoBundle)}
+                  title={
+                    isFlowPage
+                      ? '联调页不支持挂载共享图元'
+                      : activeMasterGoBundle
+                        ? '已绑定 MasterGo 快照，如需混用请先点击 × 解除绑定'
+                        : undefined
+                  }
                   className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
                 >
                   {!visionEnabled ? (
@@ -1457,11 +1707,13 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDeconstructModal}
-                  disabled={!project || isRunning || Boolean(activeMasterGoBundle)}
+                  disabled={!project || isRunning || isFlowPage || Boolean(activeMasterGoBundle)}
                   title={
-                    activeMasterGoBundle
-                      ? '已绑定 MasterGo 快照，如需混用请先点击 × 解除绑定'
-                      : '上传设计稿并精准拆解图元带入本轮对话'
+                    isFlowPage
+                      ? '联调页不支持拆图元'
+                      : activeMasterGoBundle
+                        ? '已绑定 MasterGo 快照，如需混用请先点击 × 解除绑定'
+                        : '上传设计稿并精准拆解图元带入本轮对话'
                   }
                   className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
                 >
@@ -1542,7 +1794,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
           onChange={event => onPromptDraftChange(event.target.value)}
         />
         <div className="mt-3 flex items-center justify-between gap-2 text-xs">
-          <span>{promptDraft.length} / 5000 字 · 已引用 {attachmentCount} 项素材，{isFlowPage ? `${selectedSourcePageIds.length} 个源页面` : `${Number(Boolean(referenceImageUrl))} 张设计稿`}</span>
+          <span>{promptDraft.length} / 5000 字 · 已引用 {attachmentCount} 项素材，{isFlowPage ? `${selectedSourcePageIds.length} 个源页面` : `${refCount} 张设计稿`}</span>
           <button type="button" className="pf-btn-primary shrink-0 cursor-pointer px-4 py-2" onClick={() => editor.current?.close()}>完成编辑</button>
         </div>
       </dialog>

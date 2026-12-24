@@ -5,6 +5,7 @@ import {
   FileUp,
   FolderPlus,
   HelpCircle,
+  Images,
   KeyRound,
   Layers,
   LayoutTemplate,
@@ -43,6 +44,7 @@ interface TopBarProps {
   onSelectProject: (id: string) => void
   onSelectPage: (pageId: string) => void
   onCreateQuickProject: () => void
+  onOpenDesignLibrary?: () => void
   onOpenImportHtml: () => void
   onOpenSfsGenerator: () => void
   onOpenHtmlStudio: () => void
@@ -68,6 +70,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectProject,
   onSelectPage,
   onCreateQuickProject,
+  onOpenDesignLibrary,
   onOpenImportHtml,
   onOpenSfsGenerator,
   onOpenHtmlStudio,
@@ -327,6 +330,18 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* Right: Page Delivery Actions + Theme + Settings + User */}
       <div className="flex items-center justify-end gap-1.5 shrink-0">
+        {onOpenDesignLibrary && (
+          <button
+            type="button"
+            onClick={onOpenDesignLibrary}
+            title="打开团队共享设计稿库（管理项目 / 文件夹 / 版本）"
+            className="pf-btn hidden md:inline-flex h-7 px-2.5 text-xs items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <Images className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+            设计稿库
+          </button>
+        )}
+
         <button
           type="button"
           disabled={!activeProject || isActiveBusy}

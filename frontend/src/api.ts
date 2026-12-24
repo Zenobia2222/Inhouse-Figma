@@ -5,6 +5,11 @@ import type {
   DeconstructExtractOut,
   DeconstructImageOut,
   DeconstructItem,
+  DesignAsset,
+  DesignAssetDetail,
+  DesignAssetVersion,
+  DesignLibraryFolder,
+  DesignLibraryProject,
   ElementUploadOut,
   ExperimentProfile,
   HtmlElementIn,
@@ -26,6 +31,8 @@ import type {
   ProjectDesign,
   ProjectPage,
   ProjectVersion,
+  ReferenceDesignInput,
+  ReferenceUploadOut,
   RunDonePayload,
   RunItem,
   RuntimeConfig,
@@ -71,9 +78,11 @@ function submitSfsRun(path: string, { files, ...input }: SfsRunInput) {
 
 export class ApiError extends Error {
   status: number
-  constructor(message: string, status: number) {
+  detail?: unknown
+  constructor(message: string, status: number, detail?: unknown) {
     super(message)
     this.status = status
+    this.detail = detail
   }
 }
 
@@ -115,15 +124,17 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (!res.ok) {
     let msg = `请求失败 (${res.status})`
+    let rawDetail: unknown = undefined
     try {
       const data = await res.json()
+      rawDetail = data?.detail
       const detail = formatApiErrorDetail(data?.detail)
       if (detail) msg = detail
     } catch {
       const txt = await res.text().catch(() => '')
       if (txt) msg = txt.slice(0, 200)
     }
-    throw new ApiError(msg, res.status)
+    throw new ApiError(msg, res.status, rawDetail)
   }
 
   const ct = res.headers.get('content-type') || ''
@@ -249,6 +260,7 @@ export const api = {
       private_assets?: PrivateAssetIn[]
       shared_placements?: SharedPlacement[]
       reference_image_hash?: string | null
+      reference_designs?: ReferenceDesignInput[]
       source_page_ids?: string[]
       target_components?: SelectedCanvasTarget[]
       mastergo_bundle_id?: string | null
@@ -262,6 +274,7 @@ export const api = {
         private_assets: opts?.private_assets ?? [],
         shared_placements: opts?.shared_placements ?? [],
         reference_image_hash: opts?.reference_image_hash ?? null,
+        reference_designs: opts?.reference_designs ?? [],
         source_page_ids: opts?.source_page_ids ?? [],
         target_components: opts?.target_components ?? [],
         base_version: opts?.base_version,
@@ -301,6 +314,81 @@ export const api = {
     }),
   getLatestPageMasterGoBundle: (pageId: string) =>
     request<MasterGoBundleOut | null>(`/api/pages/${pageId}/mastergo/latest-bundle`),
+
+  // Phase 6: Team Shared Design Library
+  listDesignLibraryProjects: () =>
+    request<DesignLibraryProject[]>('/api/design-library/projects'),
+  createDesignLibraryProject: (payload: { name: string; description?: string; sort_order?: number }) =>
+    request<DesignLibraryProject>('/api/design-library/projects', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateDesignLibraryProject: (id: string, payload: { name?: string; description?: string; sort_order?: number }) =>
+    request<DesignLibraryProject>(`/api/design-library/projects/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteDesignLibraryProject: (id: string) =>
+    request<{ ok: boolean }>(`/api/design-library/projects/${id}`, { method: 'DELETE' }),
+  listDesignLibraryFolders: (projectId: string) =>
+    request<DesignLibraryFolder[]>(`/api/design-library/projects/${projectId}/folders`),
+  createDesignLibraryFolder: (projectId: string, payload: { name: string; sort_order?: number }) =>
+    request<DesignLibraryFolder>(`/api/design-library/projects/${projectId}/folders`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateDesignLibraryFolder: (folderId: string, payload: { name?: string; sort_order?: number }) =>
+    request<DesignLibraryFolder>(`/api/design-library/folders/${folderId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteDesignLibraryFolder: (folderId: string, moveAssetsToUncategorized = false) =>
+    request<{ ok: boolean; moved_to_uncategorized?: number }>(
+      `/api/design-library/folders/${folderId}?move_assets_to_uncategorized=${moveAssetsToUncategorized ? 'true' : 'false'}`,
+      { method: 'DELETE' },
+    ),
+  listDesignAssets: (params?: {
+    project_id?: string
+    folder_id?: string
+    uncategorized?: boolean
+    q?: string
+    scope?: 'all' | 'mine' | 'week'
+  }) => {
+    const qs = new URLSearchParams()
+    if (params?.project_id) qs.set('project_id', params.project_id)
+    if (params?.uncategorized) qs.set('uncategorized', 'true')
+    else if (params?.folder_id) qs.set('folder_id', params.folder_id)
+    if (params?.q) qs.set('q', params.q)
+    if (params?.scope) qs.set('scope', params.scope)
+    const s = qs.toString()
+    return request<DesignAsset[]>(`/api/design-library/assets${s ? `?${s}` : ''}`)
+  },
+  getDesignAssetDetail: (assetId: string) =>
+    request<DesignAssetDetail>(`/api/design-library/assets/${assetId}`),
+  createDesignAsset: (fd: FormData) =>
+    request<DesignAssetDetail>('/api/design-library/assets', { method: 'POST', body: fd }),
+  updateDesignAsset: (assetId: string, payload: { name?: string; folder_id?: string | null }) =>
+    request<DesignAsset>(`/api/design-library/assets/${assetId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteDesignAsset: (assetId: string) =>
+    request<{ ok: boolean }>(`/api/design-library/assets/${assetId}`, { method: 'DELETE' }),
+  appendDesignAssetVersion: (assetId: string, fd: FormData) =>
+    request<DesignAssetVersion>(`/api/design-library/assets/${assetId}/versions`, {
+      method: 'POST',
+      body: fd,
+    }),
+  deleteDesignAssetVersion: (versionId: string) =>
+    request<{ ok: boolean }>(`/api/design-library/versions/${versionId}`, { method: 'DELETE' }),
+  uploadTempReference: (projectId: string, file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<ReferenceUploadOut>(`/api/projects/${projectId}/references/upload`, {
+      method: 'POST',
+      body: fd,
+    })
+  },
   listPageVersions: (pageId: string) =>
     request<ProjectVersion[]>(`/api/pages/${pageId}/versions`),
   updatePageVersionCommitMessage: (pageId: string, versionNum: number, commitMessage: string) =>
