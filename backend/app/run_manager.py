@@ -531,12 +531,10 @@ class ConcurrentRunManager:
                 if dver.image_hash != rh:
                     raise HTTPException(status_code=400, detail="设计稿版本与图片 Hash 不匹配")
                 dasset = await db.get(DesignAsset, dver.asset_id)
-                if dasset and (allow_deleted_design_versions or not dasset.is_deleted):
-                    design_asset_id = dasset.id
-                    design_name = design_name or dasset.name
-                elif dasset:
-                    design_asset_id = dasset.id
-                    design_name = design_name or dasset.name
+                if not dasset or (not allow_deleted_design_versions and dasset.is_deleted):
+                    raise HTTPException(status_code=400, detail="所选共享设计稿已删除")
+                design_asset_id = dasset.id
+                design_name = design_name or dasset.name
                 design_version_num = dver.version_num
                 version_label = dver.version_label or ""
 

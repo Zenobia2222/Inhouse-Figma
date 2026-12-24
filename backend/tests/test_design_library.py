@@ -736,6 +736,20 @@ async def test_retry_run_preserves_viewport_order_and_soft_deleted_version(monke
         # Soft-delete asset a1 before retrying
         assert (await client.delete(f"/api/design-library/assets/{a1['id']}")).status_code == 200
 
+        # A brand-new run referencing a version under a soft-deleted parent asset must return 400
+        fresh_deleted = await client.post(
+            f"/api/pages/{page_id}/runs",
+            json={
+                "prompt": "新 Run 引用已软删父设计稿",
+                "mode": "revise",
+                "base_version": 1,
+                "reference_designs": [
+                    {"source": "library", "image_hash": v1["image_hash"], "design_version_id": v1["id"], "name": a1["name"]},
+                ],
+            },
+        )
+        assert fresh_deleted.status_code == 400, fresh_deleted.text
+
         retry_multi = await client.post(f"/api/runs/{r_multi.json()['id']}/retry")
         assert retry_multi.status_code == 202, retry_multi.text
         done_multi = await _wait_for_run(client, page_id, retry_multi.json()["id"])
