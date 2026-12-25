@@ -50,7 +50,49 @@ class PageRename(BaseModel):
     name: str = Field(..., min_length=1, max_length=80)
 
 
+class AssemblyTargetRef(BaseModel):
+    source_instance_id: str = Field(min_length=1)
+    pf_id: Optional[str] = None
+    label: Optional[str] = None
+
+
+class AssemblyConnection(BaseModel):
+    trigger: AssemblyTargetRef
+    target: AssemblyTargetRef
+    action: str = Field(min_length=1)
+    payload: dict = Field(default_factory=dict)
+
+
+class AssemblySharedState(BaseModel):
+    key: str = Field(min_length=1)
+    description: str = ""
+    initial_value: object = None
+
+
+class AssemblyPlanPayload(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    entry_source: str = Field(min_length=1)
+    connections: list[AssemblyConnection] = Field(default_factory=list)
+    shared_state: list[AssemblySharedState] = Field(default_factory=list)
+    shell_strategy: str = "单一宿主外壳"
+    assumptions: list[str] = Field(default_factory=list)
+
+
+class AssemblySourceSnapshot(BaseModel):
+    source_instance_id: str
+    page_id: str
+    name: str
+    slug: str
+    version_num: int = Field(ge=1)
+    version_id: Optional[str] = None
+    source_kind: Literal["modular_src", "single_html"]
+    snapshot_dir: str
+    content_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    asset_hashes: list[str] = Field(default_factory=list)
+
+
 class PageOut(BaseModel):
+    origin_kind: Literal["manual", "assembly"] = "manual"
     id: str
     project_id: str
     name: str
@@ -553,6 +595,8 @@ class AttachedElementSnapshot(BaseModel):
 
 
 class RunOut(BaseModel):
+    run_kind: Literal["prototype", "assembly"] = "prototype"
+    assembly_plan_id: Optional[str] = None
     id: str
     project_id: str
     page_id: Optional[str] = None

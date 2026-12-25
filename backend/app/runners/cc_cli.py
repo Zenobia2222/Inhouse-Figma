@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional
 
 from app.harness import DEFAULT_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS
+from app.assembly_contract import build_assembly_prompt_section
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
 from app.sanitizer import sanitize_text
 
@@ -41,7 +42,7 @@ def _is_v0_static_reconstruction(ctx: AgentRunContext) -> bool:
         and ctx.baseline_version == 0
         and ctx.mode in ("create", "redesign", "auto")
         and _is_design_reconstruction_ctx(ctx)
-        and ctx.page_type != "flow"
+        and ctx.page_type != "flow" and ctx.run_kind != "assembly"
         and ctx.generation_mode != "multi_screen"
     )
 
@@ -79,7 +80,7 @@ def _is_branch_integration_ctx(ctx: AgentRunContext) -> bool:
     manifest = ctx.elements_manifest or {}
     has_any_ref = bool(manifest.get("reference_images") or manifest.get("reference_image_path"))
     return (
-        ctx.page_type != "flow"
+        ctx.page_type != "flow" and ctx.run_kind != "assembly"
         and not _is_v0_static_reconstruction(ctx)
         and ctx.baseline_version > 0
         and has_any_ref
@@ -228,8 +229,8 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
     manifest_elements = manifest.get("elements") or []
     manifest_refs = manifest.get("reference_images") or []
     has_any_ref = bool(manifest_refs or manifest.get("reference_image_path"))
-    is_flow = ctx.page_type == "flow"
-    is_multi_screen = (ctx.generation_mode == "multi_screen") or is_flow
+    is_assembly = (ctx.run_kind == "assembly" or ctx.page_type == "flow")
+    is_multi_screen = (ctx.generation_mode == "multi_screen") or is_assembly
     is_v0_static = _is_v0_static_reconstruction(ctx)
 
     if is_multi_screen:
@@ -264,52 +265,17 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
 
     source_pages = manifest.get("source_pages") or []
     inherited_assets = manifest.get("inherited_assets") or []
-    if is_flow:
-        parts.append(
-            "【联调事件隔离】只使用当前联调基线和本轮明确挂载的页面。保留源页业务逻辑、表单校验和 data-pf-logic。"
-            "不要复制或重建单页的 data-pf-runtime 演示脚本，不能按全局 DOM 序号绑定事件。"
-            "根据源页显式的 aria-controls、aria-expanded、tablist 和表单关联在页内恢复对应交互，不能将按压反馈当作业务操作。"
-            "每个页面的选择器和事件代理限制在自身 .pf-page-<slug> 根节点内，重复 ID 及关联引用按页面加前缀。"
-            "切页时解除旧监听，避免重复绑定；仅由联调层负责跨页导航、返回和共享状态，不能全局拦截表单或按键。"
-        )
-    if is_flow and source_pages:
-        sp_lines: list[str] = [
-            "【联调原型组装协议（已孵化源单页挂载与样式隔离）】",
-            "以下单页均已在各自独立 Page 中 1:1 调优完成并挂载至 `.context/source_pages/`（只读源码）：",
-        ]
-        for idx, sp in enumerate(source_pages, start=1):
-            sp_name = sp.get("name") or f"页面 {idx}"
-            sp_slug = sp.get("slug") or f"page_{idx}"
-            sp_ver = sp.get("version_num") or 1
-            sp_files = ", ".join(f"`{f}`" for f in (sp.get("files") or [])[:12])
-            sp_lines.append(
-                f"- 源页面 {idx}「{sp_name}」(V{sp_ver}, slug=`{sp_slug}`, 作用域类=`.pf-page-{sp_slug}`): 文件 {sp_files}"
-            )
-        if inherited_assets:
-            inh_str = ", ".join(f"`{a.get('export_asset_path')}`" for a in inherited_assets[:30])
-            sp_lines.append(
-                f"- **已自动继承的跨页视觉素材（可直接原样保留引用，绝不 404）**: {inh_str}"
-            )
-        sp_lines.extend(
-            [
-                "组装硬约束：",
-                "1. 请先 `Read` 上述 `.context/source_pages/<slug>/` 下的源码文件，**100% 保留每个源单页的既有视觉排版、配色、文案与 `./assets/<hash>.<ext>` 引用**，严禁重写丢弃或降级为线框图。",
-                "2. **防样式冲突红线**：禁止把各源单页的全局 `body` / `.btn` / `.card` 样式裸贴进公共 `styles.css` 造成互相覆盖；每个源单页的根容器与专属样式必须包裹在唯一作用域前缀 `.pf-page-<slug>` 下。",
-                "3. 抽离公共外壳（如工作站顶栏）至 `index.html` 与 `state.js`，将各源单页分别封装为独立的 `views/<slug>.js` 或 `modals/<slug>.js`，并严格按用户自然语言描述打通跳转、返回与共享状态联动。",
-            ]
-        )
-        if ctx.baseline_version > 0:
-            sp_lines.append(
-                "4. **增量加页防退化**：先读取联调基线及已有状态，同一 slug 更新原模块而不是重复添加；保留未选页面及已有跳转。"
-            )
-        parts.append("\n".join(sp_lines))
+    if is_assembly:
+        parts.append(build_assembly_prompt_section(
+            source_pages, inherited_assets, ctx.assembly_plan, ctx.baseline_version
+        ))
 
     if ctx.pending_revert_note:
         parts.append(f"【基线回退提示】\n{ctx.pending_revert_note}")
 
     if placement:
         parts.append(placement)
-    if is_flow and not ctx.baseline_version:
+    if is_assembly and not ctx.baseline_version:
         parts.append("【本轮模式：首次联调组装】基于已挂载的源页面搭建联调外壳，保留页面设计，只补充所需的导航与状态联动。")
     elif is_v0_static:
         parts.append(
@@ -318,7 +284,7 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             f"- 严格按照下方【确定性色板与分区骨架】和图元清单中的 `原图相对位置 (left/top/w/h %)` / `目标像素框 (bbox_px)` 1:1 对齐所有分区、底色、渐变、字号字重、中文文案与 `[贴图]` 资产。\n"
             f"- 字体与字重保真：默认使用 `\"Microsoft YaHei UI\", \"Microsoft YaHei\", \"PingFang SC\", \"Noto Sans CJK SC\", Arial, sans-serif` 并开启 `-webkit-font-smoothing: antialiased`；严格对齐原稿字重层级（正文 400、小标题/按钮 500–600、仅主视觉标题 600–700，严禁通篇过度加粗导致字宽偏移）。"
         )
-    elif not is_flow and ctx.mode in ("create", "redesign"):
+    elif not is_assembly and ctx.mode in ("create", "redesign"):
         parts.append(f"【本轮模式：重新设计】请从零重构整体视觉布局与交互架构，直接覆盖写入上述文件（{files_phrase}）。")
     elif is_branch_integration:
         if ctx.has_modular_src:
@@ -339,7 +305,7 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             "- 请先 `Read` `index.html` 与 `state.js`（需要时 `Glob` 列出 `views/` 与 `modals/`），**仅新建或编辑本轮涉及的 `views/*.js` / `modals/*.js` 并在 `index.html` 注册 `<script src>`**。\n"
             "- **严禁重写或破坏未涉及的其他 `views/*.js` / `modals/*.js` 文件**；若存在 `visual_overrides.js`，请保持其引入不受影响。"
         )
-    elif is_flow and ctx.baseline_version > 0:
+    elif is_assembly and ctx.baseline_version > 0:
         parts.append(
             "【本轮模式：单文件联调增量迭代】先读取已有的 `index.html`，保留现有页面、导航和共享状态，仅按本轮需求修改。"
         )
@@ -698,7 +664,7 @@ class ClaudeCodeCLIRunner(BaseAgentRunner):
         new_session_id: Optional[str] = ctx.session_id if (ctx.session_id and _UUID_RE.match(ctx.session_id)) else None
         result_error_msg: Optional[str] = None
         write_edit_count = 0
-        max_write_edits = None if ctx.page_type == "flow" else (22 if ctx.generation_mode == "multi_screen" else 10)
+        max_write_edits = None if (ctx.run_kind == "assembly" or ctx.page_type == "flow") else (22 if ctx.generation_mode == "multi_screen" else 10)
         early_converged = False
         confirm_edits = _is_v0_static_reconstruction(ctx)
         pending_edits: set[str] = set()

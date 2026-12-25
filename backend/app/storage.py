@@ -8,6 +8,7 @@ import re
 import shutil
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Iterable, Literal, Optional
 
@@ -934,6 +935,152 @@ def clean_flow_entry(directory: Path) -> None:
     cleaned, count = _SINGLE_PAGE_RUNTIME.subn("", html)
     if count:
         atomic_write_text(entry, cleaned)
+
+
+def _snapshot_files(root: Path):
+    for path in root.rglob("*"):
+        relative = path.relative_to(root)
+        if any(part.startswith(".") or part == "__pycache__" for part in relative.parts):
+            continue
+        if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+            raise ValueError("装配源文件不允许使用链接")
+        if path.is_file():
+            yield relative.as_posix(), path
+
+
+def _digest_files(files: Iterable[tuple[str, Path]]) -> str:
+    digest = hashlib.sha256()
+    for name, path in sorted(files):
+        digest.update(name.encode("utf-8") + b"\0")
+        with path.open("rb") as stream:
+            digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return digest.hexdigest()
+
+
+def compute_dir_content_digest(root_dir: Path) -> str:
+    return _digest_files(_snapshot_files(root_dir))
+
+
+def _assembly_sources(user: str, project: str, page: str, version: int):
+    src = get_nas_version_src_dir(user, project, version, page)
+    if (src / "index.html").is_file():
+        kind, files = "modular_src", dict(_snapshot_files(src))
+    else:
+        kind, files = "single_html", {"index.html": src.parent / "index.html"}
+    overrides = src.parent / "visual_overrides.js"
+    if overrides.is_file():
+        files.setdefault(overrides.name, overrides)
+    for path in files.values():
+        _assert_within(src.parent, path)
+    return kind, files
+
+
+def _assembly_root(user: str, project: str) -> Path:
+    base = get_nas_project_versions_dir(user, project).parent
+    return _assert_within(base, base / "assembly_snapshots")
+
+
+def _snapshot_segment(value: str) -> str:
+    if value.startswith(".") or value.endswith("."):
+        raise ValueError("非法快照路径")
+    return _assert_safe_segment(value, "assembly")
+
+
+def freeze_assembly_source_snapshots(
+    user_ldap: str, project_id: str, session_id: str, source_pages: list[dict],
+) -> tuple[list[dict], str]:
+    """The caller supplies version_id and referenced_hashes from ProjectVersion."""
+    root = _assembly_root(user_ldap, project_id)
+    session = _assert_within(root, root / _snapshot_segment(session_id))
+    session.mkdir(parents=True, exist_ok=True)
+    snapshots = []
+    slugs = set()
+    for idx, source in enumerate(source_pages, 1):
+        instance = _snapshot_segment(source.get("source_instance_id") or uuid.uuid4().hex)
+        name = source.get("name") or f"页面 {idx}"
+        base = _snapshot_segment(source.get("slug") or slugify_page_name(name))
+        slug = base
+        suffix = 2
+        while slug.lower() in slugs:
+            slug = f"{base}_{suffix}"
+            suffix += 1
+        slugs.add(slug.lower())
+        version = int(source["version_num"])
+        kind, files = _assembly_sources(user_ldap, project_id, source["page_id"], version)
+        target = session / instance
+        with tempfile.TemporaryDirectory(dir=session, prefix=".freeze-") as temp:
+            stage = Path(temp)
+            for relative, path in files.items():
+                dest = stage / relative
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, dest)
+            refs = source.get("referenced_hashes") or []
+            if isinstance(refs, str):
+                refs = json.loads(refs)
+            hashes = sorted(set(refs).union(scan_asset_hashes_in_dir(stage)))
+            for h in hashes:
+                if not resolve_project_asset_image_path(user_ldap, project_id, h).is_file():
+                    raise FileNotFoundError(f"装配源页面缺少资产 {h}")
+            digest = compute_dir_content_digest(stage)
+            if target.exists():
+                raise FileExistsError(target)
+            stage.rename(target)
+        snapshots.append({
+            "source_instance_id": instance, "page_id": source["page_id"], "name": name,
+            "slug": slug, "version_num": version, "version_id": source.get("version_id"),
+            "source_kind": kind, "snapshot_dir": str(target),
+            "content_digest": digest, "asset_hashes": hashes,
+        })
+    context = [{k: v for k, v in sp.items() if k != "snapshot_dir"} for sp in snapshots]
+    encoded = json.dumps(context, sort_keys=True, separators=(",", ":")).encode()
+    return snapshots, hashlib.sha256(encoded).hexdigest()
+
+
+def check_source_snapshot_drift(
+    user_ldap: str, project_id: str, snapshot: dict, current_version_num: int,
+    current_version_id: Optional[str],
+) -> bool:
+    if not current_version_id or current_version_num != snapshot["version_num"]:
+        return True
+    if snapshot.get("version_id") and current_version_id != snapshot["version_id"]:
+        return True
+    try:
+        kind, files = _assembly_sources(user_ldap, project_id, snapshot["page_id"], current_version_num)
+        return kind != snapshot["source_kind"] or _digest_files(files.items()) != snapshot["content_digest"]
+    except FileNotFoundError:
+        return True
+
+
+def mount_frozen_snapshots_to_workdir(
+    user_ldap: str, project_id: str, target_page_id: str, snapshots: list[dict],
+) -> tuple[list[dict], list[str]]:
+    root = _assembly_root(user_ldap, project_id)
+    work = get_project_workdir(user_ldap, project_id, target_page_id)
+    clean_flow_entry(work)
+    folder = work / ".context" / "source_pages"
+    _assert_within(work, folder)
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    mounted, inherited = [], []
+    for snapshot in snapshots:
+        src = _assert_within(root, Path(snapshot["snapshot_dir"]))
+        if len(src.relative_to(root).parts) != 2 or src.name != snapshot["source_instance_id"]:
+            raise ValueError("快照实例路径不匹配")
+        dest = folder / _snapshot_segment(snapshot["slug"])
+        dest.mkdir()
+        for relative, path in _snapshot_files(src):
+            (dest / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, dest / relative)
+        if compute_dir_content_digest(dest) != snapshot["content_digest"]:
+            raise ValueError("装配快照内容指纹不匹配")
+        clean_flow_entry(dest)
+        entry = {k: v for k, v in snapshot.items() if k != "snapshot_dir"}
+        entry["root_path"] = dest.relative_to(work).as_posix()
+        entry["files"] = sorted(p.relative_to(work).as_posix() for _, p in _snapshot_files(dest))
+        mounted.append(entry)
+        inherited.extend(snapshot["asset_hashes"])
+    return mounted, list(dict.fromkeys(inherited))
 
 
 def prepare_flow_source_snapshot(

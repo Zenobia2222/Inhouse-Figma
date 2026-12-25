@@ -265,6 +265,7 @@ def _serialize_page(pg: ProjectPage) -> PageOut:
         name=pg.name,
         slug=pg.slug,
         page_type="flow" if pg.page_type == "flow" else "screen",
+        origin_kind=pg.origin_kind or "manual",
         sort_order=pg.sort_order,
         session_id=pg.session_id,
         current_version=pg.current_version,
@@ -470,6 +471,8 @@ def _serialize_run(r: Run, latest_version_map: Optional[dict[str, int]] = None) 
     except Exception:
         src_page_ids = []
     return RunOut(
+        run_kind=r.run_kind or "prototype",
+        assembly_plan_id=r.assembly_plan_id,
         id=r.id,
         project_id=r.project_id,
         page_id=getattr(r, "page_id", None),

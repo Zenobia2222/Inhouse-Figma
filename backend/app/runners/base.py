@@ -54,6 +54,8 @@ class AgentRunContext:
     page_type: Literal["screen", "flow"] = "screen"
     generation_mode: Literal["single_page", "multi_screen"] = "single_page"
     has_modular_src: bool = False
+    run_kind: Literal["prototype", "assembly"] = "prototype"
+    assembly_plan: Optional[dict] = None
     # --- Phase 5: Explicit MasterGo V1 bundle binding (never inferred from filesystem) ---
     mastergo_bundle_id: Optional[str] = None
     prompt_override: Optional[str] = None

@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from app.assembly_contract import build_assembly_prompt_section
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
 
 
@@ -107,12 +108,21 @@ def _build_minimal_codex_prompt(ctx: AgentRunContext, ref_images: Optional[list[
     if manifest_file.exists() or bool((ctx.elements_manifest or {}).get("elements")):
         ctx_facts.append("可用图元清单位于 `.context/elements/manifest.json`。")
 
+    manifest = ctx.elements_manifest or {}
+    source_pages = manifest.get("source_pages") or []
+    is_assembly = ctx.run_kind == "assembly" or ctx.page_type == "flow"
+    if is_assembly and source_pages:
+        ctx_facts.append("只读源页面位于 .context/source_pages/。")
     if ctx_facts:
         lines.append("3. 当前可用上下文路径：\n   - " + "\n   - ".join(ctx_facts))
     else:
         lines.append("3. 当前工作区为干净目录，请直接按需求实现。")
 
     parts: list[str] = ["\n".join(lines)]
+    if is_assembly and (source_pages or ctx.assembly_plan):
+        parts.append(build_assembly_prompt_section(
+            source_pages, manifest.get("inherited_assets") or [], ctx.assembly_plan, ctx.baseline_version
+        ))
     if ctx.pending_revert_note:
         parts.append(f"【基线回退提示】\n{ctx.pending_revert_note}")
     parts.append(f"【用户需求】\n{ctx.prompt}")

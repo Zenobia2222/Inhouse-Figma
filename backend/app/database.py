@@ -148,6 +148,9 @@ async def init_db() -> None:
             await conn.execute(text("PRAGMA journal_mode=WAL;"))
             # Non-destructive lightweight column migrations for existing local dev DBs
             sqlite_migrations = {
+                "project_pages": [
+                    ("origin_kind", "VARCHAR(16) NOT NULL DEFAULT 'manual'"),
+                ],
                 "project_versions": [
                     ("parent_version", "INTEGER NOT NULL DEFAULT 0"),
                     ("page_id", "VARCHAR(40)"),
@@ -165,6 +168,8 @@ async def init_db() -> None:
                     ("element_kind", "VARCHAR(16)"),
                 ],
                 "runs": [
+                    ("run_kind", "VARCHAR(16) NOT NULL DEFAULT 'prototype'"),
+                    ("assembly_plan_id", "VARCHAR(40)"),
                     ("mode", "VARCHAR(24) NOT NULL DEFAULT 'auto'"),
                     ("error_code", "VARCHAR(64)"),
                     ("page_id", "VARCHAR(40)"),
@@ -196,6 +201,7 @@ async def init_db() -> None:
                 for col_name, col_ddl in cols:
                     if col_name not in existing_cols:
                         await conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN {col_name} {col_ddl};"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_runs_assembly_plan_id ON runs (assembly_plan_id);"))
             # Rebuild project_versions if legacy uq_project_version_num constraint exists
             ddl_res = await conn.execute(
                 text("SELECT sql FROM sqlite_master WHERE type='table' AND name='project_versions';")
@@ -242,6 +248,10 @@ async def init_db() -> None:
         else:
             # PostgreSQL non-destructive column migrations (IF NOT EXISTS)
             pg_ddls = [
+                "ALTER TABLE project_pages ADD COLUMN IF NOT EXISTS origin_kind VARCHAR(16) NOT NULL DEFAULT 'manual';",
+                "ALTER TABLE runs ADD COLUMN IF NOT EXISTS run_kind VARCHAR(16) NOT NULL DEFAULT 'prototype';",
+                "ALTER TABLE runs ADD COLUMN IF NOT EXISTS assembly_plan_id VARCHAR(40);",
+                "CREATE INDEX IF NOT EXISTS ix_runs_assembly_plan_id ON runs (assembly_plan_id);",
                 "ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS parent_version INTEGER NOT NULL DEFAULT 0;",
                 "ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",
                 "ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS commit_message VARCHAR(240) NOT NULL DEFAULT '';",

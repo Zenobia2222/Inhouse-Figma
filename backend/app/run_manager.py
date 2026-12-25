@@ -12,7 +12,7 @@ from typing import AsyncIterator, Literal, Optional
 
 import httpx
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, update
+from sqlalchemy import event, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -21,7 +21,7 @@ from app.crypto import decrypt_api_key
 from app.database import async_session_factory
 from app.harness import DEFAULT_FIDELITY_TARGET, DEFAULT_RSI_ROUNDS, MAX_RSI_ROUNDS, clean_gateway_url, parse_harness, resolve_deconstruct
 from app.design_library_routes import get_library_version
-from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
+from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, new_id, utcnow
 from app.mastergo_pipeline import get_nas_mastergo_bundle_dir
 from app.mastergo_preflight import run_mastergo_preflight
 from app.runners import AgentRunContext, get_agent_runner
@@ -31,6 +31,7 @@ from app.schemas import StandardTraceEvent
 from app.storage import (
     atomic_write_text,
     clean_flow_entry,
+    freeze_assembly_source_snapshots,
     clear_workdir_mastergo_context,
     commit_html_to_nas_version,
     commit_workspace_src_to_nas_version,
@@ -39,6 +40,7 @@ from app.storage import (
     get_nas_version_src_dir,
     has_modular_workspace_sources,
     prepare_flow_source_snapshot,
+    mount_frozen_snapshots_to_workdir,
     prepare_run_element_snapshot,
     resolve_project_asset_image_path,
     resolve_reference_design_path,
@@ -181,8 +183,9 @@ class RunEventBus:
 def determine_generation_mode(
     page_type: str,
     has_modular_src: bool,
+    run_kind: str = "prototype",
 ) -> Literal["single_page", "multi_screen"]:
-    return "multi_screen" if page_type == "flow" or has_modular_src else "single_page"
+    return "multi_screen" if run_kind == "assembly" or page_type == "flow" or has_modular_src else "single_page"
 
 
 class ConcurrentRunManager:
@@ -304,6 +307,24 @@ class ConcurrentRunManager:
             self.bus.publish(run_id, {"event": "trace", "data": ev.model_dump()})
             return ev
 
+    async def prepare_assembly_run_in_tx(
+        self, db: AsyncSession, user_ldap: str, project_id: str, page_id: str,
+        assembly_plan_id: str, frozen_snapshots: list[dict], assembly_plan_payload: dict,
+        prompt: str = "",
+    ) -> Run:
+        """Flush the new page and Run together. Outer commit launches it, rollback frees its slot."""
+        if db.in_nested_transaction():
+            raise ValueError("请在外层事务中确认装配")
+        if not frozen_snapshots:
+            raise HTTPException(status_code=400, detail="确认装配需要冻结源页快照。")
+        await db.flush()
+        return await self.start_run(
+            db, user_ldap, project_id, prompt or assembly_plan_payload["title"], [],
+            mode="create", page_id=page_id, auto_match_elements=False, run_kind="assembly",
+            assembly_plan_id=assembly_plan_id, frozen_snapshots=frozen_snapshots,
+            assembly_plan_payload=assembly_plan_payload, _defer_commit=True,
+        )
+
     async def start_run(
         self,
         db: AsyncSession,
@@ -327,6 +348,11 @@ class ConcurrentRunManager:
         source_page_ids: Optional[list[str]] = None,
         mastergo_bundle_id: Optional[str] = None,
         shared_placements: Optional[list[dict]] = None,
+        run_kind: Literal["prototype", "assembly"] = "prototype",
+        assembly_plan_id: Optional[str] = None,
+        frozen_snapshots: Optional[list[dict]] = None,
+        assembly_plan_payload: Optional[dict] = None,
+        _defer_commit: bool = False,
     ) -> Run:
         # 1. Verify project ownership & resolve target ProjectPage
         proj = await db.get(Project, project_id)
@@ -372,6 +398,23 @@ class ConcurrentRunManager:
         else:
             target_page = screen_pages[0] if screen_pages else all_pages[0]
         is_primary_screen = target_page.id == primary_screen_id
+
+        is_assembly = run_kind == "assembly" or target_page.page_type == "flow"
+        if _defer_commit and (
+            target_page.page_type != "screen" or target_page.origin_kind != "assembly"
+            or target_page.current_version != 0 or target_page.baseline_version != 0
+        ):
+            raise HTTPException(status_code=409, detail="确认装配需要新的装配页面。")
+        if target_page.origin_kind == "assembly" and mode == "redesign":
+            raise HTTPException(status_code=409, detail="装配页面不支持从零重构，请增量修改或重新装配。")
+        if run_kind == "assembly":
+            if mastergo_bundle_id or mode == "redesign":
+                raise HTTPException(status_code=400, detail="装配任务不支持 MasterGo 或从零重构。")
+            if mode == "auto":
+                mode = "create"
+            auto_match_elements = False
+        elif frozen_snapshots or assembly_plan_id or assembly_plan_payload:
+            raise HTTPException(status_code=400, detail="仅装配任务可绑定冻结快照和计划。")
 
         clean_mg_bundle_id = (mastergo_bundle_id or "").strip() or None
         mg_bundle: Optional[MasterGoBundle] = None
@@ -485,9 +528,9 @@ class ConcurrentRunManager:
                         {"source": "temp", "image_hash": h, "design_version_id": None, "name": None}
                     )
 
-        if target_page.page_type == "flow" and ordered_raw_refs:
+        if is_assembly and ordered_raw_refs:
             raise HTTPException(status_code=400, detail="联调原型只接受已生成的源页面，请先在单页中使用设计稿。")
-        if target_page.page_type != "flow" and source_page_ids:
+        if not is_assembly and source_page_ids:
             raise HTTPException(status_code=400, detail="请在「联调原型」中组合源页面。")
 
         reference_image_hash = ordered_raw_refs[0]["image_hash"] if ordered_raw_refs else None
@@ -575,7 +618,10 @@ class ConcurrentRunManager:
         # Validate flow source_page_ids if provided
         clean_source_page_ids: list[str] = []
         source_page_specs: list[dict] = []
-        if target_page.page_type == "flow" and source_page_ids:
+        if frozen_snapshots:
+            # Frozen instances remain valid even after the original page has been deleted.
+            clean_source_page_ids = [sp["page_id"] for sp in frozen_snapshots]
+        elif is_assembly and source_page_ids:
             by_pid = {pg.id: pg for pg in screen_pages}
             seen_sp: set[str] = set()
             for sp_id in source_page_ids:
@@ -617,7 +663,7 @@ class ConcurrentRunManager:
             resolved_api_key = settings.llm_api_key
 
         # 3. Validate effective base_version (already computed above)
-        if target_page.page_type == "flow" and not build_baseline and not source_page_specs:
+        if is_assembly and not build_baseline and not clean_source_page_ids:
             raise HTTPException(status_code=400, detail="首次联调请至少选择一个已生成版本的单页。")
         if effective_baseline > 0:
             ver_check = await db.execute(
@@ -787,7 +833,7 @@ class ConcurrentRunManager:
             for idx, tc in enumerate(target_components or [], start=1)
         ]
         persisted_snapshots = all_snapshots + target_snapshots
-        if resolved_reference_images and target_page.page_type != "flow":
+        if resolved_reference_images and not is_assembly:
             ref_snaps = []
             for r_info in resolved_reference_images:
                 rh = r_info["image_hash"]
@@ -819,6 +865,9 @@ class ConcurrentRunManager:
 
         # 5. ATOMIC compare-and-swap page mutex lock FIRST so duplicate clicks never burn global slots
         run = Run(
+            id=new_id("run"),
+            run_kind=run_kind,
+            assembly_plan_id=assembly_plan_id,
             project_id=project_id,
             page_id=target_page.id,
             user_ldap=user_ldap,
@@ -838,7 +887,7 @@ class ConcurrentRunManager:
             ProjectPage.id == target_page.id,
             ProjectPage.is_running == False,  # noqa: E712
         ]
-        if clean_mg_bundle_id:
+        if clean_mg_bundle_id or _defer_commit:
             lock_conditions.extend(
                 [
                     ProjectPage.page_type == "screen",
@@ -886,26 +935,6 @@ class ConcurrentRunManager:
                 .where(Project.id == project_id)
                 .values(is_running=True, active_run_id=run.id, updated_at=utcnow())
             )
-
-        # 6. Non-blocking global concurrency slot check (AC-22: fast 429 TOO_MANY_REQUESTS)
-        async with self._slot_lock:
-            if self._active_slots >= settings.max_concurrent_runs:
-                await db.rollback()
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail=f"TOO_MANY_REQUESTS: 当前并发请求已达上限（{settings.max_concurrent_runs}），请稍后重试",
-                )
-            self._active_slots += 1
-
-        try:
-            db.add(run)
-            await db.commit()
-            await db.refresh(run)
-        except Exception:
-            await db.rollback()
-            async with self._slot_lock:
-                self._active_slots = max(0, self._active_slots - 1)
-            raise
 
         # Prepare runtime snapshot parameters: per-user BYOK settings override root .env defaults
         configured_engine = settings.protoforge_runner_engine
@@ -980,52 +1009,120 @@ class ConcurrentRunManager:
             )
 
         _ = profile_id
-        task = asyncio.create_task(
-            self._execute_run_background(
-                run_id=run.id,
-                project_id=project_id,
-                user_ldap=user_ldap,
-                prompt=run.prompt,
-                page_id=target_page.id,
-                page_type=target_page.page_type,
-                is_primary_screen=is_primary_screen,
-                source_page_specs=source_page_specs,
-                baseline_version=effective_baseline,
-                build_baseline_version=build_baseline,
-                session_id=target_page.session_id,
-                pending_revert_note=revert_note,
-                elem_dicts=elem_dicts,
-                reference_image_hash=reference_image_hash,
-                reference_images=resolved_reference_images,
-                engine_type=engine_type,
-                protocol=protocol,
-                model_name=model_name,
-                gateway_url=gateway_url,
-                api_key=resolved_api_key,
-                allowed_tools=allowed_tools,
-                supports_vision=supports_vision,
-                max_tokens=max_tokens,
-                timeout_seconds=timeout_seconds,
-                temperature=temperature,
-                mode=mode,
-                viewport_width=viewport_width,
-                viewport_height=viewport_height,
-                profile_id="",
-                plugin_dir=None,
-                profile_skill_prompt="",
-                harness_opts=harness_opts,
-                target_components=list(target_components or []),
-                mastergo_bundle_id=clean_mg_bundle_id,
-                v0_rsi_max_rounds=harness.gen_v0_rsi_max_rounds,
-                v0_rsi_target_score=harness.gen_v0_rsi_target_score,
-                critic_gateway_url=critic_gateway,
-                critic_api_key=critic_key,
-                critic_model=critic_model,
-            ),
-            name=f"proto-run-{run.id}",
+        params = dict(
+            run_kind=run_kind,
+            frozen_snapshots=frozen_snapshots,
+            assembly_plan_payload=assembly_plan_payload,
+            run_id=run.id,
+            project_id=project_id,
+            user_ldap=user_ldap,
+            prompt=run.prompt,
+            page_id=target_page.id,
+            page_type=target_page.page_type,
+            is_primary_screen=is_primary_screen,
+            source_page_specs=source_page_specs,
+            baseline_version=effective_baseline,
+            build_baseline_version=build_baseline,
+            session_id=target_page.session_id,
+            pending_revert_note=revert_note,
+            elem_dicts=elem_dicts,
+            reference_image_hash=reference_image_hash,
+            reference_images=resolved_reference_images,
+            engine_type=engine_type,
+            protocol=protocol,
+            model_name=model_name,
+            gateway_url=gateway_url,
+            api_key=resolved_api_key,
+            allowed_tools=allowed_tools,
+            supports_vision=supports_vision,
+            max_tokens=max_tokens,
+            timeout_seconds=timeout_seconds,
+            temperature=temperature,
+            mode=mode,
+            viewport_width=viewport_width,
+            viewport_height=viewport_height,
+            profile_id="",
+            plugin_dir=None,
+            profile_skill_prompt="",
+            harness_opts=harness_opts,
+            target_components=list(target_components or []),
+            mastergo_bundle_id=clean_mg_bundle_id,
+            v0_rsi_max_rounds=harness.gen_v0_rsi_max_rounds,
+            v0_rsi_target_score=harness.gen_v0_rsi_target_score,
+            critic_gateway_url=critic_gateway,
+            critic_api_key=critic_key,
+            critic_model=critic_model,
         )
-        self._tasks[run.id] = task
+
+        # 6. Non-blocking global concurrency slot check (AC-22: fast 429 TOO_MANY_REQUESTS)
+        async with self._slot_lock:
+            if self._active_slots >= settings.max_concurrent_runs:
+                await db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=f"TOO_MANY_REQUESTS: 当前并发请求已达上限（{settings.max_concurrent_runs}），请稍后重试",
+                )
+            self._active_slots += 1
+
+        try:
+            if run_kind == "assembly" and source_page_specs:
+                # Direct internal callers may select live IDs. Bind those before dispatch too.
+                for spec in source_page_specs:
+                    version = await db.scalar(select(ProjectVersion).where(
+                        ProjectVersion.page_id == spec["page_id"],
+                        ProjectVersion.version_num == spec["version_num"],
+                    ))
+                    if version is None:
+                        raise HTTPException(status_code=409, detail="装配源版本已删除，请刷新选择。")
+                    spec.update(version_id=version.id, referenced_hashes=version.referenced_hashes)
+                params["frozen_snapshots"], _ = await asyncio.to_thread(
+                    freeze_assembly_source_snapshots, user_ldap, project_id, run.id, source_page_specs
+                )
+            db.add(run)
+            await db.flush()
+        except BaseException:
+            self._active_slots -= 1
+            await db.rollback()
+            raise
+
+        if _defer_commit:
+            self._launch_after_commit(db, params)
+        else:
+            try:
+                await db.commit()
+            except BaseException:
+                self._active_slots -= 1
+                await db.rollback()
+                raise
+            self.launch_prepared_run(params)
         return run
+
+    def _launch_after_commit(self, db: AsyncSession, params: dict) -> None:
+        session = db.sync_session
+        transaction = session.get_transaction()
+        launched = False
+
+        def committed(session):
+            nonlocal launched
+            if not session.in_nested_transaction():
+                self.launch_prepared_run(params)
+                launched = True
+
+        def ended(session, ended_transaction):
+            if ended_transaction is transaction:
+                event.remove(session, "after_commit", committed)
+                if not launched:
+                    self._active_slots -= 1
+                params.clear()
+
+        event.listen(session, "after_commit", committed)
+        event.listen(session, "after_transaction_end", ended)
+
+    def launch_prepared_run(self, params: dict) -> None:
+        run_id = params["run_id"]
+        self._tasks[run_id] = asyncio.create_task(
+            self._execute_run_background(**params), name=f"proto-run-{run_id}"
+        )
 
     async def cancel_run(self, db: AsyncSession, user_ldap: str, run_id: str) -> bool:
         run = await db.get(Run, run_id)
@@ -1073,6 +1170,9 @@ class ConcurrentRunManager:
         page_type: str = "screen",
         is_primary_screen: bool = True,
         source_page_specs: Optional[list[dict]] = None,
+        run_kind: Literal["prototype", "assembly"] = "prototype",
+        frozen_snapshots: Optional[list[dict]] = None,
+        assembly_plan_payload: Optional[dict] = None,
         mastergo_bundle_id: Optional[str] = None,
         v0_rsi_max_rounds: int = DEFAULT_RSI_ROUNDS,
         v0_rsi_target_score: int = DEFAULT_FIDELITY_TARGET,
@@ -1117,7 +1217,12 @@ class ConcurrentRunManager:
             workdir = sync_baseline_to_workdir(user_ldap, project_id, build_baseline, page_id=page_id)
             mounted_source_pages: list[dict] = []
             inherited_asset_hashes: list[str] = []
-            if page_type == "flow" and page_id:
+            is_assembly = run_kind == "assembly" or page_type == "flow"
+            if frozen_snapshots and page_id:
+                mounted_source_pages, inherited_asset_hashes = mount_frozen_snapshots_to_workdir(
+                    user_ldap, project_id, page_id, frozen_snapshots
+                )
+            elif is_assembly and page_id:
                 mounted_source_pages, inherited_asset_hashes = prepare_flow_source_snapshot(
                     user_ldap, project_id, page_id, source_page_specs or []
                 )
@@ -1141,7 +1246,7 @@ class ConcurrentRunManager:
             user_home_dir.mkdir(parents=True, exist_ok=True)
 
             modular_src_present = has_modular_workspace_sources(workdir)
-            generation_mode = determine_generation_mode(page_type, modular_src_present)
+            generation_mode = determine_generation_mode(page_type, modular_src_present, run_kind)
 
             ctx = AgentRunContext(
                 run_id=run_id,
@@ -1172,6 +1277,8 @@ class ConcurrentRunManager:
                 user_home_dir=user_home_dir,
                 target_components=list(target_components or []),
                 page_id=page_id or "",
+                run_kind=run_kind,
+                assembly_plan=assembly_plan_payload,
                 page_type="flow" if page_type == "flow" else "screen",
                 generation_mode=generation_mode,
                 has_modular_src=modular_src_present,
@@ -1236,7 +1343,7 @@ class ConcurrentRunManager:
                     error_code = "ARTIFACT_INVALID"
                     raise ValueError("HTML 校验未通过：工作区未产出 index.html 文件，已自动保留上一版本。")
 
-                if page_type == "flow":
+                if is_assembly:
                     clean_flow_entry(workdir)
                 raw_html = index_file.read_text(encoding="utf-8", errors="replace")
                 bundled_html, bundled_files = bundle_local_workspace_html(raw_html, workdir)

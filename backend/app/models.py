@@ -75,6 +75,7 @@ class ProjectPage(Base):
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     slug: Mapped[str] = mapped_column(String(64), default="page", nullable=False)
+    origin_kind: Mapped[str] = mapped_column(String(16), default="manual", nullable=False)
     page_type: Mapped[str] = mapped_column(String(16), default="screen", nullable=False)  # screen | flow
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     session_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
@@ -171,6 +172,8 @@ class Run(Base):
     mode: Mapped[str] = mapped_column(String(24), default="auto", nullable=False)
     element_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # JSON array of IDs
     element_snapshots_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # Frozen display info
+    run_kind: Mapped[str] = mapped_column(String(16), default="prototype", nullable=False)
+    assembly_plan_id: Mapped[Optional[str]] = mapped_column(String(40), nullable=True, index=True)
     source_page_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # Flow assembly source pages
     mastergo_bundle_id: Mapped[Optional[str]] = mapped_column(String(48), nullable=True, index=True)
     viewport_width: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -439,3 +442,52 @@ class DesignAssetVersion(Base):
     mastergo_url: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AssemblySession(Base):
+    __tablename__ = "assembly_sessions"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("asm"))
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    workbench_page_id: Mapped[str] = mapped_column(ForeignKey("project_pages.id", ondelete="CASCADE"), index=True)
+    owner_ldap: Mapped[str] = mapped_column(String(64), index=True)
+    status: Mapped[str] = mapped_column(String(24), default="draft")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    source_snapshots_json: Mapped[str] = mapped_column(Text, default="[]")
+    context_fingerprint: Mapped[str] = mapped_column(String(64), default="")
+    active_turn_id: Mapped[Optional[str]] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class AssemblyMessage(Base):
+    __tablename__ = "assembly_messages"
+    __table_args__ = (UniqueConstraint("session_id", "seq", name="uq_assembly_msg_seq"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("amsg"))
+    session_id: Mapped[str] = mapped_column(ForeignKey("assembly_sessions.id", ondelete="CASCADE"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    role: Mapped[str] = mapped_column(String(16))
+    content: Mapped[str] = mapped_column(Text, default="")
+    references_json: Mapped[str] = mapped_column(Text, default="[]")
+    tool_trace_json: Mapped[str] = mapped_column(Text, default="[]")
+    plan_id: Mapped[Optional[str]] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(24), default="completed")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AssemblyPlan(Base):
+    __tablename__ = "assembly_plans"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("apl"))
+    session_id: Mapped[str] = mapped_column(ForeignKey("assembly_sessions.id", ondelete="CASCADE"), index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    source_snapshots_json: Mapped[str] = mapped_column(Text, default="[]")
+    plan_json: Mapped[str] = mapped_column(Text, default="{}")
+    plan_hash: Mapped[str] = mapped_column(String(64), default="")
+    status: Mapped[str] = mapped_column(String(24), default="ready")
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(80), unique=True)
+    confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    target_page_id: Mapped[Optional[str]] = mapped_column(String(40))
+    run_id: Mapped[Optional[str]] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
