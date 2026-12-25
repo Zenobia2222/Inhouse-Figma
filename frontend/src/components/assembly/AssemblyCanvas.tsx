@@ -169,17 +169,22 @@ export const AssemblyCanvas: React.FC<AssemblyCanvasProps> = ({
         return
       }
 
-      if (data.type === 've_pick_for_chat' && data.pf_id) {
+      if (data.type === 've_pick_element' && data.pf_id) {
+        const displayLabel = String(
+          data.label || data.text || data.component_name || data.tag || data.pf_id,
+        ).trim().slice(0, 60)
         onPickElement({
           source_instance_id: focusedSnapshot.source_instance_id,
           page_id: focusedSnapshot.page_id,
           page_name: focusedSnapshot.name,
           version_num: focusedSnapshot.version_num,
           pf_id: String(data.pf_id),
-          component_name: String(data.component_name || data.text_preview || data.tag || data.pf_id).slice(0, 60),
-          text_hint: data.text_preview ? String(data.text_preview).slice(0, 60) : undefined,
+          component_name: displayLabel,
+          text_hint: data.text ? String(data.text).slice(0, 60) : undefined,
           role: data.role ? String(data.role) : undefined,
         })
+      } else if (data.type === 've_pick_escape') {
+        setPickActive(false)
       }
     }
     window.addEventListener('message', onMessage)
@@ -395,6 +400,14 @@ export const AssemblyCanvas: React.FC<AssemblyCanvasProps> = ({
               title={`装配源页预览 - ${focusedSnapshot.name}`}
               sandbox="allow-scripts allow-forms"
               srcDoc={instrumentedHtml}
+              onLoad={() => {
+                const win = iframeRef.current?.contentWindow
+                if (win) {
+                  win.postMessage({ channel: frameChannel, type: 've_set_present_mode', enabled: false }, '*')
+                  win.postMessage({ channel: frameChannel, type: 've_set_mode', enabled: false }, '*')
+                  win.postMessage({ channel: frameChannel, type: 've_set_pick_mode', enabled: pickActive }, '*')
+                }
+              }}
               style={{
                 width: `${viewport.width}px`,
                 height: `${viewport.height}px`,

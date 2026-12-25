@@ -1,4 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
+import ReactMarkdown from 'react-markdown'
+import rehypeSanitize from 'rehype-sanitize'
+import remarkGfm from 'remark-gfm'
 import {
   ChevronDown,
   ChevronRight,
@@ -216,16 +219,25 @@ export const AssemblyChatPane: React.FC<AssemblyChatPaneProps> = ({
                       </div>
                     )}
 
-                    {/* Assistant Text */}
+                    {/* Assistant Text (Markdown rendered) */}
                     <div
-                      className="rounded-xl border px-3 py-2.5 text-xs leading-relaxed whitespace-pre-wrap"
+                      className="rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed"
                       style={{
                         borderColor: msg.status === 'failed' ? 'var(--pf-danger-text)' : 'var(--pf-border)',
                         backgroundColor: 'var(--pf-bg-elevated)',
                         color: msg.status === 'failed' ? 'var(--pf-danger-text)' : 'var(--pf-text)',
                       }}
                     >
-                      {msg.content || (
+                      {msg.content ? (
+                        <div className="space-y-2 break-words [&_h1]:text-sm [&_h1]:font-semibold [&_h2]:text-[13px] [&_h2]:font-semibold [&_h3]:text-xs [&_h3]:font-semibold [&_h3]:mt-2 [&_p]:leading-relaxed [&_ul]:list-disc [&_ul]:pl-4 [&_ul]:space-y-1 [&_ol]:list-decimal [&_ol]:pl-4 [&_ol]:space-y-1 [&_strong]:font-semibold [&_code]:font-mono [&_code]:text-[11px] [&_code]:px-1 [&_code]:py-0.5 [&_code]:rounded [&_code]:bg-black/5 dark:[&_code]:bg-white/10 [&_pre]:rounded-lg [&_pre]:p-2.5 [&_pre]:overflow-x-auto [&_pre]:text-[11px] [&_pre]:leading-relaxed [&_pre]:bg-black/5 dark:[&_pre]:bg-white/10 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_blockquote]:border-l-2 [&_blockquote]:pl-2.5 [&_blockquote]:opacity-85 [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:px-2 [&_td]:py-1">
+                          <ReactMarkdown
+                            remarkPlugins={[remarkGfm]}
+                            rehypePlugins={[rehypeSanitize]}
+                          >
+                            {msg.content}
+                          </ReactMarkdown>
+                        </div>
+                      ) : (
                         <span className="inline-flex items-center gap-1.5" style={{ color: 'var(--pf-text-muted)' }}>
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           <span>正在只读分析源页源码与交互结构...</span>
