@@ -21,10 +21,6 @@ interface Props {
   mode?: 'manage' | 'pick' | 'deconstruct_pick'
   currentWorkspaceProjectName?: string
   initialUploadFile?: File | null
-  /** Maximum number of references allowed to add in this pick session */
-  maxSelectCount?: number
-  /** Whether current generation mode is full-page V1 / redesign */
-  isFullPageBuild?: boolean
   /** Hashes already attached in the composer (to prevent duplicates) */
   existingHashes?: string[]
   /** Whether current page allows entering deconstruct modal (guards MasterGo & flow) */
@@ -41,8 +37,6 @@ export const DesignLibraryModal: React.FC<Props> = ({
   mode = 'manage',
   currentWorkspaceProjectName,
   initialUploadFile,
-  maxSelectCount = 3,
-  isFullPageBuild = false,
   existingHashes = [],
   canDeconstruct = true,
   onClose,
@@ -503,23 +497,11 @@ export const DesignLibraryModal: React.FC<Props> = ({
       onToast(`「${asset.name}」已在当前对话中，无需重复挂载`, 'info')
       return
     }
-    if (maxSelectCount <= 0) {
-      onToast('当前对话参考图已达上限，请先移除已有参考图', 'error')
-      return
-    }
-    if (stagedPicks.length >= maxSelectCount && maxSelectCount > 1) {
-      onToast(`当前最多还可选择 ${maxSelectCount} 张设计稿`, 'info')
-      return
-    }
     setStagedPicks((prev) => {
       if (prev.some((p) => p.asset.id === asset.id || p.version.image_hash.toLowerCase() === lowerHash)) {
         onToast('已选择相同图片的设计稿', 'info')
         return prev
       }
-      if (maxSelectCount === 1) {
-        return [{ asset, version: latest }]
-      }
-      if (prev.length >= maxSelectCount) return prev
       return [...prev, { asset, version: latest }]
     })
   }
@@ -533,7 +515,7 @@ export const DesignLibraryModal: React.FC<Props> = ({
     // In pick mode, stage or update the chosen version in ordered draft
     const lowerHash = v.image_hash.toLowerCase()
     if (existingHashSet.has(lowerHash)) {
-      onToast(`「${d.name} · v${v.version_num}」已在当前对话中`, 'info')
+      onToast(`「${d.name} v${v.version_num}」已在当前对话中`, 'info')
       return
     }
     setStagedPicks((prev) => {
@@ -543,13 +525,6 @@ export const DesignLibraryModal: React.FC<Props> = ({
       }
       if (prev.some((p) => p.version.image_hash.toLowerCase() === lowerHash)) {
         onToast('已选择相同图片的设计稿', 'info')
-        return prev
-      }
-      if (maxSelectCount === 1) {
-        return [{ asset: d, version: v }]
-      }
-      if (prev.length >= maxSelectCount) {
-        onToast(`当前最多还可选择 ${maxSelectCount} 张设计稿`, 'info')
         return prev
       }
       return [...prev, { asset: d, version: v }]
@@ -596,18 +571,11 @@ export const DesignLibraryModal: React.FC<Props> = ({
                       ? '选择要拆解图元的设计稿'
                       : '团队共享设计稿库'}
                 </h2>
-                {mode === 'pick' && (
-                  <span className="pf-btn-accent-soft px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0">
-                    {isFullPageBuild
-                      ? '首版整页还原 · 限选 1 张'
-                      : `增量分支融入 · 还可再选 ${Math.max(0, maxSelectCount - stagedPicks.length)} 张`}
-                  </span>
-                )}
               </div>
               <p className="text-[11px] truncate" style={{ color: 'var(--pf-text-muted)' }}>
                 {mode === 'pick'
-                  ? '直接点击卡片快速勾选（默认最新版），或点「历史版本」切换指定版本后统一带入对话'
-                  : '团队共享 · 支持直接拖入 PNG 上传 · 版本自动递增（v1 / v2 / v3）且历史引用永不断链'}
+                  ? '点击卡片勾选设计稿，或点「历史版本」切换指定版本后统一带入对话'
+                  : '团队共享，支持直接拖入 PNG 上传，版本自动递增且历史引用不断链'}
               </p>
             </div>
           </div>
@@ -681,7 +649,6 @@ export const DesignLibraryModal: React.FC<Props> = ({
             drawerOpen={drawerOpen}
             stagedAssetIds={stagedPicks.map((p) => p.asset.id)}
             existingHashes={existingHashSet}
-            maxSelectable={maxSelectCount}
             onInspectAsset={(asset) => setActiveAssetId(asset.id)}
             onToggleStageAsset={(asset) => handleToggleStageAsset(asset)}
             onDropUploadFile={(file) => openCreateUpload(file)}
@@ -742,7 +709,7 @@ export const DesignLibraryModal: React.FC<Props> = ({
             <div className="flex items-center gap-2 min-w-0 overflow-x-auto">
               {stagedPicks.length === 0 ? (
                 <span className="text-xs" style={{ color: 'var(--pf-text-muted)' }}>
-                  点击上方设计稿卡片进行勾选（最多 {maxSelectCount} 张）
+                  点击上方设计稿卡片进行勾选
                 </span>
               ) : (
                 stagedPicks.map((item, idx) => (

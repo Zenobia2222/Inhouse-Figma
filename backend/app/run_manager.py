@@ -490,12 +490,6 @@ class ConcurrentRunManager:
         if target_page.page_type != "flow" and source_page_ids:
             raise HTTPException(status_code=400, detail="请在「联调原型」中组合源页面。")
 
-        max_refs = 1 if build_baseline == 0 else 3
-        if not clean_mg_bundle_id and len(ordered_raw_refs) > max_refs:
-            if build_baseline == 0:
-                raise HTTPException(status_code=400, detail="首版整页重建或从零重构每次最多只能使用 1 张设计稿，请移除多余参考图。")
-            raise HTTPException(status_code=400, detail="增量分支迭代每次最多支持挂载 3 张参考设计稿。")
-
         reference_image_hash = ordered_raw_refs[0]["image_hash"] if ordered_raw_refs else None
         if shared_placements and not reference_image_hash:
             raise HTTPException(status_code=400, detail="共享图元位置必须关联单页设计稿")

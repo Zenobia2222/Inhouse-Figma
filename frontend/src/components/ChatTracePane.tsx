@@ -118,7 +118,6 @@ interface ChatTracePaneProps {
   referenceDesigns?: AttachedReferenceDesign[]
   genMode?: 'revise' | 'redesign'
   onGenModeChange?: (mode: 'revise' | 'redesign') => void
-  maxReferences?: number
   isFullPageBuild?: boolean
   uploadingTempRefCount?: number
   onRemoveReferenceDesign?: (key: string) => void
@@ -184,8 +183,6 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   referenceDesigns = [],
   genMode: controlledGenMode,
   onGenModeChange,
-  maxReferences,
-  isFullPageBuild: controlledIsFullPageBuild,
   uploadingTempRefCount = 0,
   onRemoveReferenceDesign,
   onOpenDesignLibraryPick,
@@ -271,8 +268,6 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
     if (!onGenModeChange) setInternalGenMode('revise')
   }, [project?.id, activePage?.id, hasExistingVersion, onGenModeChange])
 
-  const effectiveIsFullPageBuild = controlledIsFullPageBuild ?? (!hasExistingVersion || genMode === 'redesign')
-  const effectiveMaxRefs = maxReferences ?? (effectiveIsFullPageBuild ? 1 : 3)
   const isUploadingAnyRef = uploadingTempRef || uploadingTempRefCount > 0
 
   useEffect(() => {
@@ -1041,24 +1036,6 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
               )}
               {referenceDesigns.length > 0 ? (
                 <div className="w-full space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
-                    <span
-                      className="px-2 py-0.5 rounded-full font-medium border inline-flex items-center gap-1"
-                      style={{
-                        backgroundColor: 'var(--pf-bg-subtle)',
-                        borderColor: 'var(--pf-border)',
-                        color: 'var(--pf-text-secondary)',
-                      }}
-                    >
-                      {effectiveIsFullPageBuild
-                        ? `首版整页还原 (${referenceDesigns.length}/${effectiveMaxRefs})`
-                        : `增量分支融入 (${referenceDesigns.length}/${effectiveMaxRefs}) · 保留现有页面与视口`}
-                    </span>
-                    {refShiftNotice && (
-                      <span style={{ color: 'var(--pf-warn-text)' }}>剩余参考图序号已顺移</span>
-                    )}
-                  </div>
-
                   {/* Visual-first thumbnail cards */}
                   <div className="flex flex-wrap gap-2">
                     {referenceDesigns.map((rd, idx) => (
@@ -1075,7 +1052,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                           onClick={() =>
                             setZoomedRefDesign({
                               url: rd.image_url,
-                              title: `图 ${idx + 1} · ${rd.name}${rd.design_version_num ? ` (v${rd.design_version_num})` : ''}`,
+                              title: `图 ${idx + 1} ${rd.name}${rd.design_version_num ? ` (v${rd.design_version_num})` : ''}`,
                             })
                           }
                           title="点击放大查看参考图"
@@ -1134,37 +1111,10 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                       </div>
                     ))}
                   </div>
-
-                  {/* Contextual Prompt Guidance Chips for V2+ incremental branch integration */}
-                  {!effectiveIsFullPageBuild && !isFlowPage && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      <span className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>
-                        快捷描述：
-                      </span>
-                      {[
-                        referenceDesigns.length > 1
-                          ? '点击当前页面按钮后弹出「图 1」，确认后进入「图 2」'
-                          : '点击当前页面指定按钮后，以弹窗/抽屉形式展示「图 1」',
-                        '保留现有主界面和交互逻辑，新增入口切换到「图 1」并返回',
-                      ].map((chip) => (
-                        <button
-                          key={chip}
-                          type="button"
-                          onClick={() => {
-                            const sep = promptDraft.trim() ? '\n' : ''
-                            onPromptDraftChange((promptDraft + sep + chip).slice(0, 5000))
-                          }}
-                          className="px-2 py-0.5 rounded-full text-[10px] border transition hover:border-[var(--pf-accent)] cursor-pointer"
-                          style={{
-                            backgroundColor: 'var(--pf-bg-subtle)',
-                            borderColor: 'var(--pf-border)',
-                            color: 'var(--pf-text-secondary)',
-                          }}
-                        >
-                          + {chip}
-                        </button>
-                      ))}
-                    </div>
+                  {refShiftNotice && (
+                    <span className="text-[10px]" style={{ color: 'var(--pf-warn-text)' }}>
+                      剩余参考图序号已顺移
+                    </span>
                   )}
                 </div>
               ) : referenceImageUrl ? (
@@ -1743,7 +1693,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                           ? '联调页不支持挂载参考设计稿'
                           : activeMasterGoBundle
                             ? '已绑定 MasterGo 快照，如需混用请先点击 × 解除绑定'
-                            : '从团队设计稿库选择或临时上传参考图（V1 限 1 张，V2+ 最多 3 张）'
+                            : '从团队设计稿库选择或临时上传参考图'
                       }
                       className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
                     >

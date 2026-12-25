@@ -15,7 +15,6 @@ interface DesignGalleryGridProps {
   stagedAssetIds: string[]
   /** Already attached hashes in the current chat composer */
   existingHashes: Set<string>
-  maxSelectable: number
   onInspectAsset: (asset: DesignAsset) => void
   onToggleStageAsset: (asset: DesignAsset) => void
   onDropUploadFile: (file: File) => void
@@ -32,7 +31,6 @@ export const DesignGalleryGrid: React.FC<DesignGalleryGridProps> = ({
   drawerOpen,
   stagedAssetIds,
   existingHashes,
-  maxSelectable,
   onInspectAsset,
   onToggleStageAsset,
   onDropUploadFile,
@@ -198,7 +196,7 @@ export const DesignGalleryGrid: React.FC<DesignGalleryGridProps> = ({
                           style={{ backgroundColor: 'var(--pf-accent)' }}
                         >
                           <Check className="w-3 h-3" />
-                          {maxSelectable > 1 ? `已选 #${stageIndex + 1}` : '已选'}
+                          已选 #{stageIndex + 1}
                         </span>
                       ) : (
                         <span className="w-5 h-5 rounded-full border border-white/60 bg-black/35 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white text-[10px]">

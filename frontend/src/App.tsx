@@ -842,26 +842,11 @@ export default function App() {
   const effectiveBaseVer = selectedVersion ?? activePage?.baseline_version ?? 0
   const hasExistingPageVersion = Boolean(activePage ? activePage.current_version > 0 : activeProject && activeProject.current_version > 0)
   const isFullPageBuild = !hasExistingPageVersion || genMode === 'redesign' || effectiveBaseVer === 0
-  const maxReferences = isFullPageBuild ? 1 : 3
   const canAttachDesign = Boolean(activePage && activePage.page_type !== 'flow' && !activeMasterGoBundle)
   const canAttachDesignRef = useRef(canAttachDesign)
   canAttachDesignRef.current = canAttachDesign
-  const maxReferencesRef = useRef(maxReferences)
-  maxReferencesRef.current = maxReferences
 
   const handleGenModeChange = (nextMode: 'revise' | 'redesign') => {
-    if (nextMode === 'redesign' && referenceDesignsRef.current.length > 1) {
-      if (!window.confirm('切换到「从零重构并替换 V1」仅支持 1 张设计稿，确定仅保留第 1 张并移除其余参考图吗？')) {
-        return
-      }
-      const [first, ...rest] = referenceDesignsRef.current
-      for (const rd of rest) {
-        if ((rd.privateAssets?.length || 0) > 0 || (rd.sharedElements?.length || 0) > 0) {
-          removeReferenceDesignCascade(rd, [first])
-        }
-      }
-      setReferenceDesigns([first])
-    }
     setGenMode(nextMode)
   }
 
@@ -937,7 +922,6 @@ export default function App() {
       return false
     }
     const current = referenceDesignsRef.current
-    const limit = maxReferencesRef.current
 
     // Deduplicate against current list and within batch (aligns with backend M5 422)
     const seenHashes = new Set(current.map((rd) => rd.image_hash.toLowerCase()))
@@ -958,39 +942,7 @@ export default function App() {
       return false
     }
 
-    if (limit === 1) {
-      const nextOne = filtered[0]
-      if (current.length >= 1) {
-        if (
-          !window.confirm(
-            genMode === 'redesign'
-              ? '当前为「从零重构并替换 V1」（仅支持 1 张设计稿），确定替换为新设计稿吗？'
-              : '当前页面为空页（首版整页还原仅支持 1 张设计稿），确定替换为新设计稿吗？',
-          )
-        ) {
-          return false
-        }
-        for (const old of current) {
-          if ((old.privateAssets?.length || 0) > 0 || (old.sharedElements?.length || 0) > 0) {
-            removeReferenceDesignCascade(old, [])
-          }
-        }
-      }
-      referenceDesignsRef.current = [nextOne]
-      setReferenceDesigns([nextOne])
-      return true
-    }
-
-    const available = limit - current.length
-    if (available <= 0) {
-      toast(`单次迭代最多支持挂载 ${limit} 张参考设计稿，请先移除已有设计稿`, 'error')
-      return false
-    }
-    const toAppend = filtered.slice(0, available)
-    if (filtered.length > available) {
-      toast(`单次迭代最多 ${limit} 张，已按顺序挂载前 ${toAppend.length} 张`, 'info')
-    }
-    const merged = [...current, ...toAppend]
+    const merged = [...current, ...filtered]
     referenceDesignsRef.current = merged
     setReferenceDesigns(merged)
     return true
@@ -1007,11 +959,6 @@ export default function App() {
     }
     if (activeMasterGoBundle) {
       toast('当前已绑定 MasterGo 快照，请先解除绑定再上传参考设计稿', 'error')
-      return
-    }
-    const limit = maxReferencesRef.current
-    if (limit > 1 && referenceDesignsRef.current.length >= limit) {
-      toast(`单次迭代最多支持挂载 ${limit} 张参考设计稿，请先移除已有设计稿`, 'error')
       return
     }
     const sessionAtStart = pageSessionRef.current
@@ -1152,15 +1099,6 @@ export default function App() {
                 ]
               : [])
           : referenceDesigns
-      if (!isFlow && !activeMasterGoBundle && isFullPageBuild && effectiveRefs.length > 1) {
-        toast(
-          mode === 'redesign'
-            ? '整页重设计最多支持 1 张参考设计稿，请先移除多余参考图后再试'
-            : '首版整页还原最多支持 1 张参考设计稿，请先移除多余参考图后再试',
-          'error',
-        )
-        return
-      }
       const isMasterGo = Boolean(activeMasterGoBundle && !isFlow)
       const usePngCanvas =
         !isFlow && !isMasterGo && isFullPageBuild && Boolean(effectiveRefs.length || effectivePrivate.length)
@@ -1703,7 +1641,6 @@ export default function App() {
                   referenceDesigns={referenceDesigns}
                   genMode={genMode}
                   onGenModeChange={handleGenModeChange}
-                  maxReferences={maxReferences}
                   isFullPageBuild={isFullPageBuild}
                   uploadingTempRefCount={uploadingTempRefCount}
                   onRemoveReferenceDesign={handleRemoveReferenceDesign}
@@ -1941,8 +1878,6 @@ export default function App() {
         mode={designLibraryMode}
         currentWorkspaceProjectName={activeProject?.name}
         initialUploadFile={designLibraryUploadFile}
-        maxSelectCount={isFullPageBuild ? 1 : Math.max(0, maxReferences - referenceDesigns.length)}
-        isFullPageBuild={isFullPageBuild}
         existingHashes={referenceDesigns.map((rd) => rd.image_hash)}
         canDeconstruct={canAttachDesign}
         onClose={() => {
@@ -2010,7 +1945,6 @@ export default function App() {
           }
           const isLibrary = Boolean(designVersionId)
           const current = referenceDesignsRef.current
-          const limit = maxReferencesRef.current
           const existingIdx = current.findIndex((rd) =>
             isLibrary
               ? rd.design_version_id === designVersionId || rd.image_hash.toLowerCase() === referenceImageHash.toLowerCase()
@@ -2042,12 +1976,6 @@ export default function App() {
           if (existingIdx >= 0) {
             replacedOld = [current[existingIdx]]
             nextRefs = current.map((rd, idx) => (idx === existingIdx ? newEntry : rd))
-          } else if (limit === 1 && current.length >= 1) {
-            if (!window.confirm('当前模式仅支持 1 张设计稿，确定替换为本次拆解的设计稿吗？')) {
-              return
-            }
-            replacedOld = [...current]
-            nextRefs = [newEntry]
           } else if (hasExistingDeconstruct && (privateAssets.length > 0 || sharedPlacements.length > 0)) {
             // M4 guard: avoid mixing deconstructed crops from multiple designs
             if (!window.confirm('当前已带入另一张设计稿的拆解图元，确定替换为本次拆解的设计稿吗？')) {
@@ -2055,9 +1983,6 @@ export default function App() {
             }
             replacedOld = [...current]
             nextRefs = [newEntry]
-          } else if (current.length >= limit) {
-            toast(`单次迭代最多支持挂载 ${limit} 张参考设计稿，请先移除已有设计稿`, 'error')
-            return
           } else {
             nextRefs = [...current, newEntry]
           }

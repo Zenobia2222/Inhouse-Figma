@@ -520,21 +520,7 @@ async def test_redesign_with_png_uses_full_page_build_not_incremental(monkeypatc
         )
         assert imp.status_code in (200, 201), imp.text
 
-        # Passing 2 refs to redesign must be rejected (limit 1)
-        too_many = await client.post(
-            f"/api/pages/{page_id}/runs",
-            json={
-                "prompt": "整页重做",
-                "mode": "redesign",
-                "base_version": 1,
-                "reference_designs": [
-                    {"source": "library", "image_hash": a1["latest_version"]["image_hash"], "design_version_id": a1["latest_version"]["id"], "name": a1["name"]},
-                    {"source": "library", "image_hash": a2["latest_version"]["image_hash"], "design_version_id": a2["latest_version"]["id"], "name": a2["name"]},
-                ],
-            },
-        )
-        assert too_many.status_code == 400
-
+        # Multi-ref redesign is allowed (no 1-ref or 3-ref cap) and stays full-page build
         ok_resp = await client.post(
             f"/api/pages/{page_id}/runs",
             json={
@@ -545,6 +531,7 @@ async def test_redesign_with_png_uses_full_page_build_not_incremental(monkeypatc
                 "viewport_height": 1086,
                 "reference_designs": [
                     {"source": "library", "image_hash": a1["latest_version"]["image_hash"], "design_version_id": a1["latest_version"]["id"], "name": a1["name"]},
+                    {"source": "library", "image_hash": a2["latest_version"]["image_hash"], "design_version_id": a2["latest_version"]["id"], "name": a2["name"]},
                 ],
             },
         )
