@@ -113,6 +113,7 @@ export interface ProjectPage {
   name: string
   slug: string
   page_type: PageType
+  origin_kind?: 'manual' | 'assembly'
   sort_order: number
   session_id: string | null
   current_version: number
@@ -774,3 +775,142 @@ export interface ReferenceUploadOut {
   file_size: number
   name: string
 }
+
+// --- Assembly Workbench (Multi-turn Read-Only Discussion + Confirmed Generation) ---
+export interface AssemblyTargetRef {
+  source_instance_id: string
+  pf_id?: string | null
+  label?: string | null
+}
+
+export interface AssemblyConnection {
+  trigger: AssemblyTargetRef
+  target: AssemblyTargetRef
+  action: string
+  payload: Record<string, unknown>
+}
+
+export interface AssemblySharedState {
+  key: string
+  description: string
+  initial_value?: unknown
+}
+
+export interface AssemblyPlanPayload {
+  title: string
+  entry_source: string
+  connections: AssemblyConnection[]
+  shared_state: AssemblySharedState[]
+  shell_strategy: string
+  assumptions: string[]
+}
+
+export interface AssemblySourceSnapshot {
+  source_instance_id: string
+  page_id: string
+  name: string
+  slug: string
+  version_num: number
+  version_id?: string | null
+  source_kind: 'modular_src' | 'single_html'
+  content_digest: string
+  asset_hashes: string[]
+  upstream_changed?: boolean
+}
+
+export interface AssemblyPlanOut {
+  id: string
+  session_id: string
+  revision: number
+  status: 'ready' | 'stale' | 'superseded' | 'confirmed'
+  plan: AssemblyPlanPayload
+  plan_hash: string
+  source_snapshots: AssemblySourceSnapshot[]
+  target_page_id: string | null
+  run_id: string | null
+  confirmed_at: string | null
+  created_at: string
+}
+
+export interface AssemblyToolTraceItem {
+  name: string
+  summary: string
+  error?: boolean
+}
+
+export interface AssemblyPickedRef {
+  source_instance_id: string
+  page_id: string
+  page_name: string
+  version_num: number
+  pf_id: string
+  component_name: string
+  text_hint?: string
+  role?: string
+}
+
+export interface AssemblyMessageOut {
+  id: string
+  session_id: string
+  seq: number
+  role: 'user' | 'assistant'
+  content: string
+  references: AssemblyPickedRef[]
+  tool_trace: AssemblyToolTraceItem[]
+  status: 'running' | 'completed' | 'failed'
+  plan_id: string | null
+  created_at: string
+}
+
+export interface AssemblySessionOut {
+  id: string
+  project_id: string
+  workbench_page_id: string
+  status: 'draft' | 'discussing' | 'plan_ready' | 'stale' | 'confirmed' | 'archived'
+  revision: number
+  active_turn_id: string | null
+  context_fingerprint: string
+  source_snapshots: AssemblySourceSnapshot[]
+  created_at: string
+  updated_at: string
+}
+
+export interface AssemblyWorkbenchResponse {
+  session: AssemblySessionOut
+  messages: AssemblyMessageOut[]
+  latest_plan: AssemblyPlanOut | null
+  available_sources: ProjectPage[]
+}
+
+export interface AssemblyConfirmOut {
+  page_id: string
+  run_id: string
+  plan_id: string
+  page?: ProjectPage
+  already_confirmed: boolean
+}
+
+export interface AssemblyStreamEvent {
+  session_id: string
+  seq: number
+  type:
+    | 'turn.started'
+    | 'tool.call'
+    | 'assistant.delta'
+    | 'assistant.completed'
+    | 'plan.proposed'
+    | 'plan.invalidated'
+    | 'turn.failed'
+    | 'turn.completed'
+  turn_id?: string
+  name?: string
+  summary?: string
+  error?: string | boolean
+  delta?: string
+  content?: string
+  plan_id?: string | null
+  plan?: AssemblyPlanOut
+  tool_trace?: AssemblyToolTraceItem[]
+  revision?: number
+}
+

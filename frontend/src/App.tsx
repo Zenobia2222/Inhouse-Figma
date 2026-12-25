@@ -3,6 +3,7 @@ import { motion } from 'framer-motion'
 import { GripVertical, Loader2, X } from 'lucide-react'
 import { api, ApiError, subscribeRunStream } from './api'
 import { ApiKeyModal } from './components/ApiKeyModal'
+import { AssemblyWorkbench } from './components/assembly/AssemblyWorkbench'
 import { ChatTracePane } from './components/ChatTracePane'
 import { DesignDeconstructModal } from './components/DesignDeconstructModal'
 import { DesignLibraryModal, type PickedLibraryDesign } from './components/DesignLibraryModal'
@@ -1515,6 +1516,39 @@ export default function App() {
         )}
 
         <main ref={splitContainerRef} className="flex-1 min-w-0 h-full flex relative overflow-hidden">
+          {activeProject && activePage?.page_type === 'flow' ? (
+            <AssemblyWorkbench
+              key={activeProject.id}
+              project={activeProject}
+              viewport={viewport}
+              leftRatio={leftRatio}
+              onStartResizeSplit={() => {
+                draggingRef.current = true
+                document.body.style.cursor = 'col-resize'
+                document.body.style.userSelect = 'none'
+              }}
+              onToast={toast}
+              onOpenPage={(pageId) => setActivePageId(pageId)}
+              onConfirmedNewPage={async (res) => {
+                try {
+                  const freshProj = await api.getProject(activeProject.id)
+                  setProjects((prev) => prev.map((p) => (p.id === freshProj.id ? freshProj : p)))
+                } catch {
+                  if (res.page) {
+                    setProjects((prev) =>
+                      prev.map((p) =>
+                        p.id === activeProject.id && !p.pages.some((pg) => pg.id === res.page_id)
+                          ? { ...p, pages: [...p.pages, res.page!] }
+                          : p,
+                      ),
+                    )
+                  }
+                }
+                setActivePageId(res.page_id)
+              }}
+            />
+          ) : (
+            <>
           <div style={showRightChat ? { width: `${leftRatio}%` } : undefined} className={`h-full min-w-0 ${showRightChat ? '' : 'flex-1 w-full'}`}>
             <PreviewCanvas
               ref={previewCanvasRef}
@@ -1721,6 +1755,8 @@ export default function App() {
               }}
             />
               </div>
+            </>
+          )}
             </>
           )}
         </main>

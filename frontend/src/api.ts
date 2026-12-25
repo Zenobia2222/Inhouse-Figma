@@ -1,5 +1,12 @@
 import type { RequirementRule, RequirementSection } from './utils/interactionRequirements'
 import type {
+  AssemblyConfirmOut,
+  AssemblyMessageOut,
+  AssemblyPickedRef,
+  AssemblyPlanOut,
+  AssemblySessionOut,
+  AssemblyStreamEvent,
+  AssemblyWorkbenchResponse,
   CroppedAssetOut,
   DeconstructCropOut,
   DeconstructExtractOut,
@@ -767,6 +774,51 @@ export const api = {
     request<SfsSnapshotRef[]>(
       `/api/pages/${pageId}/html-versions/${versionNum}/sfs/${encodeURIComponent(docId)}/snapshots`,
     ),
+
+  // Assembly Workbench (Multi-turn Read-Only Discussion + Atomic Confirm)
+  getActiveAssemblySession: (projectId: string) =>
+    request<AssemblyWorkbenchResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/assembly-sessions/active`,
+    ),
+  createAssemblySession: (projectId: string) =>
+    request<AssemblyWorkbenchResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/assembly-sessions`,
+      { method: 'POST' },
+    ),
+  updateAssemblySources: (sessionId: string, sourcePageIds: string[], expectedRevision?: number) =>
+    request<{ session: AssemblySessionOut }>(
+      `/api/assembly-sessions/${encodeURIComponent(sessionId)}/sources`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          source_page_ids: sourcePageIds,
+          ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+        }),
+      },
+    ),
+  sendAssemblyMessage: (sessionId: string, content: string, references: AssemblyPickedRef[] = []) =>
+    request<{
+      turn_id: string
+      user_message: AssemblyMessageOut
+      assistant_message: AssemblyMessageOut
+      session_revision: number
+    }>(`/api/assembly-sessions/${encodeURIComponent(sessionId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ content, references }),
+    }),
+  renameAssemblyPlan: (planId: string, title: string, expectedRevision: number) =>
+    request<AssemblyPlanOut>(`/api/assembly-plans/${encodeURIComponent(planId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title, expected_revision: expectedRevision }),
+    }),
+  confirmAssemblyPlan: (
+    planId: string,
+    payload: { expected_revision: number; idempotency_key: string; page_name?: string },
+  ) =>
+    request<AssemblyConfirmOut>(`/api/assembly-plans/${encodeURIComponent(planId)}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 }
 
 /**
@@ -839,3 +891,71 @@ export function subscribeRunStream(
     es?.close()
   }
 }
+
+/**
+ * Resilient SSE subscriber for Assembly Workbench multi-turn discussion stream.
+ */
+export function subscribeAssemblyStream(
+  sessionId: string,
+  initialAfterSeq: number,
+  callbacks: {
+    onEvent: (ev: AssemblyStreamEvent) => void
+    onConnectionChange?: (state: 'connected' | 'reconnecting') => void
+  },
+): () => void {
+  let closed = false
+  let lastSeq = initialAfterSeq
+  let es: EventSource | null = null
+  let retryTimer: number | null = null
+
+  const eventTypes: AssemblyStreamEvent['type'][] = [
+    'turn.started',
+    'tool.call',
+    'assistant.delta',
+    'assistant.completed',
+    'plan.proposed',
+    'plan.invalidated',
+    'turn.failed',
+    'turn.completed',
+  ]
+
+  const connect = () => {
+    if (closed) return
+    const url = `/api/assembly-sessions/${encodeURIComponent(sessionId)}/stream?after_seq=${lastSeq}`
+    es = new EventSource(url, { withCredentials: true })
+
+    es.onopen = () => {
+      callbacks.onConnectionChange?.('connected')
+    }
+
+    for (const evType of eventTypes) {
+      es.addEventListener(evType, (e) => {
+        try {
+          const parsed = JSON.parse((e as MessageEvent).data) as AssemblyStreamEvent
+          if (typeof parsed.seq === 'number' && parsed.seq > lastSeq) {
+            lastSeq = parsed.seq
+          }
+          callbacks.onEvent(parsed)
+        } catch {
+          // ignore malformed event chunk
+        }
+      })
+    }
+
+    es.onerror = () => {
+      es?.close()
+      if (closed) return
+      callbacks.onConnectionChange?.('reconnecting')
+      retryTimer = window.setTimeout(connect, 1800)
+    }
+  }
+
+  connect()
+
+  return () => {
+    closed = true
+    if (retryTimer !== null) window.clearTimeout(retryTimer)
+    es?.close()
+  }
+}
+
