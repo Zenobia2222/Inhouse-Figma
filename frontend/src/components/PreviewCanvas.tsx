@@ -76,6 +76,7 @@ interface PreviewCanvasProps {
   onPendingPatchCountChange?: (count: number) => void
   onSelectVersion: (v: number) => void
   onUpdateCommitMessage?: (versionNum: number, commitMessage: string) => Promise<void>
+  onDeleteVersion?: (versionNum: number) => Promise<void>
   onSetBaseline: (v: number) => Promise<void>
   onOpenDeconstructModal: () => void
   onOpenImportHtml: () => void
@@ -153,6 +154,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
   onPendingPatchCountChange,
   onSelectVersion,
   onUpdateCommitMessage,
+  onDeleteVersion,
   onSetBaseline,
   onOpenDeconstructModal,
   onOpenImportHtml,
@@ -691,8 +693,10 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
       latestVersion={activePage?.current_version ?? project.current_version}
       shellLayout={shellLayout}
       closeSignal={versionPopoverCloseSignal}
+      disabledDelete={isRunning}
       onSelectVersion={onSelectVersion}
       onUpdateCommitMessage={onUpdateCommitMessage}
+      onDeleteVersion={onDeleteVersion}
     />
   )
 
