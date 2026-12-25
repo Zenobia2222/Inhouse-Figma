@@ -1051,6 +1051,19 @@ def check_source_snapshot_drift(
         return True
 
 
+def _write_source_assets(work: Path, dest: Path, slug: str) -> dict[str, str]:
+    from .assembly_scoper import build_source_template_js, extract_source_page_assets
+
+    css, body = extract_source_page_assets(dest, slug)
+    stylesheet = f"styles_{slug}.css"
+    template = f"views/{slug}_source.js"
+    atomic_write_text(dest / "scoped.css", css)
+    atomic_write_text(dest / "body.html", body)
+    atomic_write_text(_assert_within(work, work / stylesheet), css)
+    atomic_write_text(_assert_within(work, work / template), build_source_template_js(slug, body))
+    return {"scoped_css_file": stylesheet, "source_template_js": template}
+
+
 def mount_frozen_snapshots_to_workdir(
     user_ldap: str, project_id: str, target_page_id: str, snapshots: list[dict],
 ) -> tuple[list[dict], list[str]]:
@@ -1078,6 +1091,7 @@ def mount_frozen_snapshots_to_workdir(
         entry = {k: v for k, v in snapshot.items() if k != "snapshot_dir"}
         entry["root_path"] = dest.relative_to(work).as_posix()
         entry["files"] = sorted(p.relative_to(work).as_posix() for _, p in _snapshot_files(dest))
+        entry.update(_write_source_assets(work, dest, entry["slug"]))
         mounted.append(entry)
         inherited.extend(snapshot["asset_hashes"])
     return mounted, list(dict.fromkeys(inherited))
@@ -1120,7 +1134,7 @@ def prepare_flow_source_snapshot(
             suffix += 1
         used_slugs.add(slug)
 
-        target_dir = src_pages_root / slug
+        target_dir = src_pages_root / _snapshot_segment(slug)
         target_dir.mkdir(parents=True, exist_ok=True)
 
         nas_src = _version_source_dir(user_ldap, project_id, sp_ver, sp_id)
@@ -1155,6 +1169,7 @@ def prepare_flow_source_snapshot(
                 "root_path": f".context/source_pages/{slug}",
                 "files": rel_files,
                 "asset_hashes": page_hashes,
+                **_write_source_assets(workdir, target_dir, slug),
             }
         )
 
