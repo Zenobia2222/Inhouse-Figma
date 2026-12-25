@@ -544,14 +544,13 @@ export const DesignLibraryModal: React.FC<Props> = ({
   const drawerOpen = Boolean(activeAssetId)
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 lg:p-5">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 lg:p-8 backdrop-blur-sm"
+      style={{ backgroundColor: 'var(--pf-bg-overlay)' }}
+    >
       <div
-        className="w-[95vw] max-w-[1400px] h-[88vh] rounded-2xl border flex flex-col overflow-hidden shadow-2xl"
-        style={{
-          backgroundColor: 'var(--pf-bg-panel)',
-          borderColor: 'var(--pf-border-strong)',
-          color: 'var(--pf-text)',
-        }}
+        className="pf-popover w-full max-w-6xl h-[84vh] flex flex-col overflow-hidden"
+        style={{ color: 'var(--pf-text)' }}
       >
         {/* Header */}
         <div
@@ -613,7 +612,7 @@ export const DesignLibraryModal: React.FC<Props> = ({
 
         {/* Main body: 2-column gallery by default, drawer slides in on demand */}
         <div className="flex-1 min-h-0 flex">
-          <div className="w-[228px] shrink-0 flex flex-col min-h-0">
+          <div className="w-[216px] shrink-0 flex flex-col min-h-0">
             <ProjectFolderSidebar
               projects={projects}
               selectedProjectId={selectedProjectId}
@@ -796,14 +795,13 @@ export const DesignLibraryModal: React.FC<Props> = ({
 
       {/* Non-empty folder delete confirm */}
       {confirmDeleteFolder && (
-        <div className="fixed inset-0 z-[65] bg-black/60 flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-[65] flex items-center justify-center p-4 backdrop-blur-sm"
+          style={{ backgroundColor: 'var(--pf-bg-overlay)' }}
+        >
           <div
-            className="w-full max-w-sm rounded-2xl border p-5 space-y-4 shadow-2xl"
-            style={{
-              backgroundColor: 'var(--pf-bg-panel)',
-              borderColor: 'var(--pf-border-strong)',
-              color: 'var(--pf-text)',
-            }}
+            className="pf-popover w-full max-w-sm p-5 space-y-4"
+            style={{ color: 'var(--pf-text)' }}
           >
             <h3 className="text-sm font-semibold">删除文件夹</h3>
             <p className="text-xs leading-relaxed" style={{ color: 'var(--pf-text-secondary)' }}>

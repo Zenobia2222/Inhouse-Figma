@@ -125,24 +125,6 @@ export const DesignDetailDrawer: React.FC<DesignDetailDrawerProps> = ({
                 </button>
               </div>
             </div>
-
-            <div className="flex items-center gap-2 text-[11px]">
-              <span className="shrink-0" style={{ color: 'var(--pf-text-muted)' }}>
-                文件夹
-              </span>
-              <select
-                value={detail.folder_id || 'uncategorized'}
-                onChange={(e) => onMoveAsset(e.target.value)}
-                className="pf-input px-2 py-1 text-[11px] flex-1 cursor-pointer"
-              >
-                <option value="uncategorized">未分类</option>
-                {folders.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
-              </select>
-            </div>
           </div>
 
           {/* Drawer scrollable content */}
@@ -205,7 +187,7 @@ export const DesignDetailDrawer: React.FC<DesignDetailDrawerProps> = ({
                       title: `${detail.name} v${selectedVersion.version_num}`,
                     })
                   }
-                  className="relative rounded-xl border bg-black/20 h-44 flex items-center justify-center overflow-hidden cursor-zoom-in group"
+                  className="relative rounded-lg border bg-black/20 h-44 flex items-center justify-center overflow-hidden cursor-zoom-in group"
                   style={{ borderColor: 'var(--pf-border)' }}
                 >
                   <img
@@ -323,6 +305,33 @@ export const DesignDetailDrawer: React.FC<DesignDetailDrawerProps> = ({
                 })}
               </div>
             </div>
+
+            {/* Collapsed secondary setting: move folder */}
+            <details
+              className="rounded-lg border px-2.5 py-2 text-[11px]"
+              style={{ borderColor: 'var(--pf-divider)', backgroundColor: 'var(--pf-bg-subtle)' }}
+            >
+              <summary
+                className="cursor-pointer select-none font-medium"
+                style={{ color: 'var(--pf-text-secondary)' }}
+              >
+                移动文件夹
+              </summary>
+              <div className="mt-2">
+                <select
+                  value={detail.folder_id || 'uncategorized'}
+                  onChange={(e) => onMoveAsset(e.target.value)}
+                  className="pf-input w-full px-2 py-1 text-xs cursor-pointer"
+                >
+                  <option value="uncategorized">未分类</option>
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </details>
           </div>
 
           {/* Drawer footer CTA */}

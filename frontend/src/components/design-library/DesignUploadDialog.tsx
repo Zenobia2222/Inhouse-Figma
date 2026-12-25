@@ -54,14 +54,13 @@ export const DesignUploadDialog: React.FC<DesignUploadDialogProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center p-4 backdrop-blur-sm"
+      style={{ backgroundColor: 'var(--pf-bg-overlay)' }}
+    >
       <div
-        className="w-full max-w-md rounded-2xl border p-5 space-y-4 shadow-2xl"
-        style={{
-          backgroundColor: 'var(--pf-bg-panel)',
-          borderColor: 'var(--pf-border-strong)',
-          color: 'var(--pf-text)',
-        }}
+        className="pf-popover w-full max-w-md p-5 space-y-4"
+        style={{ color: 'var(--pf-text)' }}
       >
         <div className="flex items-center justify-between">
           <div>
@@ -95,7 +94,7 @@ export const DesignUploadDialog: React.FC<DesignUploadDialogProps> = ({
             const f = e.dataTransfer.files?.[0]
             if (f) handleSelectFile(f)
           }}
-          className="rounded-xl border-2 border-dashed p-4 text-center cursor-pointer transition hover:border-[var(--pf-accent)]"
+          className="rounded-lg border-2 border-dashed p-4 text-center cursor-pointer transition hover:border-[var(--pf-accent)]"
           style={{
             borderColor: uploadFile ? 'var(--pf-accent)' : 'var(--pf-border-strong)',
             backgroundColor: 'var(--pf-bg-subtle)',
@@ -175,7 +174,7 @@ export const DesignUploadDialog: React.FC<DesignUploadDialogProps> = ({
         {/* SHA-256 duplicate notice */}
         {duplicateInfo && (
           <div
-            className="rounded-xl border p-3 text-xs space-y-2"
+            className="rounded-lg border p-3 text-xs space-y-2"
             style={{
               borderColor: 'var(--pf-warn-border)',
               backgroundColor: 'var(--pf-warn-bg)',

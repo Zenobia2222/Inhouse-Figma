@@ -73,7 +73,7 @@ export const DesignGalleryGrid: React.FC<DesignGalleryGridProps> = ({
       {/* Drag-to-upload overlay */}
       {dragOver && (
         <div
-          className="absolute inset-3 z-20 rounded-2xl border-2 border-dashed flex flex-col items-center justify-center gap-2 backdrop-blur-xs pointer-events-none"
+          className="absolute inset-3 z-20 rounded-lg border-2 border-dashed flex flex-col items-center justify-center gap-2 backdrop-blur-xs pointer-events-none"
           style={{
             borderColor: 'var(--pf-accent)',
             backgroundColor: 'color-mix(in srgb, var(--pf-bg-panel) 84%, transparent)',
@@ -100,7 +100,7 @@ export const DesignGalleryGrid: React.FC<DesignGalleryGridProps> = ({
       ) : assets.length === 0 ? (
         <div className="h-full flex items-center justify-center p-6">
           <div
-            className="w-full max-w-md rounded-2xl border-2 border-dashed p-8 text-center space-y-3 transition"
+            className="w-full max-w-md rounded-lg border-2 border-dashed p-8 text-center space-y-3 transition"
             style={{
               borderColor: 'var(--pf-border-strong)',
               backgroundColor: 'var(--pf-bg-subtle)',
@@ -159,7 +159,7 @@ export const DesignGalleryGrid: React.FC<DesignGalleryGridProps> = ({
                     onInspectAsset(asset)
                   }
                 }}
-                className="group rounded-xl border overflow-hidden cursor-pointer transition flex flex-col hover:-translate-y-0.5 hover:shadow-md"
+                className="group rounded-lg border overflow-hidden cursor-pointer transition flex flex-col hover:-translate-y-0.5 hover:shadow-md"
                 style={{
                   borderColor: isStaged || isInspected ? 'var(--pf-accent)' : 'var(--pf-border)',
                   backgroundColor: 'var(--pf-bg-card)',
