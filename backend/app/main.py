@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sse_starlette.sse import EventSourceResponse
 
+from app import assembly_routes
 from app.auth import (
     authenticate_ldap,
     clear_session_cookie,
@@ -203,6 +204,7 @@ app = FastAPI(
 app.include_router(html_routes.router, prefix="/api/projects/{project_id}")
 app.include_router(html_routes.router, prefix="/api/pages/{page_id}")
 app.include_router(design_library_routes.router)
+app.include_router(assembly_routes.router)
 
 app.add_middleware(
     CORSMiddleware,
