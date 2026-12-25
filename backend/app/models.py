@@ -104,6 +104,7 @@ class ProjectPage(Base):
 
 class ProjectVersion(Base):
     __tablename__ = "project_versions"
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     __table_args__ = (
         UniqueConstraint("page_id", "version_num", name="uq_page_version_num"),
     )

@@ -97,6 +97,12 @@ class ProjectVersionOut(BaseModel):
     created_at: datetime
 
 
+class DeletePageVersionOut(BaseModel):
+    deleted_version_num: int
+    page: PageOut
+    versions: list[ProjectVersionOut]
+
+
 class CommitMessageUpdate(BaseModel):
     commit_message: str = Field(default="", max_length=200)
 

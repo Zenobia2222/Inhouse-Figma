@@ -396,6 +396,11 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ commit_message: commitMessage }),
     }),
+  deletePageVersion: (pageId: string, versionNum: number) =>
+    request<{ deleted_version_num: number; page: ProjectPage; versions: ProjectVersion[] }>(
+      `/api/pages/${pageId}/versions/${versionNum}`,
+      { method: 'DELETE' },
+    ),
   updateProjectVersionCommitMessage: (projectId: string, versionNum: number, commitMessage: string) =>
     request<ProjectVersion>(`/api/projects/${projectId}/versions/${versionNum}/commit-message`, {
       method: 'PATCH',

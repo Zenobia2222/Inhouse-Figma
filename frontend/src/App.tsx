@@ -792,9 +792,55 @@ export default function App() {
   }
 
   const handleSelectVersion = (v: number) => {
+    if (versions.length > 0 && !versions.some((item) => item.version_num === v)) {
+      toast(`V${v} 已删除`, 'info')
+      return
+    }
     setSelectedVersion(v)
     if (effectivePageId) {
       loadVersionPreview(effectivePageId, v)
+    }
+  }
+
+  const handleDeleteVersion = async (versionNum: number) => {
+    if (!effectivePageId) return
+    try {
+      const res = await api.deletePageVersion(effectivePageId, versionNum)
+      commitOverridesRef.current.delete(`${effectivePageId}:${versionNum}`)
+      setVersions(res.versions)
+      setProjects((prev) =>
+        prev.map((p) => {
+          if (p.id !== res.page.project_id) return p
+          const nextPages = p.pages.map((pg) => (pg.id === res.page.id ? res.page : pg))
+          const firstScreen = p.pages.find((pg) => pg.page_type === 'screen') ?? p.pages[0]
+          const isDefaultPage = firstScreen?.id === res.page.id
+          return {
+            ...p,
+            pages: nextPages,
+            ...(isDefaultPage
+              ? {
+                  current_version: res.page.current_version,
+                  baseline_version: res.page.baseline_version,
+                }
+              : {}),
+          }
+        }),
+      )
+      if (selectedVersion === versionNum) {
+        const nextVer = res.versions[0]?.version_num ?? null
+        setSelectedVersion(nextVer)
+        if (nextVer !== null) {
+          void loadVersionPreview(effectivePageId, nextVer)
+        } else {
+          setPreviewHtml('')
+          setSelectedCanvasTargets([])
+          setPageControls([])
+        }
+      }
+      toast(`已删除 V${versionNum}`, 'info')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : `删除 V${versionNum} 失败`, 'error')
+      throw err
     }
   }
 
@@ -1532,6 +1578,7 @@ export default function App() {
               onPendingPatchCountChange={setPendingPatchCount}
               onSelectVersion={handleSelectVersion}
               onUpdateCommitMessage={handleUpdateCommitMessage}
+              onDeleteVersion={handleDeleteVersion}
               onSetBaseline={handleSetBaseline}
               onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
               onOpenImportHtml={() => setImportModalOpen(true)}

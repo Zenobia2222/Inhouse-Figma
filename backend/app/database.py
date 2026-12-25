@@ -149,6 +149,7 @@ async def init_db() -> None:
             # Non-destructive lightweight column migrations for existing local dev DBs
             sqlite_migrations = {
                 "project_versions": [
+                    ("is_deleted", "BOOLEAN NOT NULL DEFAULT 0"),
                     ("parent_version", "INTEGER NOT NULL DEFAULT 0"),
                     ("page_id", "VARCHAR(40)"),
                     ("commit_message", "VARCHAR(240) NOT NULL DEFAULT ''"),
@@ -211,6 +212,7 @@ async def init_db() -> None:
                             project_id VARCHAR(40) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                             page_id VARCHAR(40) REFERENCES project_pages(id) ON DELETE CASCADE,
                             version_num INTEGER NOT NULL,
+                            is_deleted BOOLEAN NOT NULL DEFAULT 0,
                             parent_version INTEGER NOT NULL DEFAULT 0,
                             nas_path VARCHAR(512) NOT NULL,
                             referenced_hashes TEXT NOT NULL DEFAULT '[]',
@@ -228,8 +230,8 @@ async def init_db() -> None:
                     text(
                         """
                         INSERT INTO project_versions_v2
-                            (id, project_id, page_id, version_num, parent_version, nas_path, referenced_hashes, run_id, prompt_summary, commit_message, suggested_commit_message, created_at)
-                        SELECT id, project_id, page_id, version_num, parent_version, nas_path, referenced_hashes, run_id, prompt_summary, commit_message, suggested_commit_message, created_at
+                            (id, project_id, page_id, version_num, is_deleted, parent_version, nas_path, referenced_hashes, run_id, prompt_summary, commit_message, suggested_commit_message, created_at)
+                        SELECT id, project_id, page_id, version_num, is_deleted, parent_version, nas_path, referenced_hashes, run_id, prompt_summary, commit_message, suggested_commit_message, created_at
                         FROM project_versions;
                         """
                     )
@@ -242,6 +244,7 @@ async def init_db() -> None:
         else:
             # PostgreSQL non-destructive column migrations (IF NOT EXISTS)
             pg_ddls = [
+                "ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT FALSE;",
                 "ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS parent_version INTEGER NOT NULL DEFAULT 0;",
                 "ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS page_id VARCHAR(40);",
                 "ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS commit_message VARCHAR(240) NOT NULL DEFAULT '';",

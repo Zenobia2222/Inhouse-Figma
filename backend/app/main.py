@@ -121,6 +121,7 @@ from app.schemas import (
     ProjectDesignRename,
     ProjectOut,
     ProjectRename,
+    DeletePageVersionOut,
     ProjectVersionOut,
     RunCreate,
     RunOut,
@@ -2232,7 +2233,7 @@ async def list_versions(
 
     res = await db.execute(
         select(ProjectVersion)
-        .where(ProjectVersion.project_id == project_id)
+        .where(ProjectVersion.project_id == project_id, ProjectVersion.is_deleted.is_(False))
         .order_by(ProjectVersion.version_num.desc())
     )
     return [_serialize_version(v) for v in res.scalars().all()]
@@ -2252,6 +2253,7 @@ async def update_project_version_commit_message(
         select(ProjectVersion).where(
             ProjectVersion.project_id == proj.id,
             ProjectVersion.page_id == default_page.id,
+            ProjectVersion.is_deleted.is_(False),
             ProjectVersion.version_num == version_num,
         )
     )
@@ -2261,6 +2263,7 @@ async def update_project_version_commit_message(
             select(ProjectVersion).where(
                 ProjectVersion.project_id == proj.id,
                 ProjectVersion.page_id.is_(None),
+                ProjectVersion.is_deleted.is_(False),
                 ProjectVersion.version_num == version_num,
             )
         )
@@ -2287,6 +2290,7 @@ async def preview_version(
     res = await db.execute(
         select(ProjectVersion).where(
             ProjectVersion.project_id == project_id,
+            ProjectVersion.is_deleted.is_(False),
             ProjectVersion.version_num == version_num,
         )
     )
@@ -2337,6 +2341,7 @@ async def apply_version_visual_patch(
     res = await db.execute(
         select(ProjectVersion).where(
             ProjectVersion.project_id == project_id,
+            ProjectVersion.is_deleted.is_(False),
             ProjectVersion.version_num == version_num,
         )
     )
@@ -2452,6 +2457,7 @@ async def set_project_baseline(
     res = await db.execute(
         select(ProjectVersion).where(
             ProjectVersion.project_id == project_id,
+            ProjectVersion.is_deleted.is_(False),
             ProjectVersion.version_num == body.version_num,
         )
     )
@@ -2496,6 +2502,7 @@ async def export_version_offline(
     res = await db.execute(
         select(ProjectVersion).where(
             ProjectVersion.project_id == project_id,
+            ProjectVersion.is_deleted.is_(False),
             ProjectVersion.version_num == version_num,
         )
     )
@@ -2817,12 +2824,63 @@ async def list_page_versions(
     db: AsyncSession = Depends(get_db),
 ):
     _, pg = await _require_owned_page(db, page_id, user)
+    return await _list_alive_versions(db, pg.id)
+
+
+async def _list_alive_versions(db: AsyncSession, page_id: str) -> list[ProjectVersionOut]:
     res = await db.execute(
         select(ProjectVersion)
-        .where(ProjectVersion.page_id == pg.id)
+        .where(ProjectVersion.page_id == page_id, ProjectVersion.is_deleted.is_(False))
         .order_by(ProjectVersion.version_num.desc())
     )
     return [_serialize_version(v) for v in res.scalars().all()]
+
+
+@app.delete("/api/pages/{page_id}/versions/{version_num}", response_model=DeletePageVersionOut)
+async def delete_page_version(
+    page_id: str,
+    version_num: int,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj, pg = await _require_owned_page(db, page_id, user)
+    await db.refresh(pg, with_for_update=True)
+    if pg.is_running or await db.scalar(
+        select(Run.id).where(Run.page_id == pg.id, Run.status == "running").limit(1)
+    ):
+        raise HTTPException(status_code=409, detail="当前页面有任务正在运行，请等待结束后再删除版本")
+
+    ver = await db.scalar(
+        select(ProjectVersion).where(
+            ProjectVersion.page_id == pg.id,
+            ProjectVersion.version_num == version_num,
+            ProjectVersion.is_deleted.is_(False),
+        )
+    )
+    if ver is None:
+        raise HTTPException(status_code=404, detail=f"版本 V{version_num} 不存在或已删除")
+
+    default_page = await _get_default_screen_page(db, proj)
+    # Keep the row so MAX(version_num) still reserves its number for future writes.
+    ver.is_deleted = True
+    await db.flush()
+    versions = await _list_alive_versions(db, pg.id)
+    latest_alive = versions[0].version_num if versions else 0
+    pg.current_version = latest_alive
+    if pg.baseline_version == version_num:
+        pg.baseline_version = latest_alive
+    if not latest_alive:
+        pg.pending_revert_note = None
+    if default_page.id == pg.id:
+        proj.current_version = pg.current_version
+        proj.baseline_version = pg.baseline_version
+        if not latest_alive:
+            proj.pending_revert_note = None
+    pg.updated_at = proj.updated_at = utcnow()
+    await db.commit()
+    return DeletePageVersionOut(
+        deleted_version_num=version_num, page=_serialize_page(pg), versions=versions
+    )
 
 
 @app.patch("/api/pages/{page_id}/versions/{version_num}/commit-message", response_model=ProjectVersionOut)
@@ -2837,6 +2895,7 @@ async def update_page_version_commit_message(
     res = await db.execute(
         select(ProjectVersion).where(
             ProjectVersion.page_id == pg.id,
+            ProjectVersion.is_deleted.is_(False),
             ProjectVersion.version_num == version_num,
         )
     )
@@ -2860,6 +2919,7 @@ async def preview_page_version(
     res = await db.execute(
         select(ProjectVersion).where(
             ProjectVersion.page_id == pg.id,
+            ProjectVersion.is_deleted.is_(False),
             ProjectVersion.version_num == version_num,
         )
     )
@@ -2898,6 +2958,7 @@ async def apply_page_version_visual_patch(
     res = await db.execute(
         select(ProjectVersion).where(
             ProjectVersion.page_id == pg.id,
+            ProjectVersion.is_deleted.is_(False),
             ProjectVersion.version_num == version_num,
         )
     )
@@ -3008,6 +3069,7 @@ async def set_page_baseline(
     res = await db.execute(
         select(ProjectVersion).where(
             ProjectVersion.page_id == pg.id,
+            ProjectVersion.is_deleted.is_(False),
             ProjectVersion.version_num == body.version_num,
         )
     )
@@ -3040,6 +3102,7 @@ async def export_page_version_offline(
     res = await db.execute(
         select(ProjectVersion).where(
             ProjectVersion.page_id == pg.id,
+            ProjectVersion.is_deleted.is_(False),
             ProjectVersion.version_num == version_num,
         )
     )
