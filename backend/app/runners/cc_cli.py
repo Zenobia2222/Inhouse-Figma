@@ -75,6 +75,18 @@ def _default_gen_rules_prompt(
     )
 
 
+def _is_branch_integration_ctx(ctx: AgentRunContext) -> bool:
+    manifest = ctx.elements_manifest or {}
+    has_any_ref = bool(manifest.get("reference_images") or manifest.get("reference_image_path"))
+    return (
+        ctx.page_type != "flow"
+        and not _is_v0_static_reconstruction(ctx)
+        and ctx.baseline_version > 0
+        and has_any_ref
+        and ctx.mode in ("revise", "auto")
+    )
+
+
 def _build_runtime_execution_spec(
     *,
     is_multi_screen: bool,
@@ -84,6 +96,7 @@ def _build_runtime_execution_spec(
     viewport_height: int,
     is_design_reconstruction: bool,
     is_v0_static: bool = False,
+    is_branch_integration: bool = False,
 ) -> str:
     """Dynamic per-run execution constraints (never overridden by user's editable `extra_prompt`)."""
     lines: list[str] = [
@@ -121,7 +134,7 @@ def _build_runtime_execution_spec(
         lines.append(
             f"3. **收尾检查**：写完 {files_phrase} 后可自检一次关键排版与交互，确认无语法或运行时错误后输出简短中文总结并结束本轮。"
         )
-    if is_design_reconstruction:
+    if is_design_reconstruction and not is_branch_integration:
         lines.append(
             "4. **纯原稿保真模式**：本轮已自动禁用外部风格包，一切配色、圆角、阴影、字号与排版均以挂载的设计稿原图为唯一视觉标准。"
         )
@@ -231,7 +244,8 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
     # Editable guidance rules: user's `extra_prompt` fully REPLACES the default rules text
     # when set (same contract as the deconstruct side); the security contract (including SVG
     # reference-only redline) and multi-screen runtime protocol are always appended verbatim.
-    is_design_reconstruction = _is_design_reconstruction_ctx(ctx)
+    is_branch_integration = _is_branch_integration_ctx(ctx)
+    is_design_reconstruction = False if is_branch_integration else _is_design_reconstruction_ctx(ctx)
     rules_prompt = sanitize_text(ctx.extra_prompt or "").strip() or _default_gen_rules_prompt()
     runtime_spec = _build_runtime_execution_spec(
         is_multi_screen=is_multi_screen,
@@ -241,6 +255,7 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
         viewport_height=ctx.viewport_height,
         is_design_reconstruction=is_design_reconstruction,
         is_v0_static=is_v0_static,
+        is_branch_integration=is_branch_integration,
     )
     parts: list[str] = [rules_prompt + "\n\n" + runtime_spec + "\n\n" + _GEN_SECURITY_CONTRACT]
 
@@ -305,6 +320,19 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
         )
     elif not is_flow and ctx.mode in ("create", "redesign"):
         parts.append(f"【本轮模式：重新设计】请从零重构整体视觉布局与交互架构，直接覆盖写入上述文件（{files_phrase}）。")
+    elif is_branch_integration:
+        if ctx.has_modular_src:
+            parts.append(
+                f"【本轮模式：增量分支融入（基线冻结红线 · 模块化源码）】\n"
+                f"- **严格保留现有主界面与视口（{ctx.viewport_width}×{ctx.viewport_height}）**：先 `Read` `index.html` 与 `state.js`，按需新增或编辑 `modals/*.js` / `views/*.js` 并在 `index.html` 注册 `<script src>`，**严禁 `Write` 整页重写**。\n"
+                f"- **保护既有交互**：保留未被点名修改的 DOM 结构、配色、字体、布局及既有 `data-pf-logic` 交互逻辑；新挂载的分支参考图仅用于本次新增/修改的局部弹窗、抽屉或子状态。"
+            )
+        else:
+            parts.append(
+                f"【本轮模式：增量分支融入（基线冻结红线 · 单文件原型）】\n"
+                f"- **严格保留现有主界面与视口（{ctx.viewport_width}×{ctx.viewport_height}）**：先 `Read` 当前 `index.html`，仅使用 `Edit` 局部注入本轮新分支 UI（弹窗/抽屉/面板/跳转态），**严禁 `Write` 整页重写**。\n"
+                f"- **保护既有交互**：保留未被点名修改的 DOM 结构、配色、字体、布局及既有 `data-pf-logic` 交互逻辑；新挂载的分支参考图仅用于本次新增/修改的局部区域，不得推倒重做主页面。"
+            )
     elif is_multi_screen and ctx.baseline_version > 0 and ctx.has_modular_src:
         parts.append(
             "【本轮模式：多屏模块化增量迭代】当前工作区已是模块化多屏源码树（`index.html` + `state.js` + `views/*.js` + `modals/*.js`）。\n"
@@ -335,6 +363,16 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             for idx, ref in enumerate(manifest_refs, start=1):
                 rname = ref.get("name") or f"设计稿 {idx}"
                 rpath = ref.get("path") or ".context/elements/reference_design.png"
+                if is_branch_integration:
+                    size_txt = (
+                        f" · {ref.get('orig_width')}×{ref.get('orig_height')}px"
+                        if ref.get("orig_width") and ref.get("orig_height")
+                        else ""
+                    )
+                    header_lines.append(
+                        f"- **图 {idx}（{rname}{size_txt}）**: `{rpath}`（请先用 `Read` 查看，仅用于融入对应新分支/弹窗/局部区域，严禁直接嵌入 `image_hash`）"
+                    )
+                    continue
                 orig_wh = (
                     f"原始 {ref.get('orig_width')}×{ref.get('orig_height')}px"
                     if ref.get("orig_width") and ref.get("orig_height")
@@ -354,18 +392,22 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
             header_lines.append(
                 f"- **设计稿整图参考**: `{manifest['reference_image_path']}`（请先用 `Read` 查看整图，严格还原整体分区比例、光晕配色与层级关系）"
             )
-        if manifest.get("reference_ruler_path"):
+        if not is_branch_integration and manifest.get("reference_ruler_path"):
             header_lines.append(
                 f"- **像素坐标标尺参考图**: `{manifest['reference_ruler_path']}`（标有 100px/200px 精确标尺刻度，**强烈建议用 `Read` 查看以读取顶栏高度、分栏宽度、卡片与按钮的精确 px 坐标，消除肉眼估算偏移**）"
             )
-        if has_any_ref:
+        if has_any_ref and not is_branch_integration:
             header_lines.append(
                 "- **【FIXED_REFERENCE_IMAGE: DESIGN_DRAFT_ORIGINAL】**: `.context/elements/reference_design.png` 是本轮唯一设计稿原图输入；"
                 "请先用 `Read` 查看，并将其作为唯一视觉标准。严禁直接嵌入 HTML；参考设计稿的 `image_hash` "
                 "**仅供 `Read` 工具视觉参考，严禁作为 `<img src>` 或 CSS `url()` 嵌入 HTML**；"
                 "HTML 中只允许引用下方「可用图元列表」明确给出的 `./assets/<hash>.png`（或 `.svg`）路径。"
             )
-        skel = manifest.get("canvas_skeleton")
+        elif has_any_ref and is_branch_integration:
+            header_lines.append(
+                "- **参考图使用红线**：上方「图 1 / 图 2 / 图 3」仅代表本次待融入的分支/局部参考，**仅供 `Read` 工具视觉参考，严禁把参考图的 `image_hash` 作为 `<img src>` 或 CSS `url()` 嵌入 HTML**；HTML 中只允许引用下方「可用图元列表」明确给出的 `./assets/<hash>.(png|svg)` 路径。"
+            )
+        skel = None if is_branch_integration else manifest.get("canvas_skeleton")
         if isinstance(skel, dict):
             pal = skel.get("palette_samples") or {}
             header_lines.append(
@@ -373,7 +415,7 @@ def _build_cc_prompt(ctx: AgentRunContext) -> str:
                 f"边缘/区域采样色仅供参考（若采样点落在影像/弹窗/卡片上请以整图实际底色为准）: "
                 f"顶部 `{pal.get('top_bg')}`, 左上 `{pal.get('top_left_bg')}`, 中部 `{pal.get('mid_bg')}`, 底部 `{pal.get('bottom_bg')}`"
             )
-        dspec = manifest.get("design_spec")
+        dspec = None if is_branch_integration else manifest.get("design_spec")
         if isinstance(dspec, dict) and dspec:
             dom_pal = ", ".join(f"`{c['hex']}`({c['pct']}%)" for c in (dspec.get("dominant_palette") or [])[:6])
             acc_pal = ", ".join(f"`{c['hex']}`({c['pct']}%)" for c in (dspec.get("accent_palette") or [])[:5])

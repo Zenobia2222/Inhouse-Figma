@@ -20,6 +20,7 @@ from app.commit_suggester import fallback_suggest_from_prompt, schedule_ai_commi
 from app.crypto import decrypt_api_key
 from app.database import async_session_factory
 from app.harness import DEFAULT_FIDELITY_TARGET, DEFAULT_RSI_ROUNDS, MAX_RSI_ROUNDS, clean_gateway_url, parse_harness, resolve_deconstruct
+from app.design_library_routes import get_library_version
 from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
 from app.mastergo_pipeline import get_nas_mastergo_bundle_dir
 from app.mastergo_preflight import run_mastergo_preflight
@@ -40,6 +41,7 @@ from app.storage import (
     prepare_flow_source_snapshot,
     prepare_run_element_snapshot,
     resolve_project_asset_image_path,
+    resolve_reference_design_path,
     restore_workdir_from_version,
     sync_baseline_to_workdir,
     sync_workdir_assets_to_project_crops,
@@ -318,6 +320,8 @@ class ConcurrentRunManager:
         private_assets: Optional[list[dict]] = None,
         reference_image_hash: Optional[str] = None,
         reference_image_hashes: Optional[list[str]] = None,
+        reference_designs: Optional[list[dict]] = None,
+        allow_deleted_design_versions: bool = False,
         target_components: Optional[list[dict]] = None,
         page_id: Optional[str] = None,
         source_page_ids: Optional[list[str]] = None,
@@ -395,11 +399,8 @@ class ConcurrentRunManager:
                 )
             if shared_placements:
                 raise HTTPException(status_code=422, detail="MasterGo 快照不能同时使用 PNG 共享图元位置。")
-            if reference_image_hashes:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="MasterGo 快照不允许同时传入多张 reference_image_hashes。",
-                )
+            if reference_designs or reference_image_hash or reference_image_hashes or element_ids or private_assets:
+                raise HTTPException(status_code=422, detail="MasterGo 快照不能同时挂载参考图、图元或私有素材。")
 
             # Page admission (409)
             if (
@@ -441,21 +442,64 @@ class ConcurrentRunManager:
             viewport_height = mg_bundle.canvas_height
             reference_image_hash = mg_bundle.reference_image_hash
 
-        references = {
-            value.strip().lower()
-            for value in [reference_image_hash, *(reference_image_hashes or [])]
-            if value
-        }
-        if len(references) > 1:
-            raise HTTPException(status_code=400, detail="每次只能使用一张设计稿，请分别生成单页后到「联调原型」组合。")
-        reference_image_hash = next(iter(references), None)
-        if target_page.page_type == "flow" and references:
+        # 1b. Compute unified baseline BEFORE validating reference count & viewport override
+        effective_baseline = target_page.baseline_version if base_version is None else base_version
+        build_baseline = 0 if mode == "redesign" else effective_baseline
+
+        # Build unified ordered reference list (library + temp mixed ordering preserved!)
+        ordered_raw_refs: list[dict] = []
+        seen_ref_hashes: set[str] = set()
+        seen_versions: set[str] = set()
+        for rd in reference_designs or []:
+            h = str(rd.get("image_hash") or "").strip().lower()
+            version_id = str(rd.get("design_version_id") or "").strip() or None
+            source = rd.get("source", "temp")
+            if not h or source not in ("library", "temp"):
+                raise HTTPException(status_code=422, detail="参考图来源或图片 Hash 无效")
+            if source == "library" and not version_id:
+                raise HTTPException(status_code=422, detail="共享设计稿必须指定 design_version_id")
+            if source == "temp" and version_id:
+                raise HTTPException(status_code=422, detail="临时参考图不能指定共享设计稿版本")
+            if h in seen_ref_hashes or version_id in seen_versions:
+                if allow_deleted_design_versions:
+                    continue
+                raise HTTPException(status_code=422, detail="不能重复挂载相同图片或设计稿版本")
+            seen_ref_hashes.add(h)
+            if version_id:
+                seen_versions.add(version_id)
+            ordered_raw_refs.append({
+                "source": source, "image_hash": h, "design_version_id": version_id,
+                "name": str(rd.get("name") or "").strip()[:120] or None,
+            })
+        # Backwards compatibility for legacy single-hash / hashes-list callers
+        if not ordered_raw_refs:
+            # Old clients also mirror the first list item in the singular field.
+            legacy_list = [h.strip().lower() for h in reference_image_hashes or [] if h.strip()]
+            if not allow_deleted_design_versions and len(legacy_list) != len(set(legacy_list)):
+                raise HTTPException(status_code=422, detail="不能重复挂载相同图片")
+            for legacy_h in [reference_image_hash, *legacy_list]:
+                h = (legacy_h or "").strip().lower()
+                if h and h not in seen_ref_hashes:
+                    seen_ref_hashes.add(h)
+                    ordered_raw_refs.append(
+                        {"source": "temp", "image_hash": h, "design_version_id": None, "name": None}
+                    )
+
+        if target_page.page_type == "flow" and ordered_raw_refs:
             raise HTTPException(status_code=400, detail="联调原型只接受已生成的源页面，请先在单页中使用设计稿。")
         if target_page.page_type != "flow" and source_page_ids:
             raise HTTPException(status_code=400, detail="请在「联调原型」中组合源页面。")
+
+        reference_image_hash = ordered_raw_refs[0]["image_hash"] if ordered_raw_refs else None
         if shared_placements and not reference_image_hash:
             raise HTTPException(status_code=400, detail="共享图元位置必须关联单页设计稿")
-        if not clean_mg_bundle_id and target_page.page_type == "screen" and (reference_image_hash or private_assets):
+        if (
+            not clean_mg_bundle_id
+            and not allow_deleted_design_versions
+            and target_page.page_type == "screen"
+            and build_baseline == 0
+            and (reference_image_hash or private_assets)
+        ):
             viewport_width, viewport_height = 1920, 1200
 
         if mode == "redesign":
@@ -465,20 +509,68 @@ class ConcurrentRunManager:
                     detail="从零重构仅在页面只有有效 V1 时可用；生成 V2 或更高版本后将无法再次启动。",
                 )
         resolved_reference_images: list[dict] = []
-        if reference_image_hash is not None:
+        for idx, ref_in in enumerate(ordered_raw_refs, start=1):
+            rh = ref_in["image_hash"]
+            design_asset_id: Optional[str] = None
+            design_version_id: Optional[str] = ref_in.get("design_version_id")
+            design_version_num: Optional[int] = None
+            design_name: Optional[str] = ref_in.get("name")
+            version_label: Optional[str] = None
+
+            if design_version_id:
+                row = await get_library_version(db, design_version_id, historical=allow_deleted_design_versions)
+                if not row:
+                    raise HTTPException(status_code=422, detail="所选共享设计稿版本不存在或已删除")
+                dver, dasset = row
+                if dver.image_hash != rh:
+                    raise HTTPException(status_code=422, detail="设计稿版本与图片 Hash 不匹配")
+                design_asset_id = dasset.id
+                if not allow_deleted_design_versions or not design_name:
+                    design_name = dasset.name
+                design_version_num = dver.version_num
+                version_label = dver.version_label or ""
+
+            source = ref_in["source"]
+            if allow_deleted_design_versions and source == "temp":
+                # Old snapshots may predate source metadata.
+                source = None
             try:
-                reference_source = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", reference_image_hash)
+                reference_source = resolve_reference_design_path(user_ldap, project_id, rh, source=source)
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail="设计稿原图 Hash 无效") from exc
+                raise HTTPException(status_code=422, detail="设计稿原图 Hash 无效") from exc
             if not reference_source.is_file():
-                raise HTTPException(status_code=400, detail="设计稿原图文件不存在，请重新挂载")
-            design_name = await db.scalar(
-                select(ProjectDesign.name).where(
-                    ProjectDesign.page_id == target_page.id,
-                    ProjectDesign.image_hash == reference_image_hash,
-                ).limit(1)
+                raise HTTPException(status_code=422 if reference_designs else 400, detail="设计稿原图文件不存在，请重新挂载")
+            if source is None:
+                private = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", rh)
+                source = "temp" if reference_source == private else "library"
+
+            if not design_name:
+                legacy_name = await db.scalar(
+                    select(ProjectDesign.name).where(
+                        ProjectDesign.page_id == target_page.id,
+                        ProjectDesign.image_hash == rh,
+                    ).limit(1)
+                )
+                design_name = legacy_name or (f"设计稿 {idx}" if len(ordered_raw_refs) > 1 else "设计稿原图")
+
+            ref_img_url = (
+                f"/api/design-library/assets/{rh}.png"
+                if source == "library"
+                else f"/api/projects/{project_id}/deconstruct/assets/sources/{rh}.png"
             )
-            resolved_reference_images.append({"image_hash": reference_image_hash, "name": design_name or "设计稿原图"})
+            resolved_reference_images.append(
+                {
+                    "image_hash": rh,
+                    "name": design_name,
+                    "source": source,
+                    "image_url": ref_img_url,
+                    "design_asset_id": design_asset_id,
+                    "design_version_id": design_version_id,
+                    "design_version_num": design_version_num,
+                    "design_name": design_name,
+                    "version_label": version_label,
+                }
+            )
 
         # Validate flow source_page_ids if provided
         clean_source_page_ids: list[str] = []
@@ -524,9 +616,7 @@ class ConcurrentRunManager:
         else:
             resolved_api_key = settings.llm_api_key
 
-        # 3. Resolve effective base_version (Focus-as-baseline, US-06 / AC-10)
-        effective_baseline = target_page.baseline_version if base_version is None else base_version
-        build_baseline = 0 if mode == "redesign" else effective_baseline
+        # 3. Validate effective base_version (already computed above)
         if target_page.page_type == "flow" and not build_baseline and not source_page_specs:
             raise HTTPException(status_code=400, detail="首次联调请至少选择一个已生成版本的单页。")
         if effective_baseline > 0:
@@ -697,23 +787,35 @@ class ConcurrentRunManager:
             for idx, tc in enumerate(target_components or [], start=1)
         ]
         persisted_snapshots = all_snapshots + target_snapshots
-        if reference_image_hash and target_page.page_type != "flow":
-            reference_hash = reference_image_hash.strip().lower()
-            persisted_snapshots.insert(
-                0,
-                {
-                    "element_id": f"reference_{reference_hash[:12]}",
-                    "source": "reference_design",
-                    "viewport_width": viewport_width,
-                    "viewport_height": viewport_height,
-                    "name": "设计稿原图",
-                    "category": "设计稿参考",
-                    "description": "本次重建的唯一视觉标准；已挂载到 CC 构建上下文并供 Read 查看。",
-                    "image_hash": reference_hash,
-                    "image_url": f"/api/projects/{project_id}/deconstruct/assets/sources/{reference_hash}.png",
-                    "auto_matched": False,
-                }
-            )
+        if resolved_reference_images and target_page.page_type != "flow":
+            ref_snaps = []
+            for r_info in resolved_reference_images:
+                rh = r_info["image_hash"]
+                ref_snaps.append(
+                    {
+                        "element_id": f"reference_{rh[:12]}",
+                        "source": "reference_design",
+                        "viewport_width": viewport_width,
+                        "viewport_height": viewport_height,
+                        "name": r_info.get("name") or "设计稿原图",
+                        "category": "设计稿参考",
+                        "description": (
+                            "本次增量分支融入的参考设计稿（仅作 Read 视觉参考）。"
+                            if build_baseline > 0
+                            else "本次重建的唯一视觉标准；已挂载到 CC 构建上下文并供 Read 查看。"
+                        ),
+                        "image_hash": rh,
+                        "image_url": r_info.get("image_url")
+                        or f"/api/projects/{project_id}/deconstruct/assets/sources/{rh}.png",
+                        "auto_matched": False,
+                        "design_asset_id": r_info.get("design_asset_id"),
+                        "design_version_id": r_info.get("design_version_id"),
+                        "design_version_num": r_info.get("design_version_num"),
+                        "design_name": r_info.get("design_name"),
+                        "version_label": r_info.get("version_label"),
+                    }
+                )
+            persisted_snapshots = ref_snaps + persisted_snapshots
 
         # 5. ATOMIC compare-and-swap page mutex lock FIRST so duplicate clicks never burn global slots
         run = Run(
@@ -726,6 +828,8 @@ class ConcurrentRunManager:
             element_snapshots_json=json.dumps(persisted_snapshots, ensure_ascii=False),
             source_page_ids_json=json.dumps(clean_source_page_ids, ensure_ascii=False),
             mastergo_bundle_id=clean_mg_bundle_id,
+            viewport_width=viewport_width,
+            viewport_height=viewport_height,
             baseline_version=effective_baseline,
             status="running",
         )
@@ -1030,6 +1134,7 @@ class ConcurrentRunManager:
                 mastergo_bundle_id=mastergo_bundle_id,
                 viewport_w=viewport_width,
                 viewport_h=viewport_height,
+                incremental=(build_baseline > 0),
             )
             from pathlib import Path as _Path
             user_home_dir = _Path(settings.cc_home_root) / user_ldap
@@ -1833,6 +1938,24 @@ class ConcurrentRunManager:
                 await emit("validate","success" if _controls_verified(interaction) else "error",
                            "已验证控件响应（含本地按压反馈）" if _controls_verified(interaction) else "存在未验证控件，已保留草稿",
                            f"本地演示 {len(interaction['actions'])} 项，状态 {interaction['status']}")
+
+            # Lightweight post-check: warn if incremental branch integration drops >30% of data-pf-logic anchors
+            if build_baseline > 0 and reference_images:
+                try:
+                    from app.storage import read_nas_version_html as _read_ver_html
+
+                    base_html = _read_ver_html(user_ldap, project_id, build_baseline, page_id=page_id)
+                    base_cnt = len(re.findall(r"\bdata-pf-logic\s*=", base_html, re.IGNORECASE))
+                    new_cnt = len(re.findall(r"\bdata-pf-logic\s*=", validation.normalized_html, re.IGNORECASE))
+                    if base_cnt >= 3 and new_cnt < base_cnt * 0.7:
+                        warn_msg = (
+                            f"检测到已有交互标注 data-pf-logic 从 {base_cnt} 处减少至 {new_cnt} 处（降幅超过 30%），"
+                            "请核对原页面既有交互逻辑是否被意外覆盖。"
+                        )
+                        logger.warning("data-pf-logic drop detected run_id=%s base=%d new=%d", run_id, base_cnt, new_cnt)
+                        await emit("validate", "success", "提醒：检测到既有交互标注减少", warn_msg, 0)
+                except Exception:
+                    pass
 
             # Step 4: Commit a new monotonic version, or replace the only active V1 for redesign.
             async with async_session_factory() as db:

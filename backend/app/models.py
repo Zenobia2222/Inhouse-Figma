@@ -13,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -172,6 +173,8 @@ class Run(Base):
     element_snapshots_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # Frozen display info
     source_page_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # Flow assembly source pages
     mastergo_bundle_id: Mapped[Optional[str]] = mapped_column(String(48), nullable=True, index=True)
+    viewport_width: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    viewport_height: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     baseline_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     result_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="running", index=True, nullable=False)
@@ -334,3 +337,105 @@ class MasterGoBundle(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 6: Team Shared Design Library (two-level hierarchy, immutable versions)
+# ---------------------------------------------------------------------------
+class DesignLibraryProject(Base):
+    __tablename__ = "design_library_projects"
+    __table_args__ = (
+        Index(
+            "uq_dlp_name_active",
+            "name",
+            unique=True,
+            sqlite_where=text("is_deleted = 0"),
+            postgresql_where=text("is_deleted = false"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("dlp"))
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    creator_ldap: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class DesignLibraryFolder(Base):
+    __tablename__ = "design_library_folders"
+    __table_args__ = (
+        Index("ix_dlf_project_active", "library_project_id", "is_deleted", "sort_order"),
+        Index(
+            "uq_dlf_project_name_active",
+            "library_project_id",
+            "name",
+            unique=True,
+            sqlite_where=text("is_deleted = 0"),
+            postgresql_where=text("is_deleted = false"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("dlf"))
+    library_project_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("design_library_projects.id", ondelete="RESTRICT"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    creator_ldap: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class DesignAsset(Base):
+    __tablename__ = "design_assets"
+    __table_args__ = (
+        Index("ix_das_folder_active", "folder_id", "is_deleted", "updated_at"),
+        Index("ix_das_project_active", "library_project_id", "is_deleted", "updated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("das"))
+    library_project_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("design_library_projects.id", ondelete="RESTRICT"), nullable=False
+    )
+    folder_id: Mapped[Optional[str]] = mapped_column(
+        String(40), ForeignKey("design_library_folders.id", ondelete="SET NULL"), nullable=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    creator_ldap: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class DesignAssetVersion(Base):
+    __tablename__ = "design_asset_versions"
+    __table_args__ = (
+        UniqueConstraint("asset_id", "version_num", name="uq_design_asset_version_num"),
+        Index("ix_dav_asset_active_ver", "asset_id", "is_deleted", "version_num"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("dav"))
+    asset_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("design_assets.id", ondelete="RESTRICT"), nullable=False
+    )
+    version_num: Mapped[int] = mapped_column(Integer, nullable=False)
+    version_label: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    image_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    width: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    height: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    file_size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    uploader_ldap: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    mastergo_url: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

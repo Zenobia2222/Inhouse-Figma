@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Info,
+  Images,
   Link2,
   Loader2,
   MousePointerClick,
@@ -44,6 +45,18 @@ interface DesignDeconstructModalProps {
   open: boolean
   projectId: string | null
   sharedElements: SharedElement[]
+  initialLibraryRef?: {
+    source_hash: string
+    image_url: string
+    width: number
+    height: number
+    name: string
+    design_asset_id: string
+    design_version_id: string
+    design_version_num: number
+    version_label?: string
+  } | null
+  onOpenDesignLibraryPick?: () => void
   onClose: () => void
   onBringToChat: (payload: {
     privateAssets: CroppedAssetOut[]
@@ -53,6 +66,11 @@ interface DesignDeconstructModalProps {
     referenceImageUrl: string
     referenceWidth: number
     referenceHeight: number
+    designAssetId?: string | null
+    designVersionId?: string | null
+    designVersionNum?: number | null
+    designName?: string | null
+    versionLabel?: string | null
   }) => void
   onSharedElementsUpdated: () => Promise<void> | void
   onOpenByokModal: () => void
@@ -117,6 +135,8 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
   open,
   projectId,
   sharedElements,
+  initialLibraryRef,
+  onOpenDesignLibraryPick,
   onClose,
   onBringToChat,
   onSharedElementsUpdated,
@@ -124,6 +144,13 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
   onToast,
 }) => {
   const [imageInfo, setImageInfo] = useState<DeconstructImageOut | null>(null)
+  const [sourceMeta, setSourceMeta] = useState<{
+    design_asset_id: string
+    design_version_id: string
+    design_version_num: number
+    name: string
+    version_label?: string
+  } | null>(null)
   const [nodes, setNodes] = useState<EditableDeconstructNode[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [undoStack, setUndoStack] = useState<EditableDeconstructNode[][]>([])
@@ -199,8 +226,31 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       setExtracting(false)
       setDragState(null)
       setDraftDrawRect(null)
+    } else if (initialLibraryRef) {
+      setImageInfo({
+        raw_hash: initialLibraryRef.source_hash,
+        source_hash: initialLibraryRef.source_hash,
+        image_url: initialLibraryRef.image_url,
+        width: initialLibraryRef.width,
+        height: initialLibraryRef.height,
+        size_bytes: 0,
+      })
+      setSourceMeta({
+        design_asset_id: initialLibraryRef.design_asset_id,
+        design_version_id: initialLibraryRef.design_version_id,
+        design_version_num: initialLibraryRef.design_version_num,
+        name: initialLibraryRef.name,
+        version_label: initialLibraryRef.version_label,
+      })
+      setNodes([])
+      setSelectedId(null)
+      setUndoStack([])
+      setRedoStack([])
+      setExtractWarnings([])
+      setExtractEmptyOk(false)
+      setZoom(1)
     }
-  }, [open])
+  }, [open, initialLibraryRef])
 
   const selectedNode = useMemo(
     () => nodes.find((n) => n.temp_id === selectedId) || null,
@@ -349,6 +399,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
     try {
       const out = await api.uploadDeconstructImage(projectId, file)
       setImageInfo(out)
+      setSourceMeta(null)
       setNodes([])
       setSelectedId(null)
       setExtractEmptyOk(false)
@@ -533,6 +584,11 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
         referenceImageUrl: imageInfo.image_url,
         referenceWidth: imageInfo.width,
         referenceHeight: imageInfo.height,
+        designAssetId: sourceMeta?.design_asset_id ?? null,
+        designVersionId: sourceMeta?.design_version_id ?? null,
+        designVersionNum: sourceMeta?.design_version_num ?? null,
+        designName: sourceMeta?.name ?? null,
+        versionLabel: sourceMeta?.version_label ?? null,
       })
     } catch (err) {
       onToast(err instanceof Error ? err.message : '裁切图元失败', 'error')
@@ -692,7 +748,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
               <Info className="w-3.5 h-3.5 shrink-0" />
             </span>
             <span className="truncate font-mono">
-              {imageInfo ? `${imageInfo.width}×${imageInfo.height}` : 'PNG / JPG / WebP ≤ 5MB'}
+              {imageInfo ? `${imageInfo.width}×${imageInfo.height}` : 'PNG / JPG / WebP ≤ 20MB'}
             </span>
           </div>
 
@@ -903,10 +959,23 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                 </div>
                 <div className="text-sm font-medium">拖入或点击上传静态设计稿</div>
                 <div className="text-xs leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>
-                  支持 PNG / JPG / WebP（≤ 5 MB，自动正向归一化）
+                  支持 PNG / JPG / WebP（≤ 20 MB，自动正向归一化）
                   <br />
                   拆解出的高清图元可直接带入对话生成 Demo
                 </div>
+                {onOpenDesignLibraryPick && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onOpenDesignLibraryPick()
+                    }}
+                    className="pf-btn mt-2 px-3 py-1.5 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Images className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
+                    从设计稿库选择
+                  </button>
+                )}
               </div>
             ) : (
               <div
