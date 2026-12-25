@@ -175,6 +175,11 @@ export default function App() {
   const [pickForChatActive, setPickForChatActive] = useState(false)
   const [deselectTargetSignal, setDeselectTargetSignal] = useState<{ pf_id: string; seq: number } | null>(null)
   const [referenceDesigns, setReferenceDesigns] = useState<AttachedReferenceDesign[]>([])
+  const [genMode, setGenMode] = useState<'revise' | 'redesign'>('revise')
+  const [uploadingTempRefCount, setUploadingTempRefCount] = useState(0)
+  const pageSessionRef = useRef(0)
+  const referenceDesignsRef = useRef<AttachedReferenceDesign[]>([])
+  referenceDesignsRef.current = referenceDesigns
   const updateSharedSelection = (selected: SharedElement[]) => {
     const ids = new Set(selected.map(item => item.id))
     setAttachedElements(selected)
@@ -602,6 +607,9 @@ export default function App() {
   const effectivePageId = activePage?.id ?? null
 
   useEffect(() => {
+    pageSessionRef.current += 1
+    setGenMode('revise')
+    setUploadingTempRefCount(0)
     setViewport(readStoredPageViewport(effectivePageId))
     setSfsTargets(null)
     setHtmlStudioOpen(false)
@@ -831,15 +839,42 @@ export default function App() {
     }
   }
 
+  const effectiveBaseVer = selectedVersion ?? activePage?.baseline_version ?? 0
+  const hasExistingPageVersion = Boolean(activePage ? activePage.current_version > 0 : activeProject && activeProject.current_version > 0)
+  const isFullPageBuild = !hasExistingPageVersion || genMode === 'redesign' || effectiveBaseVer === 0
+  const maxReferences = isFullPageBuild ? 1 : 3
+  const canAttachDesign = Boolean(activePage && activePage.page_type !== 'flow' && !activeMasterGoBundle)
+  const canAttachDesignRef = useRef(canAttachDesign)
+  canAttachDesignRef.current = canAttachDesign
+  const maxReferencesRef = useRef(maxReferences)
+  maxReferencesRef.current = maxReferences
+
+  const handleGenModeChange = (nextMode: 'revise' | 'redesign') => {
+    if (nextMode === 'redesign' && referenceDesignsRef.current.length > 1) {
+      if (!window.confirm('切换到「从零重构并替换 V1」仅支持 1 张设计稿，确定仅保留第 1 张并移除其余参考图吗？')) {
+        return
+      }
+      const [first, ...rest] = referenceDesignsRef.current
+      for (const rd of rest) {
+        if ((rd.privateAssets?.length || 0) > 0 || (rd.sharedElements?.length || 0) > 0) {
+          removeReferenceDesignCascade(rd, [first])
+        }
+      }
+      setReferenceDesigns([first])
+    }
+    setGenMode(nextMode)
+  }
+
   const makeRefKey = (source: 'library' | 'temp', idOrHash: string) =>
     `${source}:${idOrHash}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`
 
   const bindMasterGoBundle = (bundle: MasterGoBundleOut): boolean => {
-    if (referenceDesigns.length > 0) {
+    if (referenceDesignsRef.current.length > 0) {
       if (!window.confirm('绑定 MasterGo 快照将清空当前已挂载的参考设计稿与拆解图元，确定继续吗？')) {
         return false
       }
     }
+    pageSessionRef.current += 1
     setActiveMasterGoBundle(bundle)
     setRecoverableMasterGoBundle(bundle)
     applyAndPersistPageViewport(effectivePageId, bundle.canvas_width, bundle.canvas_height)
@@ -891,7 +926,8 @@ export default function App() {
     }
   }
 
-  const appendReferenceDesignWithGuard = (next: AttachedReferenceDesign): boolean => {
+  const appendReferenceDesignsBatch = (items: AttachedReferenceDesign[]): boolean => {
+    if (items.length === 0) return false
     if (!activePage || activePage.page_type === 'flow') {
       toast('交互流程页不支持挂载参考设计稿', 'error')
       return false
@@ -900,26 +936,68 @@ export default function App() {
       toast('当前已绑定 MasterGo 快照，请先解除绑定再挂载设计稿', 'error')
       return false
     }
-    const baseVer = selectedVersion ?? activePage.baseline_version ?? 0
-    const maxRefs = baseVer === 0 ? 1 : 3
-    if (maxRefs === 1 && referenceDesigns.length >= 1) {
-      if (!window.confirm('当前页面为空页（首版整页还原仅支持 1 张设计稿），确定替换为新设计稿吗？')) {
-        return false
+    const current = referenceDesignsRef.current
+    const limit = maxReferencesRef.current
+
+    // Deduplicate against current list and within batch (aligns with backend M5 422)
+    const seenHashes = new Set(current.map((rd) => rd.image_hash.toLowerCase()))
+    const seenVersionIds = new Set(current.map((rd) => rd.design_version_id).filter(Boolean) as string[])
+    const filtered: AttachedReferenceDesign[] = []
+    for (const item of items) {
+      const h = item.image_hash.toLowerCase()
+      const vid = item.design_version_id || null
+      if (seenHashes.has(h) || (vid && seenVersionIds.has(vid))) {
+        continue
       }
-      const old = referenceDesigns[0]
-      if (old && ((old.privateAssets?.length || 0) > 0 || (old.sharedElements?.length || 0) > 0)) {
-        removeReferenceDesignCascade(old, [])
-      }
-      setReferenceDesigns([next])
-      return true
+      seenHashes.add(h)
+      if (vid) seenVersionIds.add(vid)
+      filtered.push(item)
     }
-    if (referenceDesigns.length >= maxRefs) {
-      toast(`单次迭代最多支持挂载 ${maxRefs} 张参考设计稿，请先移除已有设计稿`, 'error')
+    if (filtered.length === 0) {
+      toast('所选设计稿已在当前对话中，无需重复挂载', 'info')
       return false
     }
-    setReferenceDesigns((prev) => [...prev, next])
+
+    if (limit === 1) {
+      const nextOne = filtered[0]
+      if (current.length >= 1) {
+        if (
+          !window.confirm(
+            genMode === 'redesign'
+              ? '当前为「从零重构并替换 V1」（仅支持 1 张设计稿），确定替换为新设计稿吗？'
+              : '当前页面为空页（首版整页还原仅支持 1 张设计稿），确定替换为新设计稿吗？',
+          )
+        ) {
+          return false
+        }
+        for (const old of current) {
+          if ((old.privateAssets?.length || 0) > 0 || (old.sharedElements?.length || 0) > 0) {
+            removeReferenceDesignCascade(old, [])
+          }
+        }
+      }
+      referenceDesignsRef.current = [nextOne]
+      setReferenceDesigns([nextOne])
+      return true
+    }
+
+    const available = limit - current.length
+    if (available <= 0) {
+      toast(`单次迭代最多支持挂载 ${limit} 张参考设计稿，请先移除已有设计稿`, 'error')
+      return false
+    }
+    const toAppend = filtered.slice(0, available)
+    if (filtered.length > available) {
+      toast(`单次迭代最多 ${limit} 张，已按顺序挂载前 ${toAppend.length} 张`, 'info')
+    }
+    const merged = [...current, ...toAppend]
+    referenceDesignsRef.current = merged
+    setReferenceDesigns(merged)
     return true
   }
+
+  const appendReferenceDesignWithGuard = (next: AttachedReferenceDesign): boolean =>
+    appendReferenceDesignsBatch([next])
 
   const handleUploadTempReference = async (file: File) => {
     if (!activeProjectId || !activePage) return
@@ -931,14 +1009,19 @@ export default function App() {
       toast('当前已绑定 MasterGo 快照，请先解除绑定再上传参考设计稿', 'error')
       return
     }
-    const baseVer = selectedVersion ?? activePage.baseline_version ?? 0
-    const maxRefs = baseVer === 0 ? 1 : 3
-    if (maxRefs === 3 && referenceDesigns.length >= maxRefs) {
-      toast(`单次迭代最多支持挂载 ${maxRefs} 张参考设计稿，请先移除已有设计稿`, 'error')
+    const limit = maxReferencesRef.current
+    if (limit > 1 && referenceDesignsRef.current.length >= limit) {
+      toast(`单次迭代最多支持挂载 ${limit} 张参考设计稿，请先移除已有设计稿`, 'error')
       return
     }
+    const sessionAtStart = pageSessionRef.current
+    setUploadingTempRefCount((c) => c + 1)
     try {
       const uploaded = await api.uploadTempReference(activeProjectId, file)
+      // H5 guard: drop stale response if page switched or MasterGo was bound mid-upload
+      if (pageSessionRef.current !== sessionAtStart || !canAttachDesignRef.current) {
+        return
+      }
       const ok = appendReferenceDesignWithGuard({
         key: makeRefKey('temp', uploaded.image_hash),
         source: 'temp',
@@ -952,13 +1035,37 @@ export default function App() {
         toast(`已挂载临时设计稿「${uploaded.name || file.name}」`, 'success')
       }
     } catch (err) {
-      toast(err instanceof Error ? err.message : '上传参考设计稿失败', 'error')
+      if (pageSessionRef.current === sessionAtStart) {
+        toast(err instanceof Error ? err.message : '上传参考设计稿失败', 'error')
+      }
+    } finally {
+      setUploadingTempRefCount((c) => Math.max(0, c - 1))
     }
   }
+
+  const toAttachedLibraryDesign = (picked: PickedLibraryDesign): AttachedReferenceDesign => ({
+    key: makeRefKey('library', picked.version.id),
+    source: 'library',
+    image_hash: picked.version.image_hash,
+    image_url: picked.version.image_url,
+    name: picked.asset.name,
+    width: picked.version.width,
+    height: picked.version.height,
+    design_asset_id: picked.asset.id,
+    design_version_id: picked.version.id,
+    design_version_num: picked.version.version_num,
+    version_label: picked.version.version_label,
+    is_latest: picked.version.is_latest,
+    latest_version_num: picked.asset.latest_version_num,
+  })
 
   const handlePickFromLibrary = (picked: PickedLibraryDesign) => {
     const { asset, version } = picked
     if (designLibraryMode === 'deconstruct_pick') {
+      if (!canAttachDesign) {
+        toast('当前页面不支持拆图元（联调页或已绑定 MasterGo 快照）', 'error')
+        return
+      }
       setDeconstructInitialRef({
         source_hash: version.image_hash,
         image_url: version.image_url,
@@ -974,24 +1081,23 @@ export default function App() {
       setDeconstructModalOpen(true)
       return
     }
-    const ok = appendReferenceDesignWithGuard({
-      key: makeRefKey('library', version.id),
-      source: 'library',
-      image_hash: version.image_hash,
-      image_url: version.image_url,
-      name: asset.name,
-      width: version.width,
-      height: version.height,
-      design_asset_id: asset.id,
-      design_version_id: version.id,
-      design_version_num: version.version_num,
-      version_label: version.version_label,
-      is_latest: version.is_latest,
-      latest_version_num: asset.latest_version_num,
-    })
+    const ok = appendReferenceDesignWithGuard(toAttachedLibraryDesign(picked))
     if (ok) {
       setDesignLibraryOpen(false)
       toast(`已挂载「${asset.name} · v${version.version_num}」`, 'success')
+    }
+  }
+
+  const handlePickMultipleFromLibrary = (pickedList: PickedLibraryDesign[]) => {
+    if (pickedList.length === 0) return
+    const ok = appendReferenceDesignsBatch(pickedList.map(toAttachedLibraryDesign))
+    if (ok) {
+      toast(
+        pickedList.length === 1
+          ? `已挂载「${pickedList[0].asset.name} · v${pickedList[0].version.version_num}」`
+          : `已按顺序挂载 ${pickedList.length} 张共享设计稿`,
+        'success',
+      )
     }
   }
 
@@ -1139,13 +1245,12 @@ export default function App() {
       }
       if (mode === 'redesign') {
         commitOverridesRef.current.delete(`${activePage.id}:1`)
-      } else {
-        setAttachedElements([])
-        setAttachedPrivateAssets([])
-        setSelectedCanvasTargets([])
-        setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
-        setReferenceDesigns([])
       }
+      setAttachedElements([])
+      setAttachedPrivateAssets([])
+      setSelectedCanvasTargets([])
+      setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
+      setReferenceDesigns([])
       if (isFlow) setSelectedSourcePageIds([])
       setRuns((prev) => [...prev, runForDisplay])
       setProjects((prev) =>
@@ -1493,7 +1598,12 @@ export default function App() {
               onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
               onOpenImportHtml={() => setImportModalOpen(true)}
               onOpenMasterGoModal={() => setMasterGoModalOpen(true)}
+              designAttachBlocked={!canAttachDesign}
               onOpenDesignLibrary={() => {
+                if (!canAttachDesign) {
+                  toast('当前已绑定 MasterGo 快照或为联调页，暂不支持挂载设计稿', 'error')
+                  return
+                }
                 setDesignLibraryUploadFile(null)
                 setDesignLibraryMode('pick')
                 setDesignLibraryOpen(true)
@@ -1591,6 +1701,11 @@ export default function App() {
                   selectedCanvasTargets={selectedCanvasTargets}
                   onGenerateSfsFromSelection={showLegacySfs ? setSfsTargets : undefined}
                   referenceDesigns={referenceDesigns}
+                  genMode={genMode}
+                  onGenModeChange={handleGenModeChange}
+                  maxReferences={maxReferences}
+                  isFullPageBuild={isFullPageBuild}
+                  uploadingTempRefCount={uploadingTempRefCount}
                   onRemoveReferenceDesign={handleRemoveReferenceDesign}
                   onOpenDesignLibraryPick={() => {
                     setDesignLibraryUploadFile(null)
@@ -1826,12 +1941,21 @@ export default function App() {
         mode={designLibraryMode}
         currentWorkspaceProjectName={activeProject?.name}
         initialUploadFile={designLibraryUploadFile}
+        maxSelectCount={isFullPageBuild ? 1 : Math.max(0, maxReferences - referenceDesigns.length)}
+        isFullPageBuild={isFullPageBuild}
+        existingHashes={referenceDesigns.map((rd) => rd.image_hash)}
+        canDeconstruct={canAttachDesign}
         onClose={() => {
           setDesignLibraryOpen(false)
           setDesignLibraryUploadFile(null)
         }}
         onPickVersion={handlePickFromLibrary}
+        onPickMultiple={handlePickMultipleFromLibrary}
         onDeconstructVersion={(picked) => {
+          if (!canAttachDesign) {
+            toast('当前页面不支持拆图元（联调页或已绑定 MasterGo 快照）', 'error')
+            return
+          }
           setDeconstructInitialRef({
             source_hash: picked.version.image_hash,
             image_url: picked.version.image_url,
@@ -1879,13 +2003,18 @@ export default function App() {
           designName,
           versionLabel,
         }) => {
+          // H3 guard: reject bringing deconstructed assets into MasterGo-bound or flow pages
+          if (!canAttachDesignRef.current) {
+            toast('当前页面为联调页或已绑定 MasterGo 快照，无法带入拆解图元', 'error')
+            return
+          }
           const isLibrary = Boolean(designVersionId)
-          const baseVer = selectedVersion ?? activePage?.baseline_version ?? 0
-          const maxRefs = baseVer === 0 ? 1 : 3
-          const existingIdx = referenceDesigns.findIndex((rd) =>
+          const current = referenceDesignsRef.current
+          const limit = maxReferencesRef.current
+          const existingIdx = current.findIndex((rd) =>
             isLibrary
-              ? rd.design_version_id === designVersionId
-              : rd.source === 'temp' && rd.image_hash === referenceImageHash,
+              ? rd.design_version_id === designVersionId || rd.image_hash.toLowerCase() === referenceImageHash.toLowerCase()
+              : rd.image_hash.toLowerCase() === referenceImageHash.toLowerCase(),
           )
           const newEntry: AttachedReferenceDesign = {
             key: makeRefKey(isLibrary ? 'library' : 'temp', designVersionId || referenceImageHash),
@@ -1903,22 +2032,34 @@ export default function App() {
             sharedElements: linked,
             sharedPlacements,
           }
+          const hasExistingDeconstruct = current.some(
+            (rd, idx) =>
+              idx !== existingIdx &&
+              ((rd.privateAssets?.length || 0) > 0 || (rd.sharedPlacements?.length || 0) > 0),
+          )
           let nextRefs: AttachedReferenceDesign[]
           let replacedOld: AttachedReferenceDesign[] = []
           if (existingIdx >= 0) {
-            replacedOld = [referenceDesigns[existingIdx]]
-            nextRefs = referenceDesigns.map((rd, idx) => (idx === existingIdx ? newEntry : rd))
-          } else if (maxRefs === 1 && referenceDesigns.length >= 1) {
-            if (!window.confirm('当前页面为空页（仅支持 1 张设计稿），确定替换为本次拆解的设计稿吗？')) {
+            replacedOld = [current[existingIdx]]
+            nextRefs = current.map((rd, idx) => (idx === existingIdx ? newEntry : rd))
+          } else if (limit === 1 && current.length >= 1) {
+            if (!window.confirm('当前模式仅支持 1 张设计稿，确定替换为本次拆解的设计稿吗？')) {
               return
             }
-            replacedOld = [...referenceDesigns]
+            replacedOld = [...current]
             nextRefs = [newEntry]
-          } else if (referenceDesigns.length >= maxRefs) {
-            toast(`单次迭代最多支持挂载 ${maxRefs} 张参考设计稿，请先移除已有设计稿`, 'error')
+          } else if (hasExistingDeconstruct && (privateAssets.length > 0 || sharedPlacements.length > 0)) {
+            // M4 guard: avoid mixing deconstructed crops from multiple designs
+            if (!window.confirm('当前已带入另一张设计稿的拆解图元，确定替换为本次拆解的设计稿吗？')) {
+              return
+            }
+            replacedOld = [...current]
+            nextRefs = [newEntry]
+          } else if (current.length >= limit) {
+            toast(`单次迭代最多支持挂载 ${limit} 张参考设计稿，请先移除已有设计稿`, 'error')
             return
           } else {
-            nextRefs = [...referenceDesigns, newEntry]
+            nextRefs = [...current, newEntry]
           }
 
           const keepPrivateHashes = new Set<string>()

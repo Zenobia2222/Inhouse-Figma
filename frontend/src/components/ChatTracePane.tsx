@@ -116,6 +116,11 @@ interface ChatTracePaneProps {
   attachedPrivateAssets: CroppedAssetOut[]
   selectedCanvasTargets?: SelectedCanvasTarget[]
   referenceDesigns?: AttachedReferenceDesign[]
+  genMode?: 'revise' | 'redesign'
+  onGenModeChange?: (mode: 'revise' | 'redesign') => void
+  maxReferences?: number
+  isFullPageBuild?: boolean
+  uploadingTempRefCount?: number
   onRemoveReferenceDesign?: (key: string) => void
   onOpenDesignLibraryPick?: () => void
   onUploadTempReference?: (file: File) => Promise<void>
@@ -177,6 +182,11 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   attachedPrivateAssets,
   selectedCanvasTargets = [],
   referenceDesigns = [],
+  genMode: controlledGenMode,
+  onGenModeChange,
+  maxReferences,
+  isFullPageBuild: controlledIsFullPageBuild,
+  uploadingTempRefCount = 0,
   onRemoveReferenceDesign,
   onOpenDesignLibraryPick,
   onUploadTempReference,
@@ -218,6 +228,8 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   const [designsCollapsed, setDesignsCollapsed] = useState(false)
   const [designMenuOpen, setDesignMenuOpen] = useState(false)
   const [uploadingTempRef, setUploadingTempRef] = useState(false)
+  const [composerDragOver, setComposerDragOver] = useState(false)
+  const [zoomedRefDesign, setZoomedRefDesign] = useState<{ url: string; title: string } | null>(null)
   const [refShiftNotice, setRefShiftNotice] = useState(false)
   const designMenuRef = useRef<HTMLDivElement | null>(null)
   const tempRefInputRef = useRef<HTMLInputElement | null>(null)
@@ -227,7 +239,12 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   const [previewDesign, setPreviewDesign] = useState<ProjectDesign | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [inspectorTab, setInspectorTab] = useState<'chat' | 'context'>('chat')
-  const [genMode, setGenMode] = useState<'revise' | 'redesign'>('revise')
+  const [internalGenMode, setInternalGenMode] = useState<'revise' | 'redesign'>('revise')
+  const genMode = controlledGenMode ?? internalGenMode
+  const setGenMode = (next: 'revise' | 'redesign') => {
+    if (onGenModeChange) onGenModeChange(next)
+    else setInternalGenMode(next)
+  }
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   const isFlowPage = activePage?.page_type === 'flow'
@@ -251,8 +268,12 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   const pageNameById = new Map(projectPages.map((pg) => [pg.id, pg.name]))
 
   useEffect(() => {
-    setGenMode(hasExistingVersion ? 'revise' : 'revise')
-  }, [project?.id, activePage?.id, hasExistingVersion])
+    if (!onGenModeChange) setInternalGenMode('revise')
+  }, [project?.id, activePage?.id, hasExistingVersion, onGenModeChange])
+
+  const effectiveIsFullPageBuild = controlledIsFullPageBuild ?? (!hasExistingVersion || genMode === 'redesign')
+  const effectiveMaxRefs = maxReferences ?? (effectiveIsFullPageBuild ? 1 : 3)
+  const isUploadingAnyRef = uploadingTempRef || uploadingTempRefCount > 0
 
   useEffect(() => {
     if (!isRunning) return
@@ -304,7 +325,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   }
 
   const handleSend = async () => {
-    if (!project || isRunning || submitting || needsFlowSource || !promptDraft.trim()) return
+    if (!project || isRunning || submitting || isUploadingAnyRef || needsFlowSource || !promptDraft.trim()) return
     if (genMode === 'redesign' && !canRedesign) return
     setSubmitting(true)
     setInspectorTab('chat')
@@ -1019,68 +1040,133 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 </button>
               )}
               {referenceDesigns.length > 0 ? (
-                <>
-                  <span
-                    className="px-1.5 py-0.5 rounded text-[10px] font-medium border"
-                    style={{
-                      backgroundColor: 'var(--pf-bg-subtle)',
-                      borderColor: 'var(--pf-border)',
-                      color: 'var(--pf-text-secondary)',
-                    }}
-                  >
-                    {!hasExistingVersion || genMode === 'redesign'
-                      ? '模式：首版整页还原'
-                      : '模式：迭代融入参考图'}
-                  </span>
-                  {referenceDesigns.map((rd, idx) => (
-                    <div
-                      key={rd.key}
-                      title={`${rd.name} (${rd.width}×${rd.height})`}
-                      className="pf-btn-accent-soft flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 text-[11px]"
+                <div className="w-full space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                    <span
+                      className="px-2 py-0.5 rounded-full font-medium border inline-flex items-center gap-1"
+                      style={{
+                        backgroundColor: 'var(--pf-bg-subtle)',
+                        borderColor: 'var(--pf-border)',
+                        color: 'var(--pf-text-secondary)',
+                      }}
                     >
-                      <span className="px-1 rounded text-[9px] font-mono bg-black/15">图 {idx + 1}</span>
-                      <img src={rd.image_url} alt={rd.name} className="w-5 h-5 rounded object-cover" />
-                      <span className="max-w-[110px] truncate">
-                        {rd.source === 'library' && rd.design_version_num
-                          ? `${rd.name} · v${rd.design_version_num}`
-                          : `临时 · ${rd.name}`}
-                      </span>
-                      {rd.source === 'library' && rd.is_latest === false && (
-                        <span className="pf-pill-warn px-1 rounded text-[9px] whitespace-nowrap">非最新</span>
-                      )}
-                      {rd.source === 'temp' && onSaveTempToLibrary && (
+                      {effectiveIsFullPageBuild
+                        ? `首版整页还原 (${referenceDesigns.length}/${effectiveMaxRefs})`
+                        : `增量分支融入 (${referenceDesigns.length}/${effectiveMaxRefs}) · 保留现有页面与视口`}
+                    </span>
+                    {refShiftNotice && (
+                      <span style={{ color: 'var(--pf-warn-text)' }}>剩余参考图序号已顺移</span>
+                    )}
+                  </div>
+
+                  {/* Visual-first thumbnail cards */}
+                  <div className="flex flex-wrap gap-2">
+                    {referenceDesigns.map((rd, idx) => (
+                      <div
+                        key={rd.key}
+                        className="group relative flex items-center gap-2 p-1.5 pr-2 rounded-xl border transition max-w-[230px]"
+                        style={{
+                          backgroundColor: 'var(--pf-bg-card)',
+                          borderColor: 'var(--pf-border)',
+                        }}
+                      >
                         <button
                           type="button"
-                          onClick={() => onSaveTempToLibrary(rd)}
-                          className="text-[9px] underline opacity-80 hover:opacity-100 cursor-pointer whitespace-nowrap"
-                          title="将此临时参考图存入团队设计稿库"
+                          onClick={() =>
+                            setZoomedRefDesign({
+                              url: rd.image_url,
+                              title: `图 ${idx + 1} · ${rd.name}${rd.design_version_num ? ` (v${rd.design_version_num})` : ''}`,
+                            })
+                          }
+                          title="点击放大查看参考图"
+                          className="relative w-11 h-11 rounded-lg overflow-hidden bg-black/20 shrink-0 cursor-zoom-in border"
+                          style={{ borderColor: 'var(--pf-divider)' }}
                         >
-                          存入库
+                          <img src={rd.image_url} alt={rd.name} className="w-full h-full object-cover" />
+                          <span
+                            className="absolute top-0.5 left-0.5 px-1 rounded text-[9px] font-mono font-semibold text-white"
+                            style={{ backgroundColor: 'var(--pf-accent)' }}
+                          >
+                            图{idx + 1}
+                          </span>
                         </button>
-                      )}
-                      {onRemoveReferenceDesign && (
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="text-[11px] font-medium truncate" title={`${rd.name} (${rd.width}×${rd.height})`}>
+                            {rd.name}
+                          </div>
+                          <div className="flex items-center gap-1 text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>
+                            {rd.source === 'library' && rd.design_version_num ? (
+                              <span className="font-mono">v{rd.design_version_num}</span>
+                            ) : (
+                              <span>临时图</span>
+                            )}
+                            {rd.source === 'library' && rd.is_latest === false && (
+                              <span className="pf-pill-warn px-1 rounded text-[9px]">非最新</span>
+                            )}
+                            {rd.source === 'temp' && onSaveTempToLibrary && (
+                              <button
+                                type="button"
+                                onClick={() => onSaveTempToLibrary(rd)}
+                                className="underline hover:opacity-100 opacity-80 cursor-pointer"
+                                style={{ color: 'var(--pf-accent)' }}
+                                title="将此临时参考图存入团队设计稿库"
+                              >
+                                存入库
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {onRemoveReferenceDesign && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (idx === 0 && referenceDesigns.length > 1) {
+                                setRefShiftNotice(true)
+                              }
+                              onRemoveReferenceDesign(rd.key)
+                            }}
+                            className="p-0.5 rounded-md hover:bg-black/10 cursor-pointer self-start opacity-70 hover:opacity-100"
+                            title="移除参考图"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Contextual Prompt Guidance Chips for V2+ incremental branch integration */}
+                  {!effectiveIsFullPageBuild && !isFlowPage && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <span className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>
+                        快捷描述：
+                      </span>
+                      {[
+                        referenceDesigns.length > 1
+                          ? '点击当前页面按钮后弹出「图 1」，确认后进入「图 2」'
+                          : '点击当前页面指定按钮后，以弹窗/抽屉形式展示「图 1」',
+                        '保留现有主界面和交互逻辑，新增入口切换到「图 1」并返回',
+                      ].map((chip) => (
                         <button
+                          key={chip}
                           type="button"
                           onClick={() => {
-                            if (idx === 0 && referenceDesigns.length > 1) {
-                              setRefShiftNotice(true)
-                            }
-                            onRemoveReferenceDesign(rd.key)
+                            const sep = promptDraft.trim() ? '\n' : ''
+                            onPromptDraftChange((promptDraft + sep + chip).slice(0, 5000))
                           }}
-                          className="p-0.5 rounded cursor-pointer hover:opacity-80"
-                          title="移除参考图"
+                          className="px-2 py-0.5 rounded-full text-[10px] border transition hover:border-[var(--pf-accent)] cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--pf-bg-subtle)',
+                            borderColor: 'var(--pf-border)',
+                            color: 'var(--pf-text-secondary)',
+                          }}
                         >
-                          <X className="w-3 h-3" />
+                          + {chip}
                         </button>
-                      )}
+                      ))}
                     </div>
-                  ))}
-                  {refShiftNotice && (
-                    <span className="text-[10px]" style={{ color: 'var(--pf-warn-text)' }}>
-                      剩余参考图序号已顺移
-                    </span>
                   )}
-                </>
+                </div>
               ) : referenceImageUrl ? (
                 <div className="pf-btn-accent-soft flex items-center gap-1.5 pl-1 pr-2 py-0.5 text-[11px]">
                   <img src={referenceImageUrl} alt="设计稿参考" className="w-5 h-5 rounded object-cover" />
@@ -1499,9 +1585,16 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
             onDragOver={(e) => {
               if (!isFlowPage && !activeMasterGoBundle && e.dataTransfer.types.includes('Files')) {
                 e.preventDefault()
+                setComposerDragOver(true)
+              }
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setComposerDragOver(false)
               }
             }}
             onDrop={(e) => {
+              setComposerDragOver(false)
               const f = e.dataTransfer.files?.[0]
               if (f) {
                 e.preventDefault()
@@ -1516,8 +1609,22 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
             style={{
               borderRadius: isFloating ? '14px' : isConsole ? '2px' : isEditorial ? '12px' : 'var(--pf-radius-md)',
               boxShadow: isEditorial ? 'var(--pf-shadow-card)' : undefined,
+              borderColor: composerDragOver ? 'var(--pf-accent)' : undefined,
             }}
           >
+            {composerDragOver && (
+              <div
+                className="absolute inset-1 z-20 rounded-xl border-2 border-dashed flex items-center justify-center gap-2 text-xs font-medium pointer-events-none backdrop-blur-xs"
+                style={{
+                  borderColor: 'var(--pf-accent)',
+                  backgroundColor: 'color-mix(in srgb, var(--pf-bg-panel) 88%, transparent)',
+                  color: 'var(--pf-accent)',
+                }}
+              >
+                <ImagePlus className="w-4 h-4" />
+                <span>松手挂载为本轮临时参考图（默认不入共享库）</span>
+              </div>
+            )}
             <button
               type="button"
               className="pf-btn absolute top-1.5 right-1.5 z-10 cursor-pointer p-1.5"
@@ -1630,7 +1737,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                     <button
                       type="button"
                       onClick={() => setDesignMenuOpen((v) => !v)}
-                      disabled={!project || isRunning || isFlowPage || Boolean(activeMasterGoBundle) || uploadingTempRef}
+                      disabled={!project || isRunning || isFlowPage || Boolean(activeMasterGoBundle) || isUploadingAnyRef}
                       title={
                         isFlowPage
                           ? '联调页不支持挂载参考设计稿'
@@ -1640,12 +1747,12 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                       }
                       className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
                     >
-                      {uploadingTempRef ? (
+                      {isUploadingAnyRef ? (
                         <Loader2 className="w-3 h-3 animate-spin shrink-0" style={{ color: 'var(--pf-accent)' }} />
                       ) : (
                         <Images className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
                       )}
-                      <span>设计稿</span>
+                      <span>{isUploadingAnyRef ? '上传中...' : '设计稿'}</span>
                     </button>
                     {designMenuOpen && (
                       <div className="pf-popover absolute left-0 bottom-9 w-56 py-1.5 z-50 text-xs shadow-xl">
@@ -1752,7 +1859,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                   <button
                     type="button"
                     onClick={handleSend}
-                    disabled={!project || isRunning || submitting || needsFlowSource || !promptDraft.trim() || (genMode === 'redesign' && !canRedesign)}
+                    disabled={!project || isRunning || submitting || isUploadingAnyRef || needsFlowSource || !promptDraft.trim() || (genMode === 'redesign' && !canRedesign)}
                     className="pf-btn-primary px-3 py-1.5 disabled:opacity-40 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
                     style={{
                       borderRadius: isFloating ? '9999px' : isConsole ? '2px' : 'var(--pf-radius-sm)',
@@ -1798,6 +1905,22 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
           <button type="button" className="pf-btn-primary shrink-0 cursor-pointer px-4 py-2" onClick={() => editor.current?.close()}>完成编辑</button>
         </div>
       </dialog>
+      {zoomedRefDesign && (
+        <div
+          onClick={() => setZoomedRefDesign(null)}
+          className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-xs flex flex-col items-center justify-center p-6 cursor-zoom-out"
+        >
+          <div className="mb-3 flex items-center gap-3 text-white text-xs">
+            <span className="font-medium">{zoomedRefDesign.title}</span>
+            <span className="opacity-65">点击任意处关闭</span>
+          </div>
+          <img
+            src={zoomedRefDesign.url}
+            alt={zoomedRefDesign.title}
+            className="max-w-[92vw] max-h-[82vh] object-contain rounded-lg shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   )
 }

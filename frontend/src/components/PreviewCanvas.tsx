@@ -80,6 +80,7 @@ interface PreviewCanvasProps {
   onOpenImportHtml: () => void
   onOpenMasterGoModal?: () => void
   onOpenDesignLibrary?: () => void
+  designAttachBlocked?: boolean
   onRepairRuntimeError: (errorMsg: string) => void
   onVisualPatched?: (res: ImportHtmlOut) => Promise<void> | void
   onSelectedTargetsChange?: (targets: SelectedCanvasTarget[]) => void
@@ -156,6 +157,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
   onOpenImportHtml,
   onOpenMasterGoModal,
   onOpenDesignLibrary,
+  designAttachBlocked = false,
   onRepairRuntimeError,
   onVisualPatched,
   onSelectedTargetsChange,
@@ -1489,17 +1491,18 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
           <div className={`grid grid-cols-1 gap-3 mx-auto ${onOpenMasterGoModal ? 'sm:grid-cols-3 max-w-3xl' : 'sm:grid-cols-2 max-w-xl'}`}>
             {[
               ...(onOpenMasterGoModal
-                ? [{ label: '从 MasterGo 导入设计稿', icon: Layers, action: onOpenMasterGoModal }]
+                ? [{ label: '从 MasterGo 导入设计稿', icon: Layers, action: onOpenMasterGoModal, blocked: false }]
                 : []),
-              { label: '拆图元', icon: Scissors, action: onOpenDeconstructModal },
-              { label: '导入已有 HTML 继续修改', icon: FileUp, action: onOpenImportHtml },
-            ].map(({ label, icon: Icon, action }) => (
+              { label: '拆图元', icon: Scissors, action: onOpenDeconstructModal, blocked: designAttachBlocked },
+              { label: '导入已有 HTML 继续修改', icon: FileUp, action: onOpenImportHtml, blocked: false },
+            ].map(({ label, icon: Icon, action, blocked }) => (
               <button
                 key={label}
                 type="button"
                 onClick={action}
-                disabled={isRunning}
-                className="pf-btn inline-flex w-full items-center justify-center gap-2 px-3 py-3 text-sm font-semibold shadow-sm cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                disabled={isRunning || blocked}
+                title={blocked ? '当前已绑定 MasterGo 快照，请先解除绑定后再使用' : undefined}
+                className="pf-btn inline-flex w-full items-center justify-center gap-2 px-3 py-3 text-sm font-semibold shadow-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
               >
                 <Icon className="size-4 shrink-0" style={{ color: 'var(--pf-accent)' }} />
                 <span className="truncate">{label}</span>
@@ -1507,14 +1510,16 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
             ))}
           </div>
           {onOpenDesignLibrary && (
-            <div>
+            <div className="pt-1">
               <button
                 type="button"
+                disabled={isRunning || designAttachBlocked}
+                title={designAttachBlocked ? '当前已绑定 MasterGo 快照，请先解除绑定后再从设计稿库选用' : '从团队共享设计稿库挑选设计稿并自动保留版本溯源'}
                 onClick={onOpenDesignLibrary}
-                className="text-xs underline underline-offset-4 hover:opacity-80 cursor-pointer"
-                style={{ color: 'var(--pf-text-muted)' }}
+                className="pf-btn-accent-soft inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium hover:opacity-90 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition"
               >
-                或从团队「设计稿库」直接选用 →
+                <Sparkles className="w-3.5 h-3.5" />
+                从团队「设计稿库」直接选用（共享 · 版本可追溯） →
               </button>
             </div>
           )}
