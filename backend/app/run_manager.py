@@ -20,7 +20,8 @@ from app.commit_suggester import fallback_suggest_from_prompt, schedule_ai_commi
 from app.crypto import decrypt_api_key
 from app.database import async_session_factory
 from app.harness import DEFAULT_FIDELITY_TARGET, DEFAULT_RSI_ROUNDS, MAX_RSI_ROUNDS, clean_gateway_url, parse_harness, resolve_deconstruct
-from app.models import DesignAsset, DesignAssetVersion, MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
+from app.design_library_routes import get_library_version
+from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
 from app.mastergo_pipeline import get_nas_mastergo_bundle_dir
 from app.mastergo_preflight import run_mastergo_preflight
 from app.runners import AgentRunContext, get_agent_runner
@@ -398,11 +399,8 @@ class ConcurrentRunManager:
                 )
             if shared_placements:
                 raise HTTPException(status_code=422, detail="MasterGo 快照不能同时使用 PNG 共享图元位置。")
-            if reference_image_hashes:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="MasterGo 快照不允许同时传入多张 reference_image_hashes。",
-                )
+            if reference_designs or reference_image_hash or reference_image_hashes or element_ids or private_assets:
+                raise HTTPException(status_code=422, detail="MasterGo 快照不能同时挂载参考图、图元或私有素材。")
 
             # Page admission (409)
             if (
@@ -451,26 +449,35 @@ class ConcurrentRunManager:
         # Build unified ordered reference list (library + temp mixed ordering preserved!)
         ordered_raw_refs: list[dict] = []
         seen_ref_hashes: set[str] = set()
-        for rd in (reference_designs or []):
-            if not isinstance(rd, dict):
-                continue
+        seen_versions: set[str] = set()
+        for rd in reference_designs or []:
             h = str(rd.get("image_hash") or "").strip().lower()
-            if not h or h in seen_ref_hashes:
-                continue
+            version_id = str(rd.get("design_version_id") or "").strip() or None
+            source = rd.get("source", "temp")
+            if not h or source not in ("library", "temp"):
+                raise HTTPException(status_code=422, detail="参考图来源或图片 Hash 无效")
+            if source == "library" and not version_id:
+                raise HTTPException(status_code=422, detail="共享设计稿必须指定 design_version_id")
+            if source == "temp" and version_id:
+                raise HTTPException(status_code=422, detail="临时参考图不能指定共享设计稿版本")
+            if h in seen_ref_hashes or version_id in seen_versions:
+                if allow_deleted_design_versions:
+                    continue
+                raise HTTPException(status_code=422, detail="不能重复挂载相同图片或设计稿版本")
             seen_ref_hashes.add(h)
-            ordered_raw_refs.append(
-                {
-                    "source": "library" if rd.get("source") == "library" else "temp",
-                    "image_hash": h,
-                    "design_version_id": (str(rd.get("design_version_id")).strip() or None)
-                    if rd.get("design_version_id")
-                    else None,
-                    "name": (str(rd.get("name") or "").strip()[:120]) or None,
-                }
-            )
+            if version_id:
+                seen_versions.add(version_id)
+            ordered_raw_refs.append({
+                "source": source, "image_hash": h, "design_version_id": version_id,
+                "name": str(rd.get("name") or "").strip()[:120] or None,
+            })
         # Backwards compatibility for legacy single-hash / hashes-list callers
         if not ordered_raw_refs:
-            for legacy_h in [reference_image_hash, *(reference_image_hashes or [])]:
+            # Old clients also mirror the first list item in the singular field.
+            legacy_list = [h.strip().lower() for h in reference_image_hashes or [] if h.strip()]
+            if not allow_deleted_design_versions and len(legacy_list) != len(set(legacy_list)):
+                raise HTTPException(status_code=422, detail="不能重复挂载相同图片")
+            for legacy_h in [reference_image_hash, *legacy_list]:
                 h = (legacy_h or "").strip().lower()
                 if h and h not in seen_ref_hashes:
                     seen_ref_hashes.add(h)
@@ -482,8 +489,6 @@ class ConcurrentRunManager:
             raise HTTPException(status_code=400, detail="联调原型只接受已生成的源页面，请先在单页中使用设计稿。")
         if target_page.page_type != "flow" and source_page_ids:
             raise HTTPException(status_code=400, detail="请在「联调原型」中组合源页面。")
-        if clean_mg_bundle_id and ordered_raw_refs and not (mg_bundle and mg_bundle.reference_image_hash == ordered_raw_refs[0]["image_hash"]):
-            raise HTTPException(status_code=400, detail="已绑定 MasterGo 快照，暂不支持混传其他参考设计稿，请先解除绑定。")
 
         max_refs = 1 if build_baseline == 0 else 3
         if not clean_mg_bundle_id and len(ordered_raw_refs) > max_refs:
@@ -496,6 +501,7 @@ class ConcurrentRunManager:
             raise HTTPException(status_code=400, detail="共享图元位置必须关联单页设计稿")
         if (
             not clean_mg_bundle_id
+            and not allow_deleted_design_versions
             and target_page.page_type == "screen"
             and build_baseline == 0
             and (reference_image_hash or private_assets)
@@ -511,13 +517,6 @@ class ConcurrentRunManager:
         resolved_reference_images: list[dict] = []
         for idx, ref_in in enumerate(ordered_raw_refs, start=1):
             rh = ref_in["image_hash"]
-            try:
-                reference_source = resolve_reference_design_path(user_ldap, project_id, rh)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail="设计稿原图 Hash 无效") from exc
-            if not reference_source.is_file():
-                raise HTTPException(status_code=400, detail="设计稿原图文件不存在，请重新挂载")
-
             design_asset_id: Optional[str] = None
             design_version_id: Optional[str] = ref_in.get("design_version_id")
             design_version_num: Optional[int] = None
@@ -525,18 +524,31 @@ class ConcurrentRunManager:
             version_label: Optional[str] = None
 
             if design_version_id:
-                dver = await db.get(DesignAssetVersion, design_version_id)
-                if not dver or (not allow_deleted_design_versions and dver.is_deleted):
-                    raise HTTPException(status_code=400, detail="所选共享设计稿版本不存在或已删除")
+                row = await get_library_version(db, design_version_id, historical=allow_deleted_design_versions)
+                if not row:
+                    raise HTTPException(status_code=422, detail="所选共享设计稿版本不存在或已删除")
+                dver, dasset = row
                 if dver.image_hash != rh:
-                    raise HTTPException(status_code=400, detail="设计稿版本与图片 Hash 不匹配")
-                dasset = await db.get(DesignAsset, dver.asset_id)
-                if not dasset or (not allow_deleted_design_versions and dasset.is_deleted):
-                    raise HTTPException(status_code=400, detail="所选共享设计稿已删除")
+                    raise HTTPException(status_code=422, detail="设计稿版本与图片 Hash 不匹配")
                 design_asset_id = dasset.id
-                design_name = design_name or dasset.name
+                if not allow_deleted_design_versions or not design_name:
+                    design_name = dasset.name
                 design_version_num = dver.version_num
                 version_label = dver.version_label or ""
+
+            source = ref_in["source"]
+            if allow_deleted_design_versions and source == "temp":
+                # Old snapshots may predate source metadata.
+                source = None
+            try:
+                reference_source = resolve_reference_design_path(user_ldap, project_id, rh, source=source)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="设计稿原图 Hash 无效") from exc
+            if not reference_source.is_file():
+                raise HTTPException(status_code=422 if reference_designs else 400, detail="设计稿原图文件不存在，请重新挂载")
+            if source is None:
+                private = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", rh)
+                source = "temp" if reference_source == private else "library"
 
             if not design_name:
                 legacy_name = await db.scalar(
@@ -549,14 +561,14 @@ class ConcurrentRunManager:
 
             ref_img_url = (
                 f"/api/design-library/assets/{rh}.png"
-                if (ref_in.get("source") == "library" or design_version_id)
+                if source == "library"
                 else f"/api/projects/{project_id}/deconstruct/assets/sources/{rh}.png"
             )
             resolved_reference_images.append(
                 {
                     "image_hash": rh,
                     "name": design_name,
-                    "source": "library" if (ref_in.get("source") == "library" or design_version_id) else "temp",
+                    "source": source,
                     "image_url": ref_img_url,
                     "design_asset_id": design_asset_id,
                     "design_version_id": design_version_id,

@@ -173,8 +173,8 @@ class Run(Base):
     element_snapshots_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # Frozen display info
     source_page_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # Flow assembly source pages
     mastergo_bundle_id: Mapped[Optional[str]] = mapped_column(String(48), nullable=True, index=True)
-    viewport_width: Mapped[int] = mapped_column(Integer, default=1920, nullable=False)
-    viewport_height: Mapped[int] = mapped_column(Integer, default=1200, nullable=False)
+    viewport_width: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    viewport_height: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     baseline_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     result_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="running", index=True, nullable=False)

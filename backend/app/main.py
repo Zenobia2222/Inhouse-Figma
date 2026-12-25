@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import logging
 import mimetypes
@@ -135,6 +137,7 @@ from app.schemas import (
 )
 from app.seed_elements import seed_preset_elements
 from app.storage import (
+    normalize_design_png,
     atomic_write_bytes,
     atomic_write_text,
     commit_html_to_nas_version,
@@ -1473,11 +1476,12 @@ async def upload_deconstruct_image(
     db: AsyncSession = Depends(get_db),
 ):
     await _require_owned_project(db, project_id, user)
-    raw = await file.read()
-    if len(raw) > 5 * 1024 * 1024:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="设计稿图片不能超过 5MB")
+    raw = await design_library_routes.read_design_upload(file)
     try:
-        raw_hash, source_hash, png_bytes, width, height = normalize_design_image(raw)
+        png_bytes, img = await asyncio.to_thread(normalize_design_png, raw, deconstruct=True)
+        width, height = img.size
+        raw_hash = hashlib.sha256(raw).hexdigest()
+        source_hash = hashlib.sha256(png_bytes).hexdigest()
         target = get_nas_deconstruct_asset_path(user.ldap_username, project_id, "sources", source_hash)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
@@ -2041,6 +2045,9 @@ async def retry_run(
                     "y": item.get("y"),
                 }
             )
+    # Earlier migrations populated missing viewports with the default pair.
+    if (viewport_width, viewport_height) == (1920, 1200) and snap_vp_w and snap_vp_h:
+        viewport_width, viewport_height = snap_vp_w, snap_vp_h
     viewport_width = viewport_width or snap_vp_w or 1920
     viewport_height = viewport_height or snap_vp_h or 1200
 

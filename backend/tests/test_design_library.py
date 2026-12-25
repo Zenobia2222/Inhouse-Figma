@@ -15,6 +15,8 @@ import pytest
 import pytest_asyncio
 from PIL import Image
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 TEST_ROOT = Path(__file__).resolve().parent / ".pytest_runtime"
 os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{(TEST_ROOT / 'test.db').as_posix()}")
@@ -44,6 +46,7 @@ from app.models import (
 from app.runners.base import AgentRunContext
 from app.runners.cc_cli import _build_cc_prompt, _is_branch_integration_ctx
 from app.storage import (
+    MAX_DESIGN_UPLOAD_BYTES,
     get_nas_deconstruct_asset_path,
     get_nas_design_image_path,
     get_project_workdir,
@@ -253,6 +256,15 @@ async def test_design_asset_version_autoincrement_and_sha256_409() -> None:
         assert r3.status_code == 201, r3.text
         nums = sorted([1, r2.json()["version_num"], r3.json()["version_num"]])
         assert nums == [1, 2, 3]
+
+        same_png = _make_png(tag=f"same-{tag}")
+        results = await asyncio.gather(*(
+            client.post(f"/api/design-library/assets/{aid}/versions", files={"file": ("v4.png", same_png)})
+            for _ in range(2)
+        ))
+        assert sorted(r.status_code for r in results) == [201, 409]
+        duplicate = next(r for r in results if r.status_code == 409)
+        assert duplicate.json()["detail"]["existing_version_num"] == 4
     finally:
         await client.aclose()
 
@@ -479,6 +491,9 @@ async def test_redesign_with_png_uses_full_page_build_not_incremental(monkeypatc
     tag = uuid.uuid4().hex[:8]
     seen: list[AgentRunContext] = []
 
+    harness = run_manager_mod.parse_harness(None).model_copy(update={"gen_v0_rsi_max_rounds": 1})
+    monkeypatch.setattr(run_manager_mod, "parse_harness", lambda _: harness)
+
     class FakeRunner:
         async def run(self, ctx: AgentRunContext, _on_trace):
             seen.append(ctx)
@@ -537,6 +552,9 @@ async def test_redesign_with_png_uses_full_page_build_not_incremental(monkeypatc
         done = await _wait_for_run(client, page_id, ok_resp.json()["id"])
         assert done["status"] == "success", done
         assert len(seen) == 1
+        assert seen[0].mode == "redesign"
+        assert seen[0].baseline_version == 0
+        assert run_manager_mod._is_v0_static_reconstruction(seen[0])
         assert seen[0].viewport_width == 1920
         assert seen[0].viewport_height == 1200
         assert _is_branch_integration_ctx(seen[0]) is False
@@ -595,13 +613,13 @@ async def test_mixed_library_and_temp_refs_preserve_exact_order(monkeypatch: pyt
         assert done["status"] == "success", done
 
         ref_snaps = [e for e in done["attached_elements"] if e["source"] == "reference_design"]
-        assert [e["name"] for e in ref_snaps] == ["临时A", "库图B", "临时C"]
+        assert [e["name"] for e in ref_snaps] == ["临时A", lib_asset["name"], "临时C"]
         assert [e["image_hash"] for e in ref_snaps] == [
             t1["image_hash"],
             lib_asset["latest_version"]["image_hash"],
             t2["image_hash"],
         ]
-        assert [r["name"] for r in seen[0].elements_manifest.get("reference_images", [])] == ["临时A", "库图B", "临时C"]
+        assert [r["name"] for r in seen[0].elements_manifest.get("reference_images", [])] == ["临时A", lib_asset["name"], "临时C"]
     finally:
         await client.aclose()
 
@@ -733,10 +751,16 @@ async def test_retry_run_preserves_viewport_order_and_soft_deleted_version(monke
         assert r_multi.status_code == 202
         await _wait_for_run(client, page_id, r_multi.json()["id"])
 
+        # Simulate the old migration default masking a non-default attachment viewport.
+        async with async_session_factory() as db:
+            original = await db.get(Run, r_multi.json()["id"])
+            original.viewport_width, original.viewport_height = 1920, 1200
+            await db.commit()
+        assert (await client.delete(f"/api/design-library/projects/{a2['library_project_id']}")).status_code == 200
         # Soft-delete asset a1 before retrying
         assert (await client.delete(f"/api/design-library/assets/{a1['id']}")).status_code == 200
 
-        # A brand-new run referencing a version under a soft-deleted parent asset must return 400
+        # A brand-new run referencing a version under a soft-deleted parent asset must return 422
         fresh_deleted = await client.post(
             f"/api/pages/{page_id}/runs",
             json={
@@ -748,12 +772,13 @@ async def test_retry_run_preserves_viewport_order_and_soft_deleted_version(monke
                 ],
             },
         )
-        assert fresh_deleted.status_code == 400, fresh_deleted.text
+        assert fresh_deleted.status_code == 422, fresh_deleted.text
 
         retry_multi = await client.post(f"/api/runs/{r_multi.json()['id']}/retry")
         assert retry_multi.status_code == 202, retry_multi.text
         done_multi = await _wait_for_run(client, page_id, retry_multi.json()["id"])
         assert done_multi["status"] == "success", done_multi
+        assert (seen[-1].viewport_width, seen[-1].viewport_height) == (506, 1086)
         refs_after = [e for e in done_multi["attached_elements"] if e["source"] == "reference_design"]
         assert [e["image_hash"] for e in refs_after] == [v1["image_hash"], v2["image_hash"]]
     finally:
@@ -822,3 +847,132 @@ async def test_list_page_runs_batch_fills_latest_version_num(monkeypatch: pytest
         assert ref_snap["latest_version_num"] == 3
     finally:
         await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_append_reloads_asset_after_integrity_error(monkeypatch):
+    client = await _login_client()
+    try:
+        tag = uuid.uuid4().hex
+        _, asset = await _create_lib_project_and_asset(client, tag=tag)
+        commit = AsyncSession.commit
+        attempts = 0
+
+        async def conflict_once(db):
+            nonlocal attempts
+            if any(isinstance(v, DesignAssetVersion) for v in db.new):
+                attempts += 1
+                if attempts == 1:
+                    await db.flush()
+                    raise IntegrityError("insert", {}, ValueError("version conflict"))
+            await commit(db)
+
+        monkeypatch.setattr(AsyncSession, "commit", conflict_once)
+        response = await client.post(
+            f"/api/design-library/assets/{asset['id']}/versions",
+            files={"file": ("retry.png", _make_png(tag=f"retry-{tag}"))},
+        )
+        assert attempts == 2
+        assert response.status_code == 201, response.text
+        assert response.json()["version_num"] == 2
+        assert response.json()["can_delete"]
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_deleted_project_blocks_children_and_new_runs():
+    client = await _login_client()
+    try:
+        tag = uuid.uuid4().hex
+        lp, asset = await _create_lib_project_and_asset(client, tag=tag)
+        ver = asset["latest_version"]
+        url = f"/api/design-library/assets/{asset['id']}"
+        assert (await client.delete(f"/api/design-library/projects/{lp['id']}")).status_code == 200
+        assert (await client.get(url)).status_code == 404
+        assert (await client.patch(url, json={"name": "rename"})).status_code == 404
+        assert (await client.delete(url)).status_code == 404
+        assert (await client.post(url + "/versions", files={"file": ("x.png", _make_png())})).status_code == 404
+        assert (await client.delete(f"/api/design-library/versions/{ver['id']}")).status_code == 404
+        assert (await client.get(ver["image_url"])).status_code == 200
+        project = (await client.post("/api/projects", json={"name": tag})).json()
+        runs = f"/api/pages/{project['pages'][0]['id']}/runs"
+        ref = {"source": "library", "image_hash": ver["image_hash"], "design_version_id": ver["id"]}
+        for item in (ref, {"source": "temp", "image_hash": ver["image_hash"]}):
+            response = await client.post(runs, json={"prompt": "test", "reference_designs": [item]})
+            assert response.status_code == 422, response.text
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reference_source_duplicate_and_mastergo_validation():
+    client = await _login_client()
+    try:
+        tag = uuid.uuid4().hex
+        _, asset = await _create_lib_project_and_asset(client, tag=tag)
+        ver = asset["latest_version"]
+        project = (await client.post("/api/projects", json={"name": tag})).json()
+        runs = f"/api/pages/{project['pages'][0]['id']}/runs"
+        h = ver["image_hash"]
+        ref = {"source": "library", "image_hash": h, "design_version_id": ver["id"]}
+        for item in (
+            {"source": "library", "image_hash": h},
+            {"source": "temp", "image_hash": h},
+            dict(ref, source="temp"),
+            dict(ref, image_hash="f" * 64),
+            dict(ref, design_version_id="missing"),
+        ):
+            response = await client.post(runs, json={"prompt": "test", "reference_designs": [item]})
+            assert response.status_code == 422, response.text
+        for other in (dict(ref, image_hash="f" * 64), dict(ref, design_version_id="another")):
+            response = await client.post(runs, json={"prompt": "test", "reference_designs": [ref, other]})
+            assert response.status_code == 422 and "重复" in response.text
+        for conflict in (
+            {"reference_designs": [ref]},
+            {"reference_designs": [{"source": "temp", "image_hash": h}]},
+            {"reference_image_hashes": [h]},
+            {"reference_image_hash": h},
+            {"element_ids": ["element"]},
+            {"private_assets": [{"crop_hash": h, "name": "crop"}]},
+        ):
+            response = await client.post(runs, json={"prompt": "test", "mastergo_bundle_id": "missing", **conflict})
+            assert response.status_code == 422 and "MasterGo" in response.text, response.text
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_upload_limits_and_deconstruct_boundary():
+    client = await _login_client()
+    try:
+        tag = uuid.uuid4().hex
+        lp, asset = await _create_lib_project_and_asset(client, tag=tag)
+        project = (await client.post("/api/projects", json={"name": tag})).json()
+        base = f"/api/projects/{project['id']}"
+        png = _make_png(tag=tag)
+        exact = png.ljust(MAX_DESIGN_UPLOAD_BYTES, b"0")
+        response = await client.post(base + "/deconstruct/image", files={"file": ("x.png", exact)})
+        assert response.status_code == 200, response.text
+        assert response.json()["raw_hash"] == hashlib.sha256(exact).hexdigest()
+        for url, data in (
+            (base + "/deconstruct/image", {}),
+            (base + "/references/upload", {}),
+            ("/api/design-library/assets", {"library_project_id": lp["id"], "name": "large"}),
+            (f"/api/design-library/assets/{asset['id']}/versions", {}),
+        ):
+            response = await client.post(url, data=data, files={"file": ("x.png", exact + b"x")})
+            assert response.status_code == 413, response.text
+    finally:
+        await client.aclose()
+
+
+def test_pixel_limit_precedes_decode(monkeypatch):
+    from app.storage import normalize_design_png
+
+    class Header:
+        size = (8001, 8000)
+
+    monkeypatch.setattr(Image, "open", lambda _: Header())
+    with pytest.raises(ValueError, match="6400"):
+        normalize_design_png(b"header")

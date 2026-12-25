@@ -13,7 +13,8 @@ from typing import Iterable, Literal, Optional
 
 from PIL import Image, ImageOps
 
-Image.MAX_IMAGE_PIXELS = 64_000_000
+MAX_DESIGN_PIXELS = 64_000_000
+Image.MAX_IMAGE_PIXELS = MAX_DESIGN_PIXELS
 
 from app.config import settings
 
@@ -640,14 +641,32 @@ def get_nas_design_image_variant_path(
         return orig
 
 
-def save_immutable_design_image(raw_bytes: bytes) -> tuple[str, Path, int, int, int]:
-    """Validate & normalize PNG/JPG/WebP into immutable SHA-256 PNG + thumb under NAS assets/designs/."""
+def normalize_design_png(raw_bytes: bytes, *, deconstruct: bool = False) -> tuple[bytes, Image.Image]:
+    """Keep private and shared reference hashes identical while preserving crop canvas geometry."""
     if not raw_bytes:
         raise ValueError("上传的设计稿文件为空")
     if len(raw_bytes) > MAX_DESIGN_UPLOAD_BYTES:
         raise ValueError("设计稿图片体积超过 20MB 上限")
     try:
         raw_img = Image.open(io.BytesIO(raw_bytes))
+        w, h = raw_img.size
+        if w * h > MAX_DESIGN_PIXELS:
+            raise ValueError("设计稿图片总像素不能超过 6400 万")
+        if deconstruct:
+            from app.deconstruct import (
+                MAX_ASPECT_RATIO,
+                MAX_DESIGN_EDGE,
+                MAX_DESIGN_PIXELS as crop_pixels,
+                _detect_magic_format,
+            )
+
+            _detect_magic_format(raw_bytes)
+            if getattr(raw_img, "is_animated", False) or getattr(raw_img, "n_frames", 1) > 1:
+                raise ValueError("请上传静态设计稿")
+            if max(w, h) > MAX_DESIGN_EDGE or w * h > crop_pixels:
+                raise ValueError("设计稿单边不能超过 8192px，总像素不能超过 2500 万")
+            if max(w, h) > min(w, h) * MAX_ASPECT_RATIO:
+                raise ValueError("暂不支持长宽比超过 5:1 的截图")
         raw_format = (raw_img.format or "").upper()
         if raw_format not in ("PNG", "JPEG", "JPG", "WEBP"):
             raise ValueError(f"仅支持 PNG / JPG / WebP 图片（当前为 {raw_format or '未知格式'}）")
@@ -662,6 +681,13 @@ def save_immutable_design_image(raw_bytes: bytes) -> tuple[str, Path, int, int, 
     width, height = img.size
     if width <= 0 or height <= 0:
         raise ValueError("设计稿图片尺寸不合法")
+
+    if deconstruct:
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", optimize=True)
+        return buf.getvalue(), img
 
     resized_original = False
     if max(width, height) > DESIGN_ORIGINAL_MAX_EDGE:
@@ -680,6 +706,12 @@ def save_immutable_design_image(raw_bytes: bytes) -> tuple[str, Path, int, int, 
         img.save(out_buf, format="PNG", compress_level=1)
         png_bytes = out_buf.getvalue()
 
+    return png_bytes, img
+
+
+def save_immutable_design_image(raw_bytes: bytes) -> tuple[str, Path, int, int, int]:
+    png_bytes, img = normalize_design_png(raw_bytes)
+    width, height = img.size
     sha = hashlib.sha256(png_bytes).hexdigest()
     target = get_nas_design_image_path(sha)
     if not target.exists():
@@ -697,9 +729,11 @@ def resolve_reference_design_path(
     project_id: str,
     image_hash: str,
     variant: DesignImageVariant = "original",
+    *,
+    source: Optional[str] = None,
 ) -> Path:
     """
-    Resolve a reference design image strictly for visual reference / deconstruction:
+    Explicit sources never cross storage boundaries. Legacy callers without a source use:
       1) Project-private `workspaces/<ldap>/<project_id>/deconstruct/sources/<hash>.png`
       2) Global shared `assets/designs/<hash>.png` (or `thumbs/<hash>.png` when variant=='thumb')
     Does NOT check DB `is_deleted` so soft-deleted historical references stay immutable forever.
@@ -708,8 +742,10 @@ def resolve_reference_design_path(
     h = (image_hash or "").strip().lower()
     if not _SAFE_HASH_RE.match(h):
         raise ValueError("非法的参考设计稿 Hash")
+    if source == "library":
+        return get_nas_design_image_variant_path(h, variant=variant)
     private_path = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", h)
-    if private_path.exists():
+    if source == "temp" or private_path.exists():
         return private_path
     return get_nas_design_image_variant_path(h, variant=variant)
 
@@ -1098,7 +1134,7 @@ def prepare_run_element_snapshot(
         h = (ref.get("image_hash") or "").strip().lower()
         if h and _SAFE_HASH_RE.match(h) and h not in seen_hashes:
             seen_hashes.add(h)
-            merged_refs.append({"image_hash": h, "name": (ref.get("name") or "").strip()})
+            merged_refs.append({"image_hash": h, "name": (ref.get("name") or "").strip(), "source": ref.get("source")})
     if reference_image_hash:
         h = reference_image_hash.strip().lower()
         if _SAFE_HASH_RE.match(h) and h not in seen_hashes:
@@ -1108,7 +1144,7 @@ def prepare_run_element_snapshot(
     mounted_refs: list[dict] = []
     for idx, ref in enumerate(merged_refs, start=1):
         h = ref["image_hash"]
-        src_ref = resolve_reference_design_path(user_ldap, project_id, h)
+        src_ref = resolve_reference_design_path(user_ldap, project_id, h, source=ref.get("source"))
         if not src_ref.exists():
             continue
         rel_name = "reference_design.png" if idx == 1 else f"ref_{idx:02d}.png"

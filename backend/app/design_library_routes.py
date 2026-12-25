@@ -39,6 +39,7 @@ from app.storage import (
     atomic_write_bytes,
     get_nas_deconstruct_asset_path,
     get_nas_design_image_variant_path,
+    normalize_design_png,
     save_immutable_design_image,
 )
 
@@ -46,6 +47,50 @@ router = APIRouter(tags=["design-library"])
 
 _VERSION_LOCK = asyncio.Lock()
 _ALLOWED_VERSION_LABELS = {"", "评审中", "已定稿", "临时草稿"}
+
+
+async def read_design_upload(file: UploadFile) -> bytes:
+    data = bytearray()
+    while chunk := await file.read(min(1024 * 1024, MAX_DESIGN_UPLOAD_BYTES + 1 - len(data))):
+        if len(data) + len(chunk) > MAX_DESIGN_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="设计稿图片不能超过 20MB")
+        data.extend(chunk)
+    return bytes(data)
+
+
+async def _active_project(db: AsyncSession, project_id: str) -> DesignLibraryProject:
+    project = await db.scalar(select(DesignLibraryProject).where(
+        DesignLibraryProject.id == project_id, DesignLibraryProject.is_deleted.is_(False)
+    ))
+    if not project:
+        raise HTTPException(status_code=404, detail="设计稿库项目不存在")
+    return project
+
+
+def _active_assets():
+    return select(DesignAsset).join(
+        DesignLibraryProject, DesignLibraryProject.id == DesignAsset.library_project_id
+    ).where(DesignAsset.is_deleted.is_(False), DesignLibraryProject.is_deleted.is_(False))
+
+
+async def _active_asset(db: AsyncSession, asset_id: str, *, lock: bool = False) -> DesignAsset:
+    stmt = _active_assets().where(DesignAsset.id == asset_id).execution_options(populate_existing=True)
+    asset = await db.scalar(stmt.with_for_update() if lock else stmt)
+    if not asset:
+        raise HTTPException(status_code=404, detail="设计稿不存在")
+    return asset
+
+
+async def get_library_version(db: AsyncSession, version_id: str, *, historical: bool = False):
+    stmt = select(DesignAssetVersion, DesignAsset).join(
+        DesignAsset, DesignAsset.id == DesignAssetVersion.asset_id
+    ).where(DesignAssetVersion.id == version_id)
+    if not historical:
+        stmt = stmt.where(
+            DesignAssetVersion.is_deleted.is_(False),
+            DesignAsset.id.in_(_active_assets().with_only_columns(DesignAsset.id)),
+        )
+    return (await db.execute(stmt)).one_or_none()
 
 
 def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -92,45 +137,9 @@ def _serialize_version(
 def _save_temp_reference_sync(user_ldap: str, project_id: str, raw_bytes: bytes) -> tuple[str, int, int, int]:
     """Normalize and store a temp project-private reference image in deconstruct/sources/."""
     import hashlib
-    import io
-    from PIL import Image, ImageOps
-    from app.storage import DESIGN_ORIGINAL_MAX_EDGE
 
-    if not raw_bytes:
-        raise ValueError("上传的参考图文件为空")
-    if len(raw_bytes) > MAX_DESIGN_UPLOAD_BYTES:
-        raise ValueError("参考图体积超过 20MB 上限")
-    try:
-        raw_img = Image.open(io.BytesIO(raw_bytes))
-        raw_format = (raw_img.format or "").upper()
-        if raw_format not in ("PNG", "JPEG", "JPG", "WEBP"):
-            raise ValueError(f"仅支持 PNG / JPG / WebP 图片（当前为 {raw_format or '未知格式'}）")
-        exif_orientation = raw_img.getexif().get(274, 1) if hasattr(raw_img, "getexif") else 1
-        img = ImageOps.exif_transpose(raw_img)
-        img.load()
-    except ValueError:
-        raise
-    except Exception as exc:
-        raise ValueError(f"无法解析参考图，请上传合法的 PNG / JPG / WebP: {exc}") from exc
-
+    png_bytes, img = normalize_design_png(raw_bytes)
     width, height = img.size
-    if width <= 0 or height <= 0:
-        raise ValueError("参考图尺寸不合法")
-    resized = False
-    if max(width, height) > DESIGN_ORIGINAL_MAX_EDGE:
-        scale = DESIGN_ORIGINAL_MAX_EDGE / float(max(width, height))
-        width = max(1, int(round(width * scale)))
-        height = max(1, int(round(height * scale)))
-        img = img.resize((width, height), Image.Resampling.LANCZOS)
-        resized = True
-    if raw_format == "PNG" and exif_orientation == 1 and not resized and img.mode in ("RGB", "RGBA"):
-        png_bytes = raw_bytes
-    else:
-        buf = io.BytesIO()
-        if img.mode not in ("RGB", "RGBA"):
-            img = img.convert("RGBA")
-        img.save(buf, format="PNG", compress_level=1)
-        png_bytes = buf.getvalue()
     sha = hashlib.sha256(png_bytes).hexdigest()
     target = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", sha)
     if not target.exists():
@@ -140,6 +149,9 @@ def _save_temp_reference_sync(user_ldap: str, project_id: str, raw_bytes: bytes)
 
 async def _find_active_duplicate(db: AsyncSession, image_hash: str) -> Optional[dict]:
     """Return existing active design asset info when SHA-256 already exists in non-deleted versions."""
+    # Serialize same-image inserts across PostgreSQL workers, even for different assets.
+    if db.get_bind().dialect.name == "postgresql":
+        await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(image_hash, 0))))
     stmt = (
         select(DesignAssetVersion, DesignAsset, DesignLibraryProject, DesignLibraryFolder)
         .join(DesignAsset, DesignAsset.id == DesignAssetVersion.asset_id)
@@ -378,9 +390,7 @@ async def update_library_project(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await db.get(DesignLibraryProject, project_id)
-    if not proj or proj.is_deleted:
-        raise HTTPException(status_code=404, detail="设计稿库项目不存在")
+    proj = await _active_project(db, project_id)
     if body.name is not None:
         name = body.name.strip()
         if not name:
@@ -439,9 +449,7 @@ async def delete_library_project(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await db.get(DesignLibraryProject, project_id)
-    if not proj or proj.is_deleted:
-        raise HTTPException(status_code=404, detail="设计稿库项目不存在")
+    proj = await _active_project(db, project_id)
     if proj.creator_ldap != user.ldap_username:
         raise HTTPException(status_code=403, detail="仅项目创建人可删除该项目")
     proj.is_deleted = True
@@ -459,9 +467,7 @@ async def list_library_folders(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await db.get(DesignLibraryProject, project_id)
-    if not proj or proj.is_deleted:
-        raise HTTPException(status_code=404, detail="设计稿库项目不存在")
+    await _active_project(db, project_id)
     folders = list(
         (
             await db.execute(
@@ -512,9 +518,7 @@ async def create_library_folder(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await db.get(DesignLibraryProject, project_id)
-    if not proj or proj.is_deleted:
-        raise HTTPException(status_code=404, detail="设计稿库项目不存在")
+    await _active_project(db, project_id)
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="文件夹名称不能为空")
@@ -697,14 +701,7 @@ async def list_library_assets(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    stmt = (
-        select(DesignAsset)
-        .join(DesignLibraryProject, DesignLibraryProject.id == DesignAsset.library_project_id)
-        .where(
-            DesignAsset.is_deleted == False,  # noqa: E712
-            DesignLibraryProject.is_deleted == False,  # noqa: E712
-        )
-    )
+    stmt = _active_assets()
     if project_id:
         stmt = stmt.where(DesignAsset.library_project_id == project_id)
     if uncategorized:
@@ -759,9 +756,7 @@ async def create_library_asset(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await db.get(DesignLibraryProject, library_project_id)
-    if not proj or proj.is_deleted:
-        raise HTTPException(status_code=404, detail="目标设计稿库项目不存在")
+    await _active_project(db, library_project_id)
     clean_folder_id = (folder_id or "").strip() or None
     if clean_folder_id:
         fld = await db.get(DesignLibraryFolder, clean_folder_id)
@@ -776,47 +771,47 @@ async def create_library_asset(
     clean_note = note.strip()[:80]
     clean_mg_url = (mastergo_url or "").strip()[:1024] or None
 
-    raw = await file.read()
-    if len(raw) > MAX_DESIGN_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="设计稿图片体积超过 20MB 上限")
+    raw = await read_design_upload(file)
 
-    # Decode/resize/persist OUTSIDE DB transaction
+    # Decode and persist before entering the version lock.
     try:
         sha, _path, width, height, file_size = await asyncio.to_thread(save_immutable_design_image, raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    if not force:
-        dup = await _find_active_duplicate(db, sha)
-        if dup:
-            raise HTTPException(status_code=409, detail=dup)
+    async with _VERSION_LOCK:
+        await _active_project(db, library_project_id)
+        if not force:
+            dup = await _find_active_duplicate(db, sha)
+            if dup:
+                raise HTTPException(status_code=409, detail=dup)
 
-    now = utcnow()
-    asset = DesignAsset(
-        library_project_id=library_project_id,
-        folder_id=clean_folder_id,
-        name=clean_name,
-        creator_ldap=user.ldap_username,
-        created_at=now,
-        updated_at=now,
-    )
-    db.add(asset)
-    await db.flush()
-    ver = DesignAssetVersion(
-        asset_id=asset.id,
-        version_num=1,
-        version_label=clean_label,
-        note=clean_note,
-        image_hash=sha,
-        width=width,
-        height=height,
-        file_size=file_size,
-        uploader_ldap=user.ldap_username,
-        mastergo_url=clean_mg_url,
-        created_at=now,
-    )
-    db.add(ver)
-    await db.commit()
+        now = utcnow()
+        asset = DesignAsset(
+            library_project_id=library_project_id,
+            folder_id=clean_folder_id,
+            name=clean_name,
+            creator_ldap=user.ldap_username,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(asset)
+        await db.flush()
+        ver = DesignAssetVersion(
+            asset_id=asset.id,
+            version_num=1,
+            version_label=clean_label,
+            note=clean_note,
+            image_hash=sha,
+            width=width,
+            height=height,
+            file_size=file_size,
+            uploader_ldap=user.ldap_username,
+            mastergo_url=clean_mg_url,
+            created_at=now,
+        )
+        db.add(ver)
+        await db.commit()
     await db.refresh(asset)
     await db.refresh(ver)
     summary = (await _load_asset_summaries(db, [asset], user.ldap_username))[0]
@@ -830,9 +825,7 @@ async def get_library_asset_detail(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    asset = await db.get(DesignAsset, asset_id)
-    if not asset or asset.is_deleted:
-        raise HTTPException(status_code=404, detail="设计稿不存在")
+    asset = await _active_asset(db, asset_id)
     summary = (await _load_asset_summaries(db, [asset], user.ldap_username))[0]
     vers = list(
         (
@@ -865,9 +858,7 @@ async def update_library_asset(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    asset = await db.get(DesignAsset, asset_id)
-    if not asset or asset.is_deleted:
-        raise HTTPException(status_code=404, detail="设计稿不存在")
+    asset = await _active_asset(db, asset_id)
     if "name" in body.model_fields_set and body.name is not None:
         clean_name = body.name.strip()
         if not clean_name:
@@ -892,9 +883,7 @@ async def delete_library_asset(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    asset = await db.get(DesignAsset, asset_id)
-    if not asset or asset.is_deleted:
-        raise HTTPException(status_code=404, detail="设计稿不存在")
+    asset = await _active_asset(db, asset_id)
     if asset.creator_ldap != user.ldap_username:
         raise HTTPException(status_code=403, detail="仅设计稿创建人可删除该条目")
     asset.is_deleted = True
@@ -918,32 +907,28 @@ async def append_library_asset_version(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    asset = await db.get(DesignAsset, asset_id)
-    if not asset or asset.is_deleted:
-        raise HTTPException(status_code=404, detail="设计稿不存在")
+    await _active_asset(db, asset_id)
     clean_label = version_label.strip()
     if clean_label not in _ALLOWED_VERSION_LABELS:
         raise HTTPException(status_code=400, detail="状态标签仅支持：评审中 / 已定稿 / 临时草稿 / 留空")
     clean_note = note.strip()[:80]
     clean_mg_url = (mastergo_url or "").strip()[:1024] or None
 
-    raw = await file.read()
-    if len(raw) > MAX_DESIGN_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="设计稿图片体积超过 20MB 上限")
+    raw = await read_design_upload(file)
 
     try:
         sha, _path, width, height, file_size = await asyncio.to_thread(save_immutable_design_image, raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    if not force:
-        dup = await _find_active_duplicate(db, sha)
-        if dup:
-            raise HTTPException(status_code=409, detail=dup)
-
-    last_err: Optional[Exception] = None
     async with _VERSION_LOCK:
         for _attempt in range(3):
+            # A rollback expires all ORM objects. Reload parents and recheck duplicates on every attempt.
+            asset = await _active_asset(db, asset_id, lock=True)
+            if not force:
+                dup = await _find_active_duplicate(db, sha)
+                if dup:
+                    raise HTTPException(status_code=409, detail=dup)
             max_ver = int(
                 (
                     await db.scalar(
@@ -979,11 +964,9 @@ async def append_library_asset_version(
                     user_ldap=user.ldap_username,
                     asset_creator_ldap=asset.creator_ldap,
                 )
-            except IntegrityError as exc:
+            except IntegrityError:
                 await db.rollback()
-                last_err = exc
-                continue
-    raise HTTPException(status_code=409, detail=f"版本并发冲突，请重试：{last_err}")
+    raise HTTPException(status_code=409, detail="版本并发冲突，请重试")
 
 
 @router.delete("/api/design-library/versions/{version_id}")
@@ -992,16 +975,15 @@ async def delete_library_asset_version(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    ver = await db.get(DesignAssetVersion, version_id)
-    if not ver or ver.is_deleted:
+    row = await get_library_version(db, version_id)
+    if not row:
         raise HTTPException(status_code=404, detail="设计稿版本不存在")
-    asset = await db.get(DesignAsset, ver.asset_id)
-    creator = asset.creator_ldap if asset else ""
+    ver, asset = row
+    creator = asset.creator_ldap
     if ver.uploader_ldap != user.ldap_username and creator != user.ldap_username:
         raise HTTPException(status_code=403, detail="仅该版本上传人或稿件创建人可删除此版本")
     ver.is_deleted = True
-    if asset:
-        asset.updated_at = utcnow()
+    asset.updated_at = utcnow()
     await db.commit()
     return {"ok": True}
 
@@ -1019,9 +1001,7 @@ async def upload_temp_reference_image(
     proj = await db.get(Project, project_id)
     if not proj or proj.owner_ldap != user.ldap_username:
         raise HTTPException(status_code=404, detail="项目不存在或无访问权限")
-    raw = await file.read()
-    if len(raw) > MAX_DESIGN_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="参考图体积超过 20MB 上限")
+    raw = await read_design_upload(file)
     try:
         sha, width, height, file_size = await asyncio.to_thread(
             _save_temp_reference_sync, user.ldap_username, project_id, raw
