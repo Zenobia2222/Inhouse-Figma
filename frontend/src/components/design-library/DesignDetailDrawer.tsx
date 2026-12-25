@@ -93,8 +93,9 @@ export const DesignDetailDrawer: React.FC<DesignDetailDrawerProps> = ({
                 <h3 className="text-sm font-semibold truncate" title={detail.name}>
                   {detail.name}
                 </h3>
-                <p className="text-[11px] mt-0.5" style={{ color: 'var(--pf-text-muted)' }}>
-                  创建人 {detail.creator_ldap} · 共 {detail.version_count} 个版本
+                <p className="text-[11px] mt-0.5 flex items-center gap-2" style={{ color: 'var(--pf-text-muted)' }}>
+                  <span>{detail.creator_ldap}</span>
+                  <span>{detail.version_count} 个版本</span>
                 </p>
               </div>
               <div className="flex items-center gap-0.5 shrink-0">
@@ -109,7 +110,7 @@ export const DesignDetailDrawer: React.FC<DesignDetailDrawerProps> = ({
                 <button
                   type="button"
                   onClick={onDeleteAsset}
-                  title="删除设计稿（软删，历史引用不受影响）"
+                  title="删除设计稿"
                   className="pf-btn-ghost p-1.5 text-red-400 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -117,7 +118,7 @@ export const DesignDetailDrawer: React.FC<DesignDetailDrawerProps> = ({
                 <button
                   type="button"
                   onClick={onCloseDrawer}
-                  title="收起详情面板"
+                  title="关闭详情"
                   className="pf-btn-ghost p-1.5 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -127,7 +128,7 @@ export const DesignDetailDrawer: React.FC<DesignDetailDrawerProps> = ({
 
             <div className="flex items-center gap-2 text-[11px]">
               <span className="shrink-0" style={{ color: 'var(--pf-text-muted)' }}>
-                归属文件夹：
+                文件夹
               </span>
               <select
                 value={detail.folder_id || 'uncategorized'}
@@ -178,7 +179,7 @@ export const DesignDetailDrawer: React.FC<DesignDetailDrawerProps> = ({
                     <div
                       key={i}
                       onClick={() =>
-                        cv && onZoomImage({ url: cv.image_url, title: `${detail.name} · v${cv.version_num}` })
+                        cv && onZoomImage({ url: cv.image_url, title: `${detail.name} v${cv.version_num}` })
                       }
                       className="rounded-lg border bg-black/20 h-36 flex items-center justify-center overflow-hidden cursor-zoom-in relative"
                       style={{ borderColor: 'var(--pf-border)' }}
@@ -201,7 +202,7 @@ export const DesignDetailDrawer: React.FC<DesignDetailDrawerProps> = ({
                   onClick={() =>
                     onZoomImage({
                       url: selectedVersion.image_url,
-                      title: `${detail.name} · v${selectedVersion.version_num}`,
+                      title: `${detail.name} v${selectedVersion.version_num}`,
                     })
                   }
                   className="relative rounded-xl border bg-black/20 h-44 flex items-center justify-center overflow-hidden cursor-zoom-in group"
@@ -213,7 +214,7 @@ export const DesignDetailDrawer: React.FC<DesignDetailDrawerProps> = ({
                     className="max-w-full max-h-full object-contain p-1"
                   />
                   <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/70 text-white text-[10px] inline-flex items-center gap-1 opacity-85 group-hover:opacity-100">
-                    <ZoomIn className="w-3 h-3" /> 1:1 放大
+                    <ZoomIn className="w-3 h-3" /> 查看大图
                   </span>
                 </div>
                 <div
@@ -221,10 +222,10 @@ export const DesignDetailDrawer: React.FC<DesignDetailDrawerProps> = ({
                   style={{ color: 'var(--pf-text-muted)' }}
                 >
                   <span>
-                    {selectedVersion.width}×{selectedVersion.height} · {formatSize(selectedVersion.file_size)}
+                    {selectedVersion.width}×{selectedVersion.height} ({formatSize(selectedVersion.file_size)})
                   </span>
                   <span>
-                    {selectedVersion.uploader_ldap} · {formatDate(selectedVersion.created_at)}
+                    {selectedVersion.uploader_ldap} {formatDate(selectedVersion.created_at)}
                   </span>
                 </div>
               </div>
@@ -254,13 +255,10 @@ export const DesignDetailDrawer: React.FC<DesignDetailDrawerProps> = ({
             {/* Version timeline */}
             <div className="space-y-1.5">
               <div
-                className="text-[11px] font-medium flex items-center justify-between"
+                className="text-[11px] font-medium"
                 style={{ color: 'var(--pf-text-secondary)' }}
               >
-                <span>版本演进历史</span>
-                <span className="text-[10px] font-normal" style={{ color: 'var(--pf-text-muted)' }}>
-                  点击可切换选用指定版本
-                </span>
+                历史版本
               </div>
               <div className="space-y-1.5">
                 {detail.versions.map((v) => {
@@ -340,7 +338,7 @@ export const DesignDetailDrawer: React.FC<DesignDetailDrawerProps> = ({
                   className="pf-btn-primary flex-1 py-2 text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Scissors className="w-3.5 h-3.5" />
-                  选用 v{selectedVersion.version_num} 拆解图元
+                  拆解 v{selectedVersion.version_num}
                 </button>
               ) : (
                 <>
@@ -352,8 +350,8 @@ export const DesignDetailDrawer: React.FC<DesignDetailDrawerProps> = ({
                     >
                       <Check className="w-3.5 h-3.5" />
                       {mode === 'pick'
-                        ? `加入已选 (v${selectedVersion.version_num})`
-                        : `选用 v${selectedVersion.version_num} 到对话`}
+                        ? `选择 v${selectedVersion.version_num}`
+                        : `使用 v${selectedVersion.version_num}`}
                     </button>
                   )}
                   {onDeconstructThisVersion && (

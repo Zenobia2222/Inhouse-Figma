@@ -334,7 +334,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onOpenDesignLibrary}
-            title="打开团队共享设计稿库（管理项目 / 文件夹 / 版本）"
+            title="设计稿库"
             className="pf-btn hidden md:inline-flex h-7 px-2.5 text-xs items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Images className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />

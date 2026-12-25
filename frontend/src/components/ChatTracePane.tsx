@@ -22,6 +22,7 @@ import {
   Pipette,
   Radio,
   RefreshCw,
+  Scissors,
   Send,
   Sparkles,
   Square,
@@ -698,14 +699,14 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                                   title={
                                     el.design_version_num
                                       ? `${el.design_name || el.name} · v${el.design_version_num}`
-                                      : `本地临时稿 · ${el.name}`
+                                      : `临时 ${el.name}`
                                   }
                                 >
                                   {el.image_url && <img src={el.image_url} alt={el.name} className="w-4 h-4 rounded object-cover" />}
                                   <span className="max-w-[160px] truncate">
                                     {el.design_version_num
                                       ? `${el.design_name || el.name} · v${el.design_version_num}`
-                                      : `本地临时稿 · ${el.name}`}
+                                      : `临时 ${el.name}`}
                                   </span>
                                   {el.design_version_num && el.latest_version_num && el.latest_version_num > el.design_version_num ? (
                                     <span className="text-[9px] px-1 rounded opacity-75 whitespace-nowrap" style={{ backgroundColor: 'var(--pf-bg-subtle)', color: 'var(--pf-text-muted)' }}>
@@ -769,14 +770,14 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                                     title={
                                       el.design_version_num
                                         ? `${el.design_name || el.name} · v${el.design_version_num}`
-                                        : `本地临时稿 · ${el.name}`
+                                        : `临时 ${el.name}`
                                     }
                                   >
                                     {el.image_url && <img src={el.image_url} alt={el.name} className="w-5 h-5 rounded object-cover" />}
                                     <span className="max-w-[160px] truncate">
                                       {el.design_version_num
                                         ? `${el.design_name || el.name} · v${el.design_version_num}`
-                                        : `本地临时稿 · ${el.name}`}
+                                        : `临时 ${el.name}`}
                                     </span>
                                     {el.design_version_num && el.latest_version_num && el.latest_version_num > el.design_version_num ? (
                                       <span className="text-[9px] px-1 rounded bg-white/15 opacity-85 whitespace-nowrap">
@@ -1572,7 +1573,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                 }}
               >
                 <ImagePlus className="w-4 h-4" />
-                <span>松手挂载为本轮临时参考图（默认不入共享库）</span>
+                <span>松手添加参考图</span>
               </div>
             )}
             <button
@@ -1718,7 +1719,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                             <Images className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
                             <div>
                               <div className="font-medium">从设计稿库选择</div>
-                              <div className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>团队共享 · 版本可追溯</div>
+                              <div className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>团队共享</div>
                             </div>
                           </button>
                         )}
@@ -1730,8 +1731,8 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                           >
                             <ImagePlus className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--pf-accent)' }} />
                             <div>
-                              <div className="font-medium">本地上传临时参考图</div>
-                              <div className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>默认仅本轮有效，不污染共享库</div>
+                              <div className="font-medium">本地上传</div>
+                              <div className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>仅本次对话</div>
                             </div>
                           </button>
                         )}
@@ -1769,12 +1770,12 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
                     isFlowPage
                       ? '联调页不支持拆图元'
                       : activeMasterGoBundle
-                        ? '已绑定 MasterGo 快照，如需混用请先点击 × 解除绑定'
-                        : '上传设计稿并精准拆解图元带入本轮对话'
+                        ? '已绑定 MasterGo 快照，请先解除绑定'
+                        : '拆解设计稿图元'
                   }
                   className="pf-btn px-2 py-1 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-45 cursor-pointer"
                 >
-                  <Sparkles className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
+                  <Scissors className="w-3 h-3 shrink-0" style={{ color: 'var(--pf-accent)' }} />
                   <span>拆图元</span>
                 </button>
                 {onGenerateSfsFromSelection && (

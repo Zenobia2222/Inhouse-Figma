@@ -66,12 +66,12 @@ export const DesignUploadDialog: React.FC<DesignUploadDialogProps> = ({
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-sm font-semibold">
-              {mode === 'create'
-                ? '上传新设计稿'
-                : `上传新版 · ${assetNameForAppend} (v${nextVersionNum})`}
+              {mode === 'create' ? '上传设计稿' : `上传 v${nextVersionNum}`}
             </h3>
             <p className="text-[11px] mt-0.5" style={{ color: 'var(--pf-text-muted)' }}>
-              支持 PNG / JPG / WebP（≤ 20MB），自动保存为不可变版本
+              {mode === 'append' && assetNameForAppend
+                ? `${assetNameForAppend}，支持 PNG、JPG、WebP（不超过 20MB）`
+                : '支持 PNG、JPG、WebP，不超过 20MB'}
             </p>
           </div>
           <button type="button" onClick={onCancel} className="pf-btn-ghost p-1 cursor-pointer">
@@ -105,7 +105,7 @@ export const DesignUploadDialog: React.FC<DesignUploadDialogProps> = ({
             <div className="space-y-0.5">
               <p className="text-xs font-medium truncate">{uploadFile.name}</p>
               <p className="text-[10px]" style={{ color: 'var(--pf-text-muted)' }}>
-                {(uploadFile.size / 1024).toFixed(1)} KB · 点击可更换图片
+                {(uploadFile.size / 1024).toFixed(1)} KB，点击更换
               </p>
             </div>
           ) : (
@@ -120,12 +120,12 @@ export const DesignUploadDialog: React.FC<DesignUploadDialogProps> = ({
         <div className="space-y-3 text-xs">
           {mode === 'create' && (
             <label className="block space-y-1">
-              <span style={{ color: 'var(--pf-text-secondary)' }}>设计稿名称</span>
+              <span style={{ color: 'var(--pf-text-secondary)' }}>名称</span>
               <input
                 type="text"
                 value={uploadName}
                 onChange={(e) => onChangeName(e.target.value)}
-                placeholder="例如：患者检查主界面"
+                placeholder="输入设计稿名称"
                 maxLength={120}
                 className="pf-input w-full px-2.5 py-1.5 text-xs"
               />
@@ -134,7 +134,7 @@ export const DesignUploadDialog: React.FC<DesignUploadDialogProps> = ({
 
           <div className="grid grid-cols-2 gap-2.5">
             <label className="block space-y-1">
-              <span style={{ color: 'var(--pf-text-secondary)' }}>版本状态（可选）</span>
+              <span style={{ color: 'var(--pf-text-secondary)' }}>状态</span>
               <select
                 value={uploadLabel}
                 onChange={(e) => onChangeLabel(e.target.value)}
@@ -142,31 +142,31 @@ export const DesignUploadDialog: React.FC<DesignUploadDialogProps> = ({
               >
                 {VERSION_LABELS.map((lb) => (
                   <option key={lb || '__empty__'} value={lb}>
-                    {lb || '不标记'}
+                    {lb || '无'}
                   </option>
                 ))}
               </select>
             </label>
             <label className="block space-y-1">
-              <span style={{ color: 'var(--pf-text-secondary)' }}>MasterGo 链接（可选）</span>
+              <span style={{ color: 'var(--pf-text-secondary)' }}>MasterGo 链接</span>
               <input
                 type="url"
                 value={uploadMasterGoUrl}
                 onChange={(e) => onChangeMasterGoUrl(e.target.value)}
-                placeholder="https://mastergo.com/..."
+                placeholder="可选，粘贴画板链接"
                 className="pf-input w-full px-2.5 py-1.5 text-xs"
               />
             </label>
           </div>
 
           <label className="block space-y-1">
-            <span style={{ color: 'var(--pf-text-secondary)' }}>变更说明（可选，80 字内）</span>
+            <span style={{ color: 'var(--pf-text-secondary)' }}>更新说明</span>
             <input
               type="text"
               value={uploadNote}
               onChange={(e) => onChangeNote(e.target.value)}
               maxLength={80}
-              placeholder="例如：调整顶部导航间距、新增参数确认弹窗"
+              placeholder="可选，简要说明本次改动"
               className="pf-input w-full px-2.5 py-1.5 text-xs"
             />
           </label>

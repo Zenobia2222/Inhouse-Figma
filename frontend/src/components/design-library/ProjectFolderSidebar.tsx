@@ -44,7 +44,7 @@ export const ProjectFolderSidebar: React.FC<ProjectFolderSidebarProps> = ({
         className="px-3 py-2.5 border-b flex items-center justify-between text-xs font-medium"
         style={{ borderColor: 'var(--pf-divider)' }}
       >
-        <span style={{ color: 'var(--pf-text-secondary)' }}>共享项目</span>
+        <span style={{ color: 'var(--pf-text-secondary)' }}>项目</span>
         <button
           type="button"
           onClick={onCreateProject}
@@ -57,13 +57,13 @@ export const ProjectFolderSidebar: React.FC<ProjectFolderSidebarProps> = ({
       <div className="overflow-y-auto flex-1 p-2 space-y-1 text-xs">
         {projects.length === 0 ? (
           <div className="p-4 text-[11px] text-center space-y-2" style={{ color: 'var(--pf-text-muted)' }}>
-            <p>暂无共享项目</p>
+            <p>暂无项目</p>
             <button
               type="button"
               onClick={onCreateProject}
               className="pf-btn-primary px-2.5 py-1 text-[11px] inline-flex items-center gap-1 cursor-pointer"
             >
-              <Plus className="w-3 h-3" /> 创建首个项目
+              <Plus className="w-3 h-3" /> 新建项目
             </button>
           </div>
         ) : (

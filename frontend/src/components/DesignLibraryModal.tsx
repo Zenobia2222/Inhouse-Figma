@@ -283,7 +283,7 @@ export const DesignLibraryModal: React.FC<Props> = ({
   }
 
   const handleDeleteProject = async (proj: DesignLibraryProject) => {
-    if (!window.confirm(`确认删除项目「${proj.name}」？历史版本与已引用记录不会丢失。`)) return
+    if (!window.confirm(`删除项目「${proj.name}」？已生成的历史记录不受影响。`)) return
     try {
       await api.deleteDesignLibraryProject(proj.id)
       setActiveAssetId(null)
@@ -452,7 +452,7 @@ export const DesignLibraryModal: React.FC<Props> = ({
 
   const handleDeleteAsset = async () => {
     if (!alignedDetail) return
-    if (!window.confirm(`确认删除「${alignedDetail.name}」？历史 Run 引用仍永久有效。`)) return
+    if (!window.confirm(`删除「${alignedDetail.name}」？已生成的历史记录不受影响。`)) return
     try {
       await api.deleteDesignAsset(alignedDetail.id)
       setStagedPicks((prev) => prev.filter((item) => item.asset.id !== alignedDetail.id))
@@ -467,7 +467,7 @@ export const DesignLibraryModal: React.FC<Props> = ({
 
   const handleDeleteVersion = async (v: DesignAssetVersion) => {
     if (!alignedDetail) return
-    if (!window.confirm(`确认删除「${alignedDetail.name}」的 v${v.version_num}？已引用该版本的历史记录不受影响。`)) {
+    if (!window.confirm(`删除「${alignedDetail.name}」的 v${v.version_num}？已生成的历史记录不受影响。`)) {
       return
     }
     try {
@@ -563,20 +563,13 @@ export const DesignLibraryModal: React.FC<Props> = ({
               <Images className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold truncate">
-                  {mode === 'pick'
-                    ? '从团队设计稿库选择参考图'
-                    : mode === 'deconstruct_pick'
-                      ? '选择要拆解图元的设计稿'
-                      : '团队共享设计稿库'}
-                </h2>
-              </div>
-              <p className="text-[11px] truncate" style={{ color: 'var(--pf-text-muted)' }}>
+              <h2 className="text-sm font-semibold truncate">
                 {mode === 'pick'
-                  ? '点击卡片勾选设计稿，或点「历史版本」切换指定版本后统一带入对话'
-                  : '团队共享，支持直接拖入 PNG 上传，版本自动递增且历史引用不断链'}
-              </p>
+                  ? '选择设计稿'
+                  : mode === 'deconstruct_pick'
+                    ? '选择要拆解的设计稿'
+                    : '设计稿库'}
+              </h2>
             </div>
           </div>
 
@@ -590,8 +583,8 @@ export const DesignLibraryModal: React.FC<Props> = ({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜名称 / 标签 / 说明 / 上传人"
-                className="pf-input pl-8 pr-2.5 py-1 text-xs w-56"
+                placeholder="搜索设计稿"
+                className="pf-input pl-8 pr-2.5 py-1 text-xs w-52"
               />
             </div>
             <select
@@ -709,7 +702,7 @@ export const DesignLibraryModal: React.FC<Props> = ({
             <div className="flex items-center gap-2 min-w-0 overflow-x-auto">
               {stagedPicks.length === 0 ? (
                 <span className="text-xs" style={{ color: 'var(--pf-text-muted)' }}>
-                  点击上方设计稿卡片进行勾选
+                  点击卡片选择设计稿
                 </span>
               ) : (
                 stagedPicks.map((item, idx) => (
@@ -729,8 +722,9 @@ export const DesignLibraryModal: React.FC<Props> = ({
                       alt={item.asset.name}
                       className="w-6 h-6 rounded object-cover bg-black/20"
                     />
-                    <span className="max-w-[120px] truncate font-medium">
-                      {item.asset.name} · v{item.version.version_num}
+                    <span className="max-w-[120px] truncate font-medium">{item.asset.name}</span>
+                    <span className="text-[10px] font-mono" style={{ color: 'var(--pf-text-muted)' }}>
+                      v{item.version.version_num}
                     </span>
                     <button
                       type="button"
@@ -750,7 +744,7 @@ export const DesignLibraryModal: React.FC<Props> = ({
                   onClick={() => setStagedPicks([])}
                   className="pf-btn-ghost px-2.5 py-1.5 text-xs cursor-pointer"
                 >
-                  清空已选
+                  清空
                 </button>
               )}
               <button
@@ -760,7 +754,7 @@ export const DesignLibraryModal: React.FC<Props> = ({
                 className="pf-btn-primary px-4 py-1.5 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
               >
                 <Check className="w-3.5 h-3.5" />
-                确认带入对话 ({stagedPicks.length})
+                添加到对话 ({stagedPicks.length})
               </button>
             </div>
           </div>
@@ -811,10 +805,10 @@ export const DesignLibraryModal: React.FC<Props> = ({
               color: 'var(--pf-text)',
             }}
           >
-            <h3 className="text-sm font-semibold">删除非空文件夹</h3>
+            <h3 className="text-sm font-semibold">删除文件夹</h3>
             <p className="text-xs leading-relaxed" style={{ color: 'var(--pf-text-secondary)' }}>
-              文件夹「{confirmDeleteFolder.folder.name}」内还有 {confirmDeleteFolder.count}{' '}
-              张设计稿。继续删除会将这些设计稿自动移至「未分类」，历史版本不受影响。
+              「{confirmDeleteFolder.folder.name}」内还有 {confirmDeleteFolder.count}{' '}
+              张设计稿，删除后将移至「未分类」。
             </p>
             <div className="flex items-center justify-end gap-2">
               <button
@@ -829,7 +823,7 @@ export const DesignLibraryModal: React.FC<Props> = ({
                 onClick={() => void handleDeleteFolder(confirmDeleteFolder.folder, true)}
                 className="pf-pill-danger px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
               >
-                确认删除并移至未分类
+                删除并移至未分类
               </button>
             </div>
           </div>

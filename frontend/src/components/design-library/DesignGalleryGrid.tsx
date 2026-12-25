@@ -82,9 +82,9 @@ export const DesignGalleryGrid: React.FC<DesignGalleryGridProps> = ({
           <div className="w-12 h-12 rounded-2xl pf-btn-accent-soft flex items-center justify-center">
             <Upload className="w-6 h-6" />
           </div>
-          <p className="text-sm font-semibold">松手上传至当前目录</p>
+          <p className="text-sm font-semibold">松手上传</p>
           <p className="text-xs" style={{ color: 'var(--pf-text-muted)' }}>
-            支持 PNG / JPG / WebP，团队全员立即可见并自动管理 v1 / v2 版本
+            支持 PNG、JPG、WebP
           </p>
         </div>
       )}
@@ -111,14 +111,14 @@ export const DesignGalleryGrid: React.FC<DesignGalleryGridProps> = ({
             </div>
             <div className="space-y-1">
               <p className="text-sm font-medium">
-                {query.trim() ? '未找到匹配的设计稿' : '当前目录还没有设计稿'}
+                {query.trim() ? '未找到匹配的设计稿' : '暂无设计稿'}
               </p>
               <p className="text-xs leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>
                 {query.trim()
-                  ? '试试换个关键词，或切换右上角的筛选范围'
+                  ? '试试更换关键词或筛选范围'
                   : hasSelectedProject
-                    ? '直接将 PNG / JPG 设计稿拖到这里，或点击下方按钮上传；全团队共享，改版自动递增 v1 → v2。'
-                    : '请先在左侧新建一个共享项目，再上传设计稿。'}
+                    ? '拖入图片或点击上传'
+                    : '请先在左侧新建项目'}
               </p>
             </div>
             {!query.trim() && hasSelectedProject && (
@@ -127,7 +127,7 @@ export const DesignGalleryGrid: React.FC<DesignGalleryGridProps> = ({
                 onClick={onTriggerUpload}
                 className="pf-btn-primary px-4 py-1.5 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <Upload className="w-3.5 h-3.5" /> 上传首张设计稿
+                <Upload className="w-3.5 h-3.5" /> 上传设计稿
               </button>
             )}
           </div>
@@ -243,12 +243,12 @@ export const DesignGalleryGrid: React.FC<DesignGalleryGridProps> = ({
                     )}
                   </div>
                   <div
-                    className="text-[10px] flex items-center justify-between gap-1"
+                    className="text-[10px] flex items-center justify-between gap-2"
                     style={{ color: 'var(--pf-text-muted)' }}
                   >
-                    <span className="truncate">
-                      {asset.folder_name || '未分类'}
-                      {asset.version_count > 1 ? ` · ${asset.version_count} 版` : ''}
+                    <span className="truncate flex items-center gap-1.5">
+                      <span className="truncate">{asset.folder_name || '未分类'}</span>
+                      {asset.version_count > 1 && <span className="shrink-0 opacity-80">{asset.version_count} 版</span>}
                     </span>
                     <span className="shrink-0 font-mono">{formatDate(asset.updated_at)}</span>
                   </div>
