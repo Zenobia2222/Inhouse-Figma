@@ -22,7 +22,7 @@ from app.html_package import analyze_package, package_to_dict
 from app.html_states import ElementObject, StateGraph, StateGraphError, StateSnapshot, Step
 from app.html_version_store import import_package_to_version, resolve_version_file, write_uploaded_package
 from app.models import Project, ProjectPage, ProjectVersion, utcnow
-from app.services.version_write_service import version_write
+from app.services.version_write_service import is_primary_screen, version_write
 from app.sfs_draft_store import SfsDraft, SfsDraftStore, atomic_write_text
 from app.sfs_skeleton import build_sfs_skeleton
 from app.storage import atomic_write_bytes, get_nas_project_versions_dir
@@ -120,6 +120,10 @@ async def _write_html_version(
         ver_row.suggested_commit_message = suggest_for_html_import(entry)
         target_page.current_version = ver_row.version_num
         target_page.updated_at = utcnow()
+        if await is_primary_screen(db, target_page):
+            project = await db.get(Project, target_page.project_id)
+            project.current_version = ver_row.version_num
+            project.updated_at = target_page.updated_at
         version_num = ver_row.version_num
     return {"version_num": version_num, "label": label, "manifest": manifest}
 

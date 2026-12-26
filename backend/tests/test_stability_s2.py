@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.database import async_session_factory, init_db
 from app.main import app
-from app.models import Project, ProjectPage, Run, SfsRun
+from app.models import Project, ProjectPage, ProjectVersion, Run, SfsRun
 from app.run_manager import ConcurrentRunManager, run_manager
 from app.storage import get_project_workdir
 
@@ -226,7 +226,12 @@ async def test_run_refresh_failure(screens, manager, monkeypatch):
     assert run.error_message_safe and "secret" not in run.error_message_safe
 
 
-async def test_run_announce_failure(screens, manager, monkeypatch):
+@pytest.mark.parametrize("fault", ["announce", "commit", "exit"])
+async def test_run_announce_failure(screens, manager, monkeypatch, fault):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.run_manager import _RunExecution
+
     _, pid, first, _ = screens
     append = manager._append_event
     failures = []
@@ -243,7 +248,28 @@ async def test_run_announce_failure(screens, manager, monkeypatch):
         return await append(run_id, kind, status, title, *args, **kwargs)
 
     monkeypatch.setattr("app.run_manager.get_agent_runner", lambda engine: HtmlRunner())
-    monkeypatch.setattr(manager, "_append_event", fail_announcement)
+    if fault == "announce":
+        monkeypatch.setattr(manager, "_append_event", fail_announcement)
+    elif fault == "commit":
+        commit = AsyncSession.commit
+
+        async def late_commit(db):
+            published = any(isinstance(obj, ProjectVersion) for obj in db.identity_map.values())
+            await commit(db)
+            if published:
+                failures.append(fault)
+                raise OSError("lost commit acknowledgement")
+
+        monkeypatch.setattr(AsyncSession, "commit", late_commit)
+    else:
+        publish = _RunExecution.commit_version
+
+        async def late_exit(execution):
+            await publish(execution)
+            failures.append(fault)
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(_RunExecution, "commit_version", late_exit)
     async with async_session_factory() as db:
         run = await manager.start_run(db, USER, pid, "生成首页", [], page_id=first)
         await manager._tasks[run.id]
@@ -315,3 +341,116 @@ async def test_finish_db_error_releases_only_own_slot(screens, manager, monkeypa
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def test_start_commit_ack_lost(screens, manager, monkeypatch):
+    _, pid, first, _ = screens
+    async with async_session_factory() as db:
+        commit = db.commit
+
+        async def late_failure():
+            await commit()
+            raise OSError("lost acknowledgement")
+
+        monkeypatch.setattr(db, "commit", late_failure)
+        with pytest.raises(OSError, match="lost acknowledgement"):
+            await manager.start_run(db, USER, pid, "生成首页", [], page_id=first)
+    run, _ = await assert_released(manager, pid, first, "failed")
+    assert run.error_code == "START_FAILED"
+
+
+@pytest.mark.parametrize("operation", ["delete", "import"])
+async def test_claim_excludes_writers(screens, manager, monkeypatch, operation):
+    from app.run_manager import _RunRequest
+    from app.services.version_write_service import page_version_write_lock, project_lifecycle_lock
+
+    client, pid, first, _ = screens
+    entered, resume = asyncio.Event(), asyncio.Event()
+    claim = _RunRequest.claim_page
+
+    async def paused_claim(*args):
+        entered.set()
+        await resume.wait()
+        await claim(*args)
+
+    async def wait_for_cancel(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(_RunRequest, "claim_page", paused_claim)
+    monkeypatch.setattr(manager, "_execute_run_background", wait_for_cancel)
+    async with async_session_factory() as db:
+        start = asyncio.create_task(manager.start_run(db, USER, pid, "生成首页", [], page_id=first))
+        await asyncio.wait_for(entered.wait(), 3)
+        lock = project_lifecycle_lock(pid) if operation == "delete" else page_version_write_lock(first)
+        acquire = lock.acquire
+        waiting = asyncio.Event()
+
+        async def observe_waiter():
+            waiting.set()
+            return await acquire()
+
+        monkeypatch.setattr(lock, "acquire", observe_waiter)
+        request = asyncio.create_task(
+            client.delete(f"/api/projects/{pid}") if operation == "delete"
+            else client.post(f"/api/pages/{first}/import-html", json=html_body("conflict"))
+        )
+        try:
+            await asyncio.wait_for(waiting.wait(), 3)
+            assert lock.locked() and not request.done()
+        finally:
+            resume.set()
+        run = await asyncio.wait_for(start, 3)
+        try:
+            response = await asyncio.wait_for(request, 3)
+            assert response.status_code == 409
+        finally:
+            task = manager._tasks[run.id]
+            queue = manager.bus.subscribe(run.id)
+            await manager.cancel_run(db, USER, run.id)
+            await asyncio.gather(task, return_exceptions=True)
+            await asyncio.wait_for(queue.get(), 3)
+    await assert_released(manager, pid, first, "cancelled")
+
+
+async def test_primary_screen_versions(screens):
+    client, pid, first, second = screens
+    for page in (first, first, second):
+        response = await client.post(f"/api/pages/{page}/import-html", json=html_body("version"))
+        assert response.status_code == 201
+    async with async_session_factory() as db:
+        project = await db.get(Project, pid)
+        assert project.current_version == project.baseline_version == 2
+    response = await client.post(f"/api/pages/{first}/baseline", json={"version_num": 1})
+    assert response.status_code == 200
+    async with async_session_factory() as db:
+        project = await db.get(Project, pid)
+        assert (project.current_version, project.baseline_version) == (2, 1)
+
+
+async def test_sfs_skills_layout(tmp_path, monkeypatch):
+    from app import sfs_manager
+
+    backend = tmp_path / "app"
+    monkeypatch.setattr(sfs_manager, "__file__", str(backend / "app" / "sfs_manager.py"))
+    for root in (tmp_path, backend):
+        skills = root / ".claude" / "skills"
+        skills.mkdir(parents=True)
+        assert sfs_manager.resolve_skills_root() == skills
+
+
+async def test_deleted_project_rejects_stale_sfs_start(screens, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.sfs_manager import SfsManager
+
+    client, pid, first, _ = screens
+    monkeypatch.setattr(settings, "require_byok", False)
+    manager = SfsManager()
+    async with async_session_factory() as db:
+        page = await db.get(ProjectPage, first)
+        assert (await client.delete(f"/api/projects/{pid}")).status_code == 200
+        with pytest.raises(HTTPException) as error:
+            await manager.start_run(db, USER, page, "upload", None, False, "", [("index.html", b"test")])
+        assert error.value.status_code == 404
+        assert not manager.tasks
+        assert await db.scalar(select(SfsRun.id).where(SfsRun.project_id == pid)) is None

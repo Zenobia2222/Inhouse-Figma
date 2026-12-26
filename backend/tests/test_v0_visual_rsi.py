@@ -539,6 +539,7 @@ def test_run_manager_v0_rsi_y_best_rollback_and_session_hygiene(tmp_path: Path, 
     from app.config import settings
     from app.main import app
 
+    monkeypatch.setattr(settings, "run_timeout_seconds", 1800)
     monkeypatch.setattr(settings, "storage_work_dir", str(tmp_path / "work"))
     monkeypatch.setattr(settings, "storage_nas_dir", str(tmp_path / "nas"))
     monkeypatch.setattr(settings, "require_byok", False)

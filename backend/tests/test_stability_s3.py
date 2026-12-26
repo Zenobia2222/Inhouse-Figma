@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import async_session_factory, init_db
 from app.main import app
-from app.models import ProjectVersion
+from app.models import Project, ProjectVersion
 from app.storage import get_nas_version_html_path, get_project_workdir
 from app.validator import validate_html_artifact
 from app.visual_editor import VisualPatchRequest, apply_visual_patches
@@ -247,7 +247,7 @@ async def test_error_after_successful_commit_keeps_snapshot(screen, monkeypatch)
 
 @pytest.mark.parametrize("via_upload", [False, True])
 async def test_concurrent_html_studio_and_page_import_preserve_both_versions(screen, tmp_path, via_upload):
-    client, _pid, page = screen
+    client, pid, page = screen
     studio_html = "<!DOCTYPE html><html><body><h1>Studio-Marker</h1></body></html>"
     if via_upload:
         studio_req = client.post(
@@ -274,6 +274,9 @@ async def test_concurrent_html_studio_and_page_import_preserve_both_versions(scr
     assert {v_studio, v_plain} == {1, 2}
 
     async with async_session_factory() as db:
+        project = await db.get(Project, pid)
+        assert project.current_version == 2
+        assert project.baseline_version == v_plain
         rows = (
             await db.scalars(
                 select(ProjectVersion)

@@ -8,16 +8,41 @@ from contextlib import ExitStack, asynccontextmanager
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import async_session_factory
-from app.models import ProjectPage, ProjectVersion
+from app.models import Project, ProjectPage, ProjectVersion
 from app.storage import get_nas_project_versions_dir
 
 logger = logging.getLogger(__name__)
 
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+_project_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+def project_lifecycle_lock(project_id: str) -> asyncio.Lock:
+    """Acquire before the page lock when both are needed."""
+    return _project_locks.setdefault(project_id, asyncio.Lock())
+
+
+async def require_live_project(db: AsyncSession, project_id: str) -> None:
+    # Query the database even if ownership checks cached the ORM object.
+    if await db.scalar(select(Project.id).where(Project.id == project_id)) is None:
+        raise HTTPException(status_code=404, detail="项目不存在或无访问权限")
+
+
+async def is_primary_screen(db: AsyncSession, page: ProjectPage) -> bool:
+    if page.page_type != "screen":
+        return False
+    first = await db.scalar(
+        select(ProjectPage.id)
+        .where(ProjectPage.project_id == page.project_id, ProjectPage.page_type == "screen")
+        .order_by(ProjectPage.sort_order, ProjectPage.created_at)
+        .limit(1)
+    )
+    return first == page.id
 
 
 def page_version_write_lock(page_id: str) -> asyncio.Lock:
@@ -74,6 +99,7 @@ async def _commit_snapshot(
     old_path: str,
     archive_existing: Callable[[str], None] | None,
     undo: ExitStack,
+    on_commit: Callable[[], None] | None,
 ) -> None:
     # Capture before commit can expire the ORM instance. HTML Studio may have
     # replaced the default index.html with a nested entry during publication.
@@ -101,6 +127,8 @@ async def _commit_snapshot(
                     undo.pop_all()
             raise
         finally:
+            if published and on_commit is not None:
+                on_commit()
             if published and archive_existing is not None:
                 try:
                     archive_existing(old_path)
@@ -131,6 +159,7 @@ async def version_write(
     page_id: str | None,
     *,
     archive_existing: Callable[[str], None] | None = None,
+    on_commit: Callable[[], None] | None = None,
 ) -> AsyncIterator[tuple[ProjectVersion, ProjectPage | None, ExitStack]]:
     """Reserve a new number or update the sole V1 in place for redesign.
 
@@ -151,7 +180,7 @@ async def version_write(
                 target.mkdir(exist_ok=False)
                 undo.callback(shutil.rmtree, target)
                 yield row, page, undo
-                await _commit_snapshot(db, row, old_path, archive_existing, undo)
+                await _commit_snapshot(db, row, old_path, archive_existing, undo, on_commit)
         except BaseException:
             await db.rollback()
             raise

@@ -32,10 +32,10 @@ from app.schemas import (
     SetBaselineRequest,
     UserInfo,
 )
-from app.services.version_write_service import version_write
+from app.services.version_write_service import is_primary_screen, version_write
 from app.storage import (
-    _copy_tree_filtered,
-    _version_source_dir,
+    copy_tree_filtered,
+    version_source_dir,
     atomic_write_bytes,
     atomic_write_text,
     commit_html_to_nas_version,
@@ -86,10 +86,10 @@ def _sync_project_version(proj: Project, default_page: ProjectPage) -> None:
 
 
 def _prepare_visual_patch(user, project_id, page_id, version_num, body, staging, nas_path):
-    source = _version_source_dir(user, project_id, version_num, page_id, nas_path=nas_path)
+    source = version_source_dir(user, project_id, version_num, page_id, nas_path=nas_path)
     if (source / "index.html").is_file():
         next_src_dir = staging / "src"
-        _copy_tree_filtered(source, next_src_dir)
+        copy_tree_filtered(source, next_src_dir)
         overrides_path = next_src_dir / "visual_overrides.js"
         existing_js = overrides_path.read_text(encoding="utf-8", errors="replace") if overrides_path.exists() else ""
         atomic_write_text(overrides_path, build_visual_overrides_script(body.patches, existing_js))
@@ -157,7 +157,7 @@ async def _save_version(db, user, proj, pg, body, *, project_scope, validation=N
                 undo.callback(index.unlink, missing_ok=True)
             atomic_write_text(index, validation.normalized_html)
         pg.current_version = pg.baseline_version = next_ver
-        if project_scope:
+        if project_scope or await is_primary_screen(db, pg):
             _sync_project_version(proj, pg)
         else:
             pg.updated_at = proj.updated_at = utcnow()
@@ -549,6 +549,8 @@ async def set_page_baseline(
     else:
         pg.pending_revert_note = None
     pg.updated_at = utcnow()
+    if await is_primary_screen(db, pg):
+        _sync_project_version(proj, pg)
     await db.commit()
     await db.refresh(pg)
     return serialize_page(pg)

@@ -29,7 +29,12 @@ from app.runners.base import BaseAgentRunner, CardStatus, CardType
 from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
 from app.services.design_library_service import get_library_version
-from app.services.version_write_service import version_write
+from app.services.version_write_service import (
+    page_version_write_lock,
+    project_lifecycle_lock,
+    require_live_project,
+    version_write,
+)
 from app.storage import (
     atomic_write_text,
     clean_flow_entry,
@@ -420,21 +425,26 @@ class ConcurrentRunManager:
             status="running",
         )
         slot = _RunSlot(project_id, target_page.id, is_primary_screen, clean_mg_bundle_id)
-        try:
-            await request.claim_page(db, run, target_page, clean_mg_bundle_id, is_primary_screen)
-            # Check and reserve without yielding to another request on this event loop.
-            if self.active_slot_count >= settings.max_concurrent_runs:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail=f"TOO_MANY_REQUESTS: 当前并发请求已达上限（{settings.max_concurrent_runs}），请稍后重试",
-                )
-            self._active_slots[run_id] = slot
-            db.add(run)
-            await db.commit()
-        except (Exception, asyncio.CancelledError):
-            self._active_slots.pop(run_id, None)
-            await db.rollback()
-            raise
+        async with project_lifecycle_lock(project_id), page_version_write_lock(target_page.id):
+            try:
+                await require_live_project(db, project_id)
+                await request.claim_page(db, run, target_page, clean_mg_bundle_id, is_primary_screen)
+                # Check and reserve without yielding to another request on this event loop.
+                if self.active_slot_count >= settings.max_concurrent_runs:
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail=f"TOO_MANY_REQUESTS: 当前并发请求已达上限（{settings.max_concurrent_runs}），请稍后重试",
+                    )
+                self._active_slots[run_id] = slot
+                db.add(run)
+                await db.commit()
+            except (Exception, asyncio.CancelledError):
+                try:
+                    await db.rollback()
+                finally:
+                    if run_id in self._active_slots:
+                        await asyncio.shield(self._recover_start(run_id))
+                raise
 
         try:
             await db.refresh(run)
@@ -450,6 +460,19 @@ class ConcurrentRunManager:
             await asyncio.shield(self._schedule_finish(run_id, "failed", "START_FAILED", "任务启动失败，请稍后重试。"))
             raise
         return run
+
+    async def _recover_start(self, run_id: str) -> None:
+        # A lost commit acknowledgement can leave a durable running row.
+        try:
+            async with async_session_factory() as check:
+                persisted = await check.get(Run, run_id)
+        except (Exception, asyncio.CancelledError):
+            logger.exception("Cannot verify run start: %s", run_id)
+        else:
+            if persisted is None:
+                self._active_slots.pop(run_id, None)
+                return
+        await self._schedule_finish(run_id, "failed", "START_FAILED", "任务启动失败，请稍后重试。")
 
     def _on_task_done(self, run_id: str, task: asyncio.Task) -> None:
         # A task cancelled before its first step never reaches the coroutine's finally.
@@ -645,12 +668,13 @@ class ConcurrentRunManager:
             if execution.joint_enabled:
                 await execution.attach_interactions()
             await execution.check_logic_anchors()
-            await execution.commit_version()
-            execution.final_status = "success"
             try:
+                await execution.commit_version()
                 await execution.announce_version()
             except (Exception, asyncio.CancelledError):
-                logger.exception("Version announcement failed after commit: run_id=%s", run_id)
+                if execution.final_status != "success":
+                    raise
+                logger.exception("Version cleanup or announcement failed after commit: run_id=%s", run_id)
 
         except asyncio.TimeoutError:
             execution.final_status = "timeout"
@@ -1907,6 +1931,11 @@ class _RunExecution:
                 pass
 
     async def commit_version(self) -> None:
+        def mark_published():
+            self.final_status = "success"
+            self.new_version_num = next_ver
+            self.committed_version_id = version_id
+
         def archive_v1(old_path):
             archive_nas_version_snapshot(
                 self.user_ldap, self.project_id, 1, f"redesign_{self.run_id}", page_id=self.page_id, nas_path=old_path
@@ -1914,9 +1943,10 @@ class _RunExecution:
 
         async with async_session_factory() as db, version_write(
             db, self.user_ldap, self.project_id, self.page_id,
+            on_commit=mark_published,
             archive_existing=archive_v1 if self.mode == "redesign" else None,
         ) as (ver_row, _, _undo):
-            next_ver = ver_row.version_num
+            version_id, next_ver = ver_row.id, ver_row.version_num
             ver_row.parent_version = 0 if self.mode == "redesign" else self.baseline_version
             ver_row.referenced_hashes = json.dumps(self.validation.referenced_hashes)
             ver_row.run_id = self.run_id
@@ -1968,8 +1998,6 @@ class _RunExecution:
                     .where(MasterGoBundle.id == self.mastergo_bundle_id)
                     .values(state="CONSUMED", updated_at=utcnow())
                 )
-        self.committed_version_id = ver_row.id
-        self.new_version_num = next_ver
 
     async def announce_version(self) -> None:
         schedule_ai_commit_suggestion(

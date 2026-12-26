@@ -483,7 +483,7 @@ def _clear_workdir_sources(workdir: Path) -> None:
             pass
 
 
-def _copy_tree_filtered(src_root: Path, dst_root: Path) -> None:
+def copy_tree_filtered(src_root: Path, dst_root: Path) -> None:
     """Copy modular source tree while excluding .context/, __pycache__/, and hidden dotfiles."""
     dst_root.mkdir(parents=True, exist_ok=True)
     for item in src_root.iterdir():
@@ -494,6 +494,9 @@ def _copy_tree_filtered(src_root: Path, dst_root: Path) -> None:
             _copy_tree_filtered(item, target)
         elif item.is_file():
             shutil.copyfile(item, target)
+
+
+_copy_tree_filtered = copy_tree_filtered
 
 
 def commit_workspace_src_to_nas_version(
@@ -513,7 +516,7 @@ def commit_workspace_src_to_nas_version(
     return dst
 
 
-def _version_source_dir(
+def version_source_dir(
     user_ldap: str, project_id: str, version_num: int, page_id: Optional[str],
     *, nas_path: Optional[str] = None,
 ) -> Path:
@@ -521,6 +524,9 @@ def _version_source_dir(
     if not nas_path and page_id and not (src / "index.html").is_file() and not (src.parent / "index.html").is_file():
         return get_nas_version_src_dir(user_ldap, project_id, version_num, page_id=None)
     return src
+
+
+_version_source_dir = version_source_dir
 
 
 def copy_nas_version_src(

@@ -30,7 +30,7 @@ from app.schemas import (
     UserInfo,
 )
 from app.sfs_manager import (
-    _SKILL_PATHS,
+    SKILL_PATHS,
     get_skill_meta,
     read_skill_markdown,
     sfs_manager,
@@ -108,7 +108,7 @@ class SfsSkillContentIn(BaseModel):
 @router.get("/api/sfs-skills")
 async def list_sfs_skills(user: UserInfo = Depends(get_current_user)):
     """List available SFS skills with metadata; default skill is flagged."""
-    return [get_skill_meta(skill_id, user.ldap_username) for skill_id in _SKILL_PATHS]
+    return [get_skill_meta(skill_id, user.ldap_username) for skill_id in SKILL_PATHS]
 
 
 @router.get("/api/sfs-skills/{skill_id}")

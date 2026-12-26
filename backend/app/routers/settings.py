@@ -10,11 +10,11 @@ from app.auth import get_current_user
 from app.config import settings
 from app.crypto import decrypt_api_key, encrypt_api_key, mask_api_key
 from app.database import get_db
-from app.deconstruct import _DC_CONTRACT_PROMPT, DEFAULT_DC_GUIDANCE_PROMPT
+from app.deconstruct import DC_CONTRACT_PROMPT, DEFAULT_DC_GUIDANCE_PROMPT
 from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness
 from app.models import UserSetting, utcnow
 from app.routers.serializers import as_utc
-from app.runners.cc_cli import _GEN_SECURITY_CONTRACT, _default_gen_rules_prompt
+from app.runners.cc_cli import GEN_SECURITY_CONTRACT, default_gen_rules_prompt
 from app.runners.codex_cli import CODEX_FROZEN_PROMPT_CONTRACT
 from app.sanitizer import sanitize_text
 from app.schemas import UserApiKeyOut, UserApiKeyUpdate, UserInfo
@@ -67,9 +67,9 @@ def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
         harness=harness.model_dump(),
         harness_defaults=HarnessSettings().model_dump(),
         dc_default_guidance_prompt=DEFAULT_DC_GUIDANCE_PROMPT,
-        dc_contract_prompt=_DC_CONTRACT_PROMPT,
-        gen_default_rules_prompt="" if is_codex else _default_gen_rules_prompt(),
-        gen_contract_prompt=CODEX_FROZEN_PROMPT_CONTRACT if is_codex else _GEN_SECURITY_CONTRACT,
+        dc_contract_prompt=DC_CONTRACT_PROMPT,
+        gen_default_rules_prompt="" if is_codex else default_gen_rules_prompt(),
+        gen_contract_prompt=CODEX_FROZEN_PROMPT_CONTRACT if is_codex else GEN_SECURITY_CONTRACT,
         sfs_default_rules_prompt=SFS_DEFAULT_RULES_PROMPT,
         sfs_contract_prompt=SFS_FROZEN_CONTRACT,
         engine_type=engine_type,

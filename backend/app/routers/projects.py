@@ -16,6 +16,7 @@ from app.schemas import (
     ProjectRename,
     UserInfo,
 )
+from app.services.version_write_service import project_lifecycle_lock
 from app.storage import (
     delete_project_storage,
     get_project_workdir,
@@ -162,22 +163,23 @@ async def delete_project(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await db.get(Project, project_id)
-    if not proj or proj.owner_ldap != user.ldap_username:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
-    running_page = select(ProjectPage.id).where(
-        ProjectPage.project_id == project_id, ProjectPage.is_running.is_(True)
-    ).exists()
-    running_run = select(Run.id).where(Run.project_id == project_id, Run.status == "running").exists()
-    running_sfs = select(SfsRun.id).where(SfsRun.project_id == project_id, SfsRun.status == "running").exists()
-    if proj.is_running or await db.scalar(select(running_page | running_run | running_sfs)):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="AI 任务运行中禁止删除该项目，请等待任务完成或先停止任务",
-        )
-    owner = proj.owner_ldap
-    pid = proj.id
-    await db.delete(proj)
-    await db.commit()
+    async with project_lifecycle_lock(project_id):
+        proj = await db.get(Project, project_id, populate_existing=True)
+        if not proj or proj.owner_ldap != user.ldap_username:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+        running_page = select(ProjectPage.id).where(
+            ProjectPage.project_id == project_id, ProjectPage.is_running.is_(True)
+        ).exists()
+        running_run = select(Run.id).where(Run.project_id == project_id, Run.status == "running").exists()
+        running_sfs = select(SfsRun.id).where(SfsRun.project_id == project_id, SfsRun.status == "running").exists()
+        if proj.is_running or await db.scalar(select(running_page | running_run | running_sfs)):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="AI 任务运行中禁止删除该项目，请等待任务完成或先停止任务",
+            )
+        owner = proj.owner_ldap
+        pid = proj.id
+        await db.delete(proj)
+        await db.commit()
     delete_project_storage(owner, pid)
     return {"ok": True}

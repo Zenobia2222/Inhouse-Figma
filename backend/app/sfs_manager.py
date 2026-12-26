@@ -23,17 +23,25 @@ from app.runners import AgentRunContext, get_agent_runner
 from app.runners.base import CardStatus, CardType
 from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
+from app.services.version_write_service import project_lifecycle_lock, require_live_project
 from app.storage import atomic_write_text, get_nas_version_html_path, get_project_sfs_dir, get_user_sfs_skill_path
 
 logger = logging.getLogger(__name__)
 
 
-_TEMPLATE_PATH = Path(__file__).resolve().parents[2] / ".claude" / "skills" / "reverse-sfs-zh" / "sfs_template.md"
-_SKILLS_ROOT = Path(__file__).resolve().parents[2] / ".claude" / "skills"
-_SKILL_PATHS = {
+def resolve_skills_root() -> Path:
+    parents = Path(__file__).resolve().parents
+    backend = parents[1] / ".claude" / "skills"
+    return backend if backend.is_dir() else parents[2] / ".claude" / "skills"
+
+
+_SKILLS_ROOT = resolve_skills_root()
+_TEMPLATE_PATH = _SKILLS_ROOT / "reverse-sfs-zh" / "sfs_template.md"
+SKILL_PATHS = {
     "zh": _SKILLS_ROOT / "reverse-sfs-zh" / "SKILL.md",
     "v12": _SKILLS_ROOT / "reverse-sfs-v12" / "SKILL.md",
 }
+_SKILL_PATHS = SKILL_PATHS
 _DEFAULT_SKILL = "v12"
 _SKILL_MAX_BYTES = 200_000  # SKILL.md sanity ceiling (~200KB)
 
@@ -348,9 +356,11 @@ class SfsManager:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="API_KEY_REQUIRED: 请先配置个人 API Key")
         else:
             api_key = settings.llm_api_key
-        run = SfsRun(project_id=project_id, page_id=page.id, user_ldap=user_ldap, source=source, version_num=selected_version, include_session=include_session and source != "selection", instruction=instruction.strip())
-        db.add(run)
-        await db.commit()
+        async with project_lifecycle_lock(project_id):
+            await require_live_project(db, project_id)
+            run = SfsRun(project_id=project_id, page_id=page.id, user_ldap=user_ldap, source=source, version_num=selected_version, include_session=include_session and source != "selection", instruction=instruction.strip())
+            db.add(run)
+            await db.commit()
         run = await self.get_run(db, user_ldap, run.id)
         task = asyncio.create_task(
             self._execute(run, page.page_type, html_path, files or [], api_key, setting, targets or [], skill_override),
@@ -396,7 +406,7 @@ class SfsManager:
             await self._emit(run_id, "read", "success", "已建立隔离输入快照", f"{scope} · 快照共 {input_manifest['file_count']} 个文件，{input_manifest['total_bytes']} 字节")
             await self._emit(run_id, "read", "running", "正在提取页面结构和交互动作")
             facts_path = root / "static-facts.json"
-            script = Path(__file__).resolve().parents[2] / ".claude" / "skills" / "reverse-sfs-zh" / "scripts" / "extract_html_facts.py"
+            script = _SKILLS_ROOT / "reverse-sfs-zh" / "scripts" / "extract_html_facts.py"
             proc = await asyncio.create_subprocess_exec("python3", "-I", str(script), str(input_root), "--output", str(facts_path), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             _, stderr = await proc.communicate()
             if proc.returncode != 0:
