@@ -503,6 +503,7 @@ export default function App() {
     setViewport(readStoredPageViewport(effectivePageId))
     setSfsTargets(null)
     setHtmlStudioOpen(false)
+    setImportModalOpen(false)
     setReferenceDesigns([])
     setDeconstructInitialRef(null)
     setDesignLibraryUploadFile(null)
@@ -517,7 +518,7 @@ export default function App() {
     setRecoverableMasterGoBundle(null)
   }, [
     activeProjectId, effectivePageId, readStoredPageViewport, setGenMode,
-    setUploadingTempRefCount, setSfsTargets, setHtmlStudioOpen, setReferenceDesigns,
+    setUploadingTempRefCount, setSfsTargets, setHtmlStudioOpen, setImportModalOpen, setReferenceDesigns,
     setDeconstructInitialRef, setDesignLibraryUploadFile, setActiveMasterGoBundle, setRecoverableMasterGoBundle,
   ])
 
@@ -670,12 +671,13 @@ export default function App() {
   }
 
   const handleUpdateCommitMessage = async (versionNum: number, commitMessage: string) => {
+    const token = pageSession.current()
     const updated = effectivePageId
       ? await api.updatePageVersionCommitMessage(effectivePageId, versionNum, commitMessage)
       : activeProjectId
         ? await api.updateProjectVersionCommitMessage(activeProjectId, versionNum, commitMessage)
         : null
-    if (!updated) return
+    if (!updated || !pageSession.isCurrent(token)) return
     if (effectivePageId) {
       commitOverridesRef.current.set(`${effectivePageId}:${versionNum}`, updated.commit_message || '')
     }
@@ -977,17 +979,31 @@ export default function App() {
     )
   }
 
-  const handleImportedHtml = async (res: ImportHtmlOut) => {
-    setImportModalOpen(false)
+  const [importToken, setImportToken] = useState<symbol | null>(null)
+  const openImportHtml = () => {
+    setImportToken(pageSession.current())
+    setImportModalOpen(true)
+  }
+
+  const applySavedVersion = async (res: ImportHtmlOut, token: symbol | null, source: 'import' | 'patch') => {
     setProjects((prev) => prev.map((p) => (p.id === res.project.id ? res.project : p)))
+    if (!token || !pageSession.isCurrent(token) || res.project.id !== activeProjectId) return
+    if (res.page && res.page.id !== effectivePageId) return
+
+    if (source === 'import') setImportModalOpen(false)
     setVersions((prev) => [res.version, ...prev.filter((v) => v.version_num !== res.version.version_num)])
     setSelectedVersion(res.version.version_num)
-    const targetPageId = res.page?.id ?? effectivePageId
-    if (targetPageId) {
-      await loadVersionPreview(targetPageId, res.version.version_num)
-    }
-    toast(`已导入为 V${res.version.version_num}，可直接预览并继续 AI 迭代`, 'success')
+    if (effectivePageId) await loadVersionPreview(effectivePageId, res.version.version_num)
+    if (!pageSession.isCurrent(token)) return
+    toast(
+      source === 'import'
+        ? `已导入为 V${res.version.version_num}，可直接预览并继续 AI 迭代`
+        : `已将可视化拖拽微调写回代码，落盘新版本 V${res.version.version_num}`,
+      'success',
+    )
   }
+
+  const handleImportedHtml = (res: ImportHtmlOut) => applySavedVersion(res, importToken, 'import')
 
   const handleLogout = async () => {
     sseUnsubRef.current?.()
@@ -1063,7 +1079,7 @@ export default function App() {
           onOpenDesignLibrary={() => {
             modals.openDesignLibrary('manage')
           }}
-          onOpenImportHtml={() => setImportModalOpen(true)}
+          onOpenImportHtml={openImportHtml}
           onOpenSfsGenerator={() => setSfsTargets([])}
           onOpenHtmlStudio={() => setHtmlStudioOpen(true)}
           onOpenByokModal={() => setByokModalOpen(true)}
@@ -1152,7 +1168,7 @@ export default function App() {
               onUpdateCommitMessage={handleUpdateCommitMessage}
               onSetBaseline={handleSetBaseline}
               onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
-              onOpenImportHtml={() => setImportModalOpen(true)}
+              onOpenImportHtml={openImportHtml}
               onOpenMasterGoModal={() => setMasterGoModalOpen(true)}
               designAttachBlocked={!canAttachDesign}
               onOpenDesignLibrary={() => {
@@ -1163,19 +1179,8 @@ export default function App() {
                 modals.openDesignLibrary('pick')
               }}
               onRepairRuntimeError={handleRepairRuntimeError}
-              onVisualPatched={async (res) => {
-                setProjects((prev) => prev.map((p) => (p.id === res.project.id ? res.project : p)))
-                setVersions((prev) => [
-                  res.version,
-                  ...prev.filter((v) => v.version_num !== res.version.version_num),
-                ])
-                setSelectedVersion(res.version.version_num)
-                const targetPageId = res.page?.id ?? effectivePageId
-                if (targetPageId) {
-                  await loadVersionPreview(targetPageId, res.version.version_num)
-                }
-                toast(`已将可视化拖拽微调写回代码，落盘新版本 V${res.version.version_num}`, 'success')
-              }}
+              pageSession={pageSession}
+              onVisualPatched={(res, token) => applySavedVersion(res, token, 'patch')}
               onSelectedTargetsChange={setSelectedCanvasTargets}
               onPageControlsChange={setPageControls}
               onDefineFocusControl={setDefineFocusedControlId}
