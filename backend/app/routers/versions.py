@@ -61,6 +61,37 @@ project_router = APIRouter()
 page_router = APIRouter()
 
 
+async def _require_version(db: AsyncSession, page: ProjectPage, version_num: int) -> ProjectVersion:
+    res = await db.execute(
+        select(ProjectVersion).where(
+            ProjectVersion.project_id == page.project_id,
+            ProjectVersion.page_id == page.id,
+            ProjectVersion.version_num == version_num,
+        )
+    )
+    ver = res.scalar_one_or_none()
+    if not ver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+    return ver
+
+
+async def _next_version_num(db: AsyncSession, page: ProjectPage) -> int:
+    latest = await db.scalar(
+        select(func.max(ProjectVersion.version_num)).where(
+            ProjectVersion.project_id == page.project_id,
+            ProjectVersion.page_id == page.id,
+        )
+    )
+    return (latest or 0) + 1
+
+
+def _sync_project_version(proj: Project, default_page: ProjectPage) -> None:
+    proj.current_version = default_page.current_version
+    proj.baseline_version = default_page.baseline_version
+    proj.pending_revert_note = default_page.pending_revert_note
+    proj.updated_at = default_page.updated_at = utcnow()
+
+
 @project_import_router.post("/api/projects/{project_id}/import-html", response_model=ImportHtmlOut)
 async def import_existing_html(
     project_id: str,
@@ -69,10 +100,9 @@ async def import_existing_html(
     db: AsyncSession = Depends(get_db),
 ):
     """Import an existing standalone HTML file into the current project as the next immutable version V{N}."""
-    proj = await db.get(Project, project_id)
-    if not proj or proj.owner_ldap != user.ldap_username:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
-    if proj.is_running:
+    proj = await require_owned_project(db, project_id, user)
+    default_page = await get_default_screen_page(db, proj)
+    if proj.is_running or default_page.is_running:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="AI 任务运行中禁止导入覆盖当前工作区，请等待任务完成或先停止任务",
@@ -85,23 +115,19 @@ async def import_existing_html(
             detail="导入校验未通过：" + "；".join(validation.errors),
         )
 
-    max_ver_res = await db.execute(
-        select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
-            ProjectVersion.project_id == project_id
-        )
-    )
-    next_ver = int(max_ver_res.scalar_one()) + 1
+    next_ver = await _next_version_num(db, default_page)
 
     nas_path = commit_html_to_nas_version(
-        user.ldap_username, project_id, next_ver, validation.normalized_html
+        user.ldap_username, project_id, next_ver, validation.normalized_html, page_id=default_page.id
     )
-    workdir = get_project_workdir(user.ldap_username, project_id)
+    workdir = get_project_workdir(user.ldap_username, project_id, page_id=default_page.id)
     atomic_write_text(workdir / "index.html", validation.normalized_html)
 
     ver_row = ProjectVersion(
         project_id=project_id,
+        page_id=default_page.id,
         version_num=next_ver,
-        parent_version=proj.current_version,
+        parent_version=default_page.current_version,
         nas_path=str(nas_path),
         referenced_hashes=json.dumps(validation.referenced_hashes),
         run_id=None,
@@ -109,10 +135,10 @@ async def import_existing_html(
         suggested_commit_message=suggest_for_html_import(body.filename),
     )
     db.add(ver_row)
-    proj.current_version = next_ver
-    proj.baseline_version = next_ver
-    proj.pending_revert_note = None
-    proj.updated_at = utcnow()
+    default_page.current_version = next_ver
+    default_page.baseline_version = next_ver
+    default_page.pending_revert_note = None
+    _sync_project_version(proj, default_page)
     await db.commit()
     await db.refresh(proj)
     await db.refresh(ver_row)
@@ -133,13 +159,12 @@ async def list_versions(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await db.get(Project, project_id)
-    if not proj or proj.owner_ldap != user.ldap_username:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+    proj = await require_owned_project(db, project_id, user)
+    default_page = await get_default_screen_page(db, proj)
 
     res = await db.execute(
         select(ProjectVersion)
-        .where(ProjectVersion.project_id == project_id)
+        .where(ProjectVersion.project_id == project_id, ProjectVersion.page_id == default_page.id)
         .order_by(ProjectVersion.version_num.desc())
     )
     return [serialize_version(v) for v in res.scalars().all()]
@@ -155,25 +180,7 @@ async def update_project_version_commit_message(
 ):
     proj = await require_owned_project(db, project_id, user)
     default_page = await get_default_screen_page(db, proj)
-    res = await db.execute(
-        select(ProjectVersion).where(
-            ProjectVersion.project_id == proj.id,
-            ProjectVersion.page_id == default_page.id,
-            ProjectVersion.version_num == version_num,
-        )
-    )
-    ver = res.scalar_one_or_none()
-    if not ver:
-        res_null = await db.execute(
-            select(ProjectVersion).where(
-                ProjectVersion.project_id == proj.id,
-                ProjectVersion.page_id.is_(None),
-                ProjectVersion.version_num == version_num,
-            )
-        )
-        ver = res_null.scalar_one_or_none()
-    if not ver:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+    ver = await _require_version(db, default_page, version_num)
     ver.commit_message = body.commit_message
     await db.commit()
     await db.refresh(ver)
@@ -187,22 +194,13 @@ async def preview_version(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await db.get(Project, project_id)
-    if not proj or proj.owner_ldap != user.ldap_username:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+    proj = await require_owned_project(db, project_id, user)
+    default_page = await get_default_screen_page(db, proj)
 
-    res = await db.execute(
-        select(ProjectVersion).where(
-            ProjectVersion.project_id == project_id,
-            ProjectVersion.version_num == version_num,
-        )
-    )
-    ver = res.scalar_one_or_none()
-    if not ver:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+    ver = await _require_version(db, default_page, version_num)
 
     try:
-        html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=ver.page_id)
+        html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=default_page.id)
     except FileNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
 
@@ -232,36 +230,22 @@ async def apply_version_visual_patch(
     back into the NAS HTML source, commits an immutable new version V{N+1} (parent=version_num),
     and syncs local SSD workdir so the next Claude Code --resume turn preserves all visual edits.
     """
-    proj = await db.get(Project, project_id)
-    if not proj or proj.owner_ldap != user.ldap_username:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
-    if proj.is_running:
+    proj = await require_owned_project(db, project_id, user)
+    default_page = await get_default_screen_page(db, proj)
+    if proj.is_running or default_page.is_running:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="AI 任务运行中禁止保存可视化微调，请等待任务完成或先停止任务",
         )
 
-    res = await db.execute(
-        select(ProjectVersion).where(
-            ProjectVersion.project_id == project_id,
-            ProjectVersion.version_num == version_num,
-        )
-    )
-    ver = res.scalar_one_or_none()
-    if not ver:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+    await _require_version(db, default_page, version_num)
 
-    max_ver_res = await db.execute(
-        select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
-            ProjectVersion.project_id == project_id
-        )
-    )
-    next_ver = int(max_ver_res.scalar_one()) + 1
+    next_ver = await _next_version_num(db, default_page)
 
-    prev_src_dir = get_nas_version_src_dir(user.ldap_username, project_id, version_num, page_id=ver.page_id)
+    prev_src_dir = get_nas_version_src_dir(user.ldap_username, project_id, version_num, page_id=default_page.id)
     if prev_src_dir.is_dir() and (prev_src_dir / "index.html").is_file():
         # Phase 4 Multi-Screen Mode: preserve modular src/ isolation via src/visual_overrides.js
-        next_src_dir = copy_nas_version_src(user.ldap_username, project_id, version_num, next_ver, page_id=ver.page_id)
+        next_src_dir = copy_nas_version_src(user.ldap_username, project_id, version_num, next_ver, page_id=default_page.id)
         assert next_src_dir is not None
         overrides_path = next_src_dir / "visual_overrides.js"
         existing_js = overrides_path.read_text(encoding="utf-8", errors="replace") if overrides_path.exists() else ""
@@ -282,12 +266,12 @@ async def apply_version_visual_patch(
                 detail="可视化微调回写校验未通过：" + "；".join(validation.errors),
             )
         nas_path = commit_html_to_nas_version(
-            user.ldap_username, project_id, next_ver, validation.normalized_html, page_id=ver.page_id
+            user.ldap_username, project_id, next_ver, validation.normalized_html, page_id=default_page.id
         )
-        sync_baseline_to_workdir(user.ldap_username, project_id, next_ver, page_id=ver.page_id)
+        sync_baseline_to_workdir(user.ldap_username, project_id, next_ver, page_id=default_page.id)
     else:
         try:
-            raw_html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=ver.page_id)
+            raw_html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=default_page.id)
         except FileNotFoundError:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
 
@@ -303,15 +287,15 @@ async def apply_version_visual_patch(
             )
 
         nas_path = commit_html_to_nas_version(
-            user.ldap_username, project_id, next_ver, validation.normalized_html, page_id=ver.page_id
+            user.ldap_username, project_id, next_ver, validation.normalized_html, page_id=default_page.id
         )
-        workdir = get_project_workdir(user.ldap_username, project_id)
+        workdir = get_project_workdir(user.ldap_username, project_id, page_id=default_page.id)
         atomic_write_text(workdir / "index.html", validation.normalized_html)
 
     summary_txt = body.summary.strip() or f"可视化拖拽微调（基于 V{version_num}，修改 {len(body.patches)} 处控件）"
     ver_row = ProjectVersion(
         project_id=project_id,
-        page_id=ver.page_id,
+        page_id=default_page.id,
         version_num=next_ver,
         parent_version=version_num,
         nas_path=str(nas_path),
@@ -321,14 +305,14 @@ async def apply_version_visual_patch(
         suggested_commit_message=suggest_for_visual_patch(body.patches),
     )
     db.add(ver_row)
-    proj.current_version = next_ver
-    proj.baseline_version = next_ver
-    proj.pending_revert_note = (
+    default_page.current_version = next_ver
+    default_page.baseline_version = next_ver
+    default_page.pending_revert_note = (
         f"用户在画布中对 V{version_num} 进行了可视化微调（{summary_txt}），"
         f"已保存为最新基准 V{next_ver}（见 <style id=\"pf-visual-overrides\"> 与 DOM 更新），"
         f"请保留这些位置/尺寸/文案调整并继续后续迭代。"
     )
-    proj.updated_at = utcnow()
+    _sync_project_version(proj, default_page)
     await db.commit()
     await db.refresh(proj)
     await db.refresh(ver_row)
@@ -347,43 +331,28 @@ async def set_project_baseline(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await db.get(Project, project_id)
-    if not proj or proj.owner_ldap != user.ldap_username:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
-    if proj.is_running:
+    proj = await require_owned_project(db, project_id, user)
+    default_page = await get_default_screen_page(db, proj)
+    if proj.is_running or default_page.is_running:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="AI 任务运行中，无法切换基线版本",
         )
 
-    res = await db.execute(
-        select(ProjectVersion).where(
-            ProjectVersion.project_id == project_id,
-            ProjectVersion.version_num == body.version_num,
-        )
-    )
-    ver = res.scalar_one_or_none()
-    if not ver:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{body.version_num} 不存在")
+    await _require_version(db, default_page, body.version_num)
 
     # Restore local SSD workdir to target historical version while KEEPING session_id context (US-06)
-    restore_workdir_from_version(user.ldap_username, project_id, body.version_num, page_id=ver.page_id)
+    restore_workdir_from_version(user.ldap_username, project_id, body.version_num, page_id=default_page.id)
 
-    proj.baseline_version = body.version_num
-    if body.version_num < proj.current_version:
-        proj.pending_revert_note = (
-            f"用户主动将当前基线从 V{proj.current_version} 回滚至历史版本 V{body.version_num} 继续修改。"
+    default_page.baseline_version = body.version_num
+    if body.version_num < default_page.current_version:
+        default_page.pending_revert_note = (
+            f"用户主动将当前基线从 V{default_page.current_version} 回滚至历史版本 V{body.version_num} 继续修改。"
             f"磁盘上的 index.html 已还原为 V{body.version_num}，请以此作为唯一事实代码基准。"
         )
     else:
-        proj.pending_revert_note = None
-    if ver.page_id:
-        page = await db.get(ProjectPage, ver.page_id)
-        if page:
-            page.baseline_version = body.version_num
-            page.pending_revert_note = proj.pending_revert_note
-            page.updated_at = utcnow()
-    proj.updated_at = utcnow()
+        default_page.pending_revert_note = None
+    _sync_project_version(proj, default_page)
     await db.commit()
     await db.refresh(proj)
     return serialize_project(proj)
@@ -396,21 +365,12 @@ async def export_version_offline(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await db.get(Project, project_id)
-    if not proj or proj.owner_ldap != user.ldap_username:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+    proj = await require_owned_project(db, project_id, user)
+    default_page = await get_default_screen_page(db, proj)
 
-    res = await db.execute(
-        select(ProjectVersion).where(
-            ProjectVersion.project_id == project_id,
-            ProjectVersion.version_num == version_num,
-        )
-    )
-    ver = res.scalar_one_or_none()
-    if not ver:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+    ver = await _require_version(db, default_page, version_num)
 
-    html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=ver.page_id)
+    html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=default_page.id)
     hashes = json.loads(ver.referenced_hashes or "[]")
     data, media_type, filename = build_offline_export_package(
         html,

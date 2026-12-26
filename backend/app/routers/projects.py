@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
 from app.database import get_db
-from app.models import Project, ProjectPage, utcnow
+from app.models import Project, ProjectPage, Run, SfsRun, utcnow
 from app.routers.serializers import (
     serialize_project,
 )
@@ -165,7 +165,12 @@ async def delete_project(
     proj = await db.get(Project, project_id)
     if not proj or proj.owner_ldap != user.ldap_username:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
-    if proj.is_running:
+    running_page = select(ProjectPage.id).where(
+        ProjectPage.project_id == project_id, ProjectPage.is_running.is_(True)
+    ).exists()
+    running_run = select(Run.id).where(Run.project_id == project_id, Run.status == "running").exists()
+    running_sfs = select(SfsRun.id).where(SfsRun.project_id == project_id, SfsRun.status == "running").exists()
+    if proj.is_running or await db.scalar(select(running_page | running_run | running_sfs)):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="AI 任务运行中禁止删除该项目，请等待任务完成或先停止任务",
