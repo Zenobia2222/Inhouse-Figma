@@ -173,7 +173,7 @@ async def version_write(
             )
             root = get_nas_project_versions_dir(user, project_id, page_id)
             old_path = row.nas_path
-            suffix = f"_r{uuid4().hex}" if archive_existing is not None else ""
+            suffix = f"_r{uuid4().hex}" if archive_existing is not None else f"_{uuid4().hex}"
             target = root / f"v{row.version_num}{suffix}"
             row.nas_path = str(target / "index.html")
             with ExitStack() as undo:

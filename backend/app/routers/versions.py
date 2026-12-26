@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
@@ -32,7 +33,9 @@ from app.schemas import (
     SetBaselineRequest,
     UserInfo,
 )
-from app.services.version_write_service import is_primary_screen, version_write
+from app.services.version_write_service import (
+    is_primary_screen, page_version_write_lock, project_lifecycle_lock, version_write,
+)
 from app.storage import (
     copy_tree_filtered,
     version_source_dir,
@@ -143,12 +146,12 @@ async def _save_version(db, user, proj, pg, body, *, project_scope, validation=N
             row.suggested_commit_message = suggest_for_html_import(fname)
             pg.pending_revert_note = None
         row.referenced_hashes = json.dumps(validation.referenced_hashes)
-        commit_html_to_nas_version(user, proj.id, next_ver, validation.normalized_html, page_id=pg.id)
+        commit_html_to_nas_version(user, proj.id, next_ver, validation.normalized_html, page_id=pg.id, nas_path=row.nas_path)
         if (target / "src").is_dir():
             baseline = await _require_version(db, pg, pg.baseline_version) if pg.baseline_version else None
             undo.callback(sync_baseline_to_workdir, user, proj.id, pg.baseline_version,
                           page_id=pg.id, nas_path=baseline.nas_path if baseline else None)
-            sync_baseline_to_workdir(user, proj.id, next_ver, page_id=pg.id)
+            sync_baseline_to_workdir(user, proj.id, next_ver, page_id=pg.id, nas_path=row.nas_path)
         else:
             index = get_project_workdir(user, proj.id, page_id=pg.id) / "index.html"
             if index.exists():
@@ -303,6 +306,49 @@ async def apply_version_visual_patch(
     )
 
 
+async def _set_baseline(db, user, project_id, page_id, number, *, project_scope):
+    async with project_lifecycle_lock(project_id), page_version_write_lock(page_id):
+        proj = await db.get(Project, project_id, populate_existing=True)
+        pg = await db.get(ProjectPage, page_id, populate_existing=True, with_for_update=True)
+        if not proj or proj.owner_ldap != user or not pg or pg.project_id != project_id:
+            raise HTTPException(status_code=404, detail="页面不存在或无访问权限")
+        if pg.is_running or (project_scope and proj.is_running):
+            raise HTTPException(status_code=409, detail="AI 任务运行中，无法切换基线版本")
+
+        ver = await _require_version(db, pg, number)
+        previous = pg.baseline_version
+        primary = project_scope or await is_primary_screen(db, pg)
+        pg.baseline_version = number
+        pg.pending_revert_note = None
+        if number < pg.current_version:
+            artifact = " index.html " if project_scope else "代码"
+            pg.pending_revert_note = (
+                f"用户主动将当前基线从 V{pg.current_version} 回滚至历史版本 V{number} 继续修改。"
+                f"磁盘上的{artifact}已还原为 V{number}，请以此作为唯一事实代码基准。"
+            )
+        pg.updated_at = utcnow()
+        if primary:
+            _sync_project_version(proj, pg)
+        try:
+            restore_workdir_from_version(user, project_id, number, page_id=page_id, nas_path=ver.nas_path)
+            await db.commit()
+        except BaseException:
+            try:
+                await db.rollback()
+                actual = await db.scalar(select(ProjectPage.baseline_version).where(ProjectPage.id == page_id))
+                if actual == previous:
+                    old_path = await db.scalar(select(ProjectVersion.nas_path).where(
+                        ProjectVersion.page_id == page_id, ProjectVersion.version_num == previous
+                    )) if previous else None
+                    sync_baseline_to_workdir(user, project_id, previous, page_id=page_id, nas_path=old_path)
+            except Exception:
+                logging.getLogger(__name__).exception("Failed to recover baseline for %s", page_id)
+            raise
+        result = proj if project_scope else pg
+        await db.refresh(result)
+        return serialize_project(result) if project_scope else serialize_page(result)
+
+
 @project_router.post("/api/projects/{project_id}/baseline", response_model=ProjectOut)
 async def set_project_baseline(
     project_id: str,
@@ -312,29 +358,7 @@ async def set_project_baseline(
 ):
     proj = await require_owned_project(db, project_id, user)
     default_page = await get_default_screen_page(db, proj)
-    if proj.is_running or default_page.is_running:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="AI 任务运行中，无法切换基线版本",
-        )
-
-    ver = await _require_version(db, default_page, body.version_num)
-
-    # Restore local SSD workdir to target historical version while KEEPING session_id context (US-06)
-    restore_workdir_from_version(user.ldap_username, project_id, body.version_num, page_id=default_page.id, nas_path=ver.nas_path)
-
-    default_page.baseline_version = body.version_num
-    if body.version_num < default_page.current_version:
-        default_page.pending_revert_note = (
-            f"用户主动将当前基线从 V{default_page.current_version} 回滚至历史版本 V{body.version_num} 继续修改。"
-            f"磁盘上的 index.html 已还原为 V{body.version_num}，请以此作为唯一事实代码基准。"
-        )
-    else:
-        default_page.pending_revert_note = None
-    _sync_project_version(proj, default_page)
-    await db.commit()
-    await db.refresh(proj)
-    return serialize_project(proj)
+    return await _set_baseline(db, user.ldap_username, project_id, default_page.id, body.version_num, project_scope=True)
 
 
 @project_router.get("/api/projects/{project_id}/versions/{version_num}/export")
@@ -525,35 +549,7 @@ async def set_page_baseline(
     db: AsyncSession = Depends(get_db),
 ):
     proj, pg = await require_owned_page(db, page_id, user)
-    if pg.is_running:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="AI 任务运行中，无法切换基线版本",
-        )
-    res = await db.execute(
-        select(ProjectVersion).where(
-            ProjectVersion.page_id == pg.id,
-            ProjectVersion.version_num == body.version_num,
-        )
-    )
-    ver = res.scalar_one_or_none()
-    if not ver:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{body.version_num} 不存在")
-    restore_workdir_from_version(user.ldap_username, proj.id, body.version_num, page_id=pg.id, nas_path=ver.nas_path)
-    pg.baseline_version = body.version_num
-    if body.version_num < pg.current_version:
-        pg.pending_revert_note = (
-            f"用户主动将当前基线从 V{pg.current_version} 回滚至历史版本 V{body.version_num} 继续修改。"
-            f"磁盘上的代码已还原为 V{body.version_num}，请以此作为唯一事实代码基准。"
-        )
-    else:
-        pg.pending_revert_note = None
-    pg.updated_at = utcnow()
-    if await is_primary_screen(db, pg):
-        _sync_project_version(proj, pg)
-    await db.commit()
-    await db.refresh(pg)
-    return serialize_page(pg)
+    return await _set_baseline(db, user.ldap_username, proj.id, pg.id, body.version_num, project_scope=False)
 
 
 @page_router.get("/api/pages/{page_id}/versions/{version_num}/export")

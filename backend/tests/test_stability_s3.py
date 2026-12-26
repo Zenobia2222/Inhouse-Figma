@@ -99,7 +99,7 @@ async def test_concurrent_writes(screen, monkeypatch, patch):
         ).all()
         assert [r.version_num for r in rows] == list(range(1, 3 + int(patch)))
         for row in rows:
-            path = get_nas_version_html_path(USER, pid, row.version_num, page)
+            path = get_nas_version_html_path(USER, pid, row.version_num, page, nas_path=row.nas_path)
             assert Path(row.nas_path) == path
             assert path.read_bytes() == expected[row.id].encode()
         if not patch:
@@ -111,8 +111,12 @@ async def test_failed_write_preserves_snapshot(screen, monkeypatch, fault):
     client, pid, page = screen
     url = f"/api/pages/{page}/import-html"
     assert (await client.post(url, json=body("A"))).status_code == 201
-    v1 = get_nas_version_html_path(USER, pid, 1, page)
-    v2 = get_nas_version_html_path(USER, pid, 2, page)
+    v1 = await snapshot(page, 1)
+    from uuid import uuid4
+
+    token = uuid4()
+    monkeypatch.setattr("app.services.version_write_service.uuid4", lambda: token)
+    v2 = v1.parent.parent / f"v2_{token.hex}" / "index.html"
     if fault == "duplicate":
         intercept_max(monkeypatch, stale=True)
         monkeypatch.setattr(
@@ -169,7 +173,7 @@ async def test_run_failure_preserves_v1(screen, monkeypatch, mode, fault):
     client, pid, page = screen
     response = await client.post(f"/api/pages/{page}/import-html", json=body("A"))
     assert response.status_code == 201
-    v1 = get_nas_version_html_path(USER, pid, 1, page)
+    v1 = await snapshot(page, 1)
     src = v1.parent / "src"
     src.mkdir()
     (src / "index.html").write_bytes(b"old source")
@@ -202,7 +206,7 @@ async def test_run_failure_preserves_v1(screen, monkeypatch, mode, fault):
             target = (
                 next(v1.parent.parent.glob("v1_r*/index.html"))
                 if mode == "redesign"
-                else get_nas_version_html_path(USER, pid, 2, page)
+                else next(v1.parent.parent.glob("v2_*/index.html"))
             )
             assert target.read_bytes() == normalized("B").encode()
             raise OSError("commit failed")
@@ -212,7 +216,7 @@ async def test_run_failure_preserves_v1(screen, monkeypatch, mode, fault):
         await _RunExecution.commit_version(run)
     assert v1.read_bytes() == normalized("A").encode()
     assert (src / "index.html").read_bytes() == b"old source"
-    assert not (v1.parent.parent / "v2").exists()
+    assert not list(v1.parent.parent.glob("v2*"))
     assert not list(v1.parent.parent.glob("v1_r*"))
     async with async_session_factory() as db:
         row = (
@@ -405,9 +409,16 @@ async def test_unknown_commit_outcome_retains_snapshot(screen, monkeypatch):
     )
     with pytest.raises(RuntimeError, match="commit outcome unknown"):
         await publish_v1(screen, False)
-    assert get_nas_version_html_path(USER, pid, 1, page).read_text(
-        encoding="utf-8"
-    ) == normalized("B")
+    orphan, = get_nas_version_html_path(USER, pid, 1, page).parent.parent.glob("v1*/index.html")
+    assert orphan.read_text() == normalized("B")
+    monkeypatch.undo()
+    response = await screen[0].post(f"/api/pages/{page}/import-html", json=body("retry"))
+    assert response.status_code == 201
+    assert response.json()["version"]["version_num"] == 1
+    published = await snapshot(page, 1)
+    assert published != orphan
+    assert published.read_text() == normalized("retry")
+    assert orphan.read_text() == normalized("B")
 
 
 async def test_redesign_archive_failure_keeps_published_snapshot(screen, monkeypatch):
@@ -415,7 +426,7 @@ async def test_redesign_archive_failure_keeps_published_snapshot(screen, monkeyp
     assert (
         await client.post(f"/api/pages/{page}/import-html", json=body("A"))
     ).is_success
-    old = get_nas_version_html_path(USER, pid, 1, page)
+    old = await snapshot(page, 1)
     archived = []
 
     def fail_archive(*args, **kwargs):
@@ -431,3 +442,159 @@ async def test_redesign_archive_failure_keeps_published_snapshot(screen, monkeyp
             select(ProjectVersion.nas_path).where(ProjectVersion.page_id == page)
         )
         assert Path(path).read_text(encoding="utf-8") == normalized("B")
+
+
+async def snapshot(page, num):
+    async with async_session_factory() as db:
+        return Path(await db.scalar(select(ProjectVersion.nas_path).where(
+            ProjectVersion.page_id == page, ProjectVersion.version_num == num
+        )))
+
+
+@pytest.mark.parametrize("project_scope", [False, True])
+async def test_baseline_vs_run(screen, monkeypatch, project_scope):
+    from app.config import settings
+    from app.run_manager import ConcurrentRunManager
+    from app.services.version_write_service import page_version_write_lock, project_lifecycle_lock
+
+    client, pid, page = screen
+    url = f"/api/pages/{page}"
+    for label in ("old", "base"):
+        assert (await client.post(f"{url}/import-html", json=body(label))).status_code == 201
+    base = f"/api/projects/{pid}" if project_scope else url
+    paused, resume, attempted, written, finish = (asyncio.Event() for _ in range(5))
+    execute = AsyncSession.execute
+
+    async def pause_lookup(db, stmt, *args, **kwargs):
+        if not paused.is_set() and "FROM project_versions" in str(stmt):
+            paused.set()
+            await resume.wait()
+        return await execute(db, stmt, *args, **kwargs)
+
+    blocked = []
+
+    def claim(project_id):
+        blocked.append((project_lifecycle_lock(project_id).locked(), page_version_write_lock(page).locked()))
+        attempted.set()
+        return project_lifecycle_lock(project_id)
+
+    class Runner:
+        async def run(self, ctx, emit):
+            index = ctx.project_dir / "index.html"
+            assert ">base</button>" in index.read_text()
+            index.write_text(body("generated")["html"])
+            written.set()
+            await finish.wait()
+            return "session"
+
+    monkeypatch.setattr(settings, "require_byok", False)
+    monkeypatch.setattr(AsyncSession, "execute", pause_lookup)
+    monkeypatch.setattr("app.run_manager.project_lifecycle_lock", claim)
+    monkeypatch.setattr("app.run_manager.get_agent_runner", lambda engine: Runner())
+    manager = ConcurrentRunManager()
+    async with asyncio.timeout(10), async_session_factory() as db:
+        switch = asyncio.create_task(client.post(f"{base}/baseline", json={"version_num": 1}))
+        await paused.wait()
+        start = asyncio.create_task(manager.start_run(db, USER, pid, "生成", [], base_version=2, page_id=page))
+        try:
+            await attempted.wait()
+            if not any(blocked[0]):
+                await written.wait()
+            resume.set()
+            response = await switch
+            run = await start
+            await written.wait()
+            conflict = await client.post(f"{base}/baseline", json={"version_num": 1})
+        finally:
+            resume.set()
+            finish.set()
+            await asyncio.gather(*list(manager._tasks.values()))
+    assert "generated" in (await snapshot(page, 3)).read_text()
+    assert blocked == [(True, True)]
+    assert response.status_code in (200, 409)
+    assert conflict.status_code == 409
+    assert run.baseline_version == 2
+
+
+async def upload_studio(client, page):
+    response = await client.post(f"/api/pages/{page}/html-versions/upload",
+        data={"entry": "index.html", "label": "Studio"},
+        files=[("files", (name, body(label)["html"], "text/html"))
+               for name, label in [("index.html", "ENTRY"), ("src/index.html", "NESTED")]])
+    assert response.status_code == 201, response.text
+
+
+async def test_studio_baseline_entry(screen):
+    client, pid, page = screen
+    await upload_studio(client, page)
+    response = await client.post(f"/api/pages/{page}/baseline", json={"version_num": 1})
+    assert response.status_code == 200
+    assert (get_project_workdir(USER, pid, page) / "index.html").read_text() == body("ENTRY")["html"]
+
+
+async def test_studio_unique_snapshot(screen):
+    import io
+    import zipfile
+
+    client, _, page = screen
+    await upload_studio(client, page)
+    root = (await snapshot(page, 1)).parent.parent
+    assert root.name.startswith("v1_")
+    base = f"/api/pages/{page}/html-versions/1"
+    assert (await client.get(f"{base}/manifest")).status_code == 200
+    assert "NESTED" in (await client.get(f"{base}/files/src/index.html")).text
+    assert (await client.post(f"{base}/states", json={"state_id": "s", "name": "初始"})).status_code == 201
+    graph = (await client.get(f"{base}/states")).json()
+    assert graph["states"][0]["state_id"] == "s"
+    assert graph["version_id"] == "v1"
+    draft = {"doc_id": "doc1", "title": "title", "body_md": "draft"}
+    assert (await client.put(f"{base}/sfs/draft", json=draft)).status_code == 200
+    assert (await client.get(f"{base}/sfs/doc1/draft")).json()["body_md"] == "draft"
+    version = f"/api/pages/{page}/versions/1"
+    assert "ENTRY" in (await client.get(f"{version}/preview")).text
+    export = await client.get(f"{version}/export")
+    assert export.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(export.content)) as archive:
+        assert b"ENTRY" in archive.read("index.html")
+
+
+@pytest.mark.parametrize("project_scope", [False, True])
+async def test_baseline_failed_commit_restores_previous(screen, monkeypatch, project_scope):
+    client, pid, page = screen
+    for label in ("old", "current"):
+        assert (await client.post(f"/api/pages/{page}/import-html", json=body(label))).status_code == 201
+
+    async def fail(db):
+        raise RuntimeError("baseline commit failed")
+
+    monkeypatch.setattr(AsyncSession, "commit", fail)
+    base = f"/api/projects/{pid}" if project_scope else f"/api/pages/{page}"
+    with pytest.raises(RuntimeError, match="baseline commit failed"):
+        await client.post(f"{base}/baseline", json={"version_num": 1})
+    assert (get_project_workdir(USER, pid, page) / "index.html").read_text() == normalized("current")
+    async with async_session_factory() as db:
+        assert (await db.get(Project, pid)).baseline_version == 2
+
+
+async def test_legacy_studio_nested_entry_and_archive(screen):
+    from app.storage import archive_nas_version_snapshot, get_nas_project_versions_dir
+
+    client, pid, page = screen
+    await upload_studio(client, page)
+    root = (await snapshot(page, 1)).parent.parent
+    legacy = get_nas_project_versions_dir(USER, pid) / "v1"
+    root.rename(legacy)
+    nested = legacy / "html_src" / "folder"
+    nested.mkdir()
+    entry = (legacy / "html_src" / "index.html").rename(nested / "entry.html")
+    async with async_session_factory() as db:
+        row = await db.scalar(select(ProjectVersion).where(ProjectVersion.page_id == page))
+        row.nas_path = str(entry)
+        await db.commit()
+    base = f"/api/pages/{page}"
+    assert (await client.get(f"{base}/html-versions/1/manifest")).status_code == 200
+    assert (await client.post(f"{base}/baseline", json={"version_num": 1})).status_code == 200
+    assert (get_project_workdir(USER, pid, page) / "index.html").read_bytes() == entry.read_bytes()
+    archive = archive_nas_version_snapshot(USER, pid, 1, "legacy", page, nas_path=str(entry))
+    assert (archive / "index.html").is_file()
+    assert (archive / "html_src" / "folder" / "entry.html").read_bytes() == entry.read_bytes()

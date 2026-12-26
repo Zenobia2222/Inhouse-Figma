@@ -25,7 +25,7 @@ from app.models import Project, ProjectPage, ProjectVersion, utcnow
 from app.services.version_write_service import is_primary_screen, version_write
 from app.sfs_draft_store import SfsDraft, SfsDraftStore, atomic_write_text
 from app.sfs_skeleton import build_sfs_skeleton
-from app.storage import atomic_write_bytes, get_nas_project_versions_dir
+from app.storage import atomic_write_bytes, get_nas_version_root
 
 router = APIRouter(prefix="/html-versions", tags=["html-versions"])
 
@@ -60,6 +60,7 @@ OwnedPage = Annotated[ProjectPage, Depends(_owned_page)]
 @dataclass(frozen=True)
 class HtmlVersion:
     id: str
+    logical_id: str
     root: Path
     entry: str
 
@@ -79,12 +80,16 @@ async def _owned_version(
         ProjectVersion.page_id == page.id, ProjectVersion.version_num == version_num,
     ))
     if version:
-        for scope in (page.id, None):
-            root = get_nas_project_versions_dir(user.ldap_username, page.project_id, scope) / f"v{version_num}"
-            entry = Path(version.nas_path).resolve()
-            source = root / "html_src"
-            if entry.is_relative_to(source) and entry.is_file():
-                return HtmlVersion(version.id, root, entry.relative_to(source).as_posix())
+        try:
+            root = get_nas_version_root(
+                user.ldap_username, page.project_id, version_num, page.id, nas_path=version.nas_path
+            )
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="HTML 工作台版本不存在")
+        entry = Path(version.nas_path).resolve()
+        source = root / "html_src"
+        if entry.is_relative_to(source) and entry.is_file():
+            return HtmlVersion(version.id, f"v{version_num}", root, entry.relative_to(source).as_posix())
     raise HTTPException(status_code=404, detail="HTML 工作台版本不存在")
 
 
@@ -169,7 +174,7 @@ async def serve_version_file(version: OwnedVersion, file_path: str):
 def _load_graph(version: HtmlVersion) -> StateGraph:
     path = version.root / "html_states.json"
     if not path.is_file():
-        return StateGraph(version.root.name)
+        return StateGraph(version.logical_id)
     try:
         return StateGraph.from_dict(json.loads(path.read_text(encoding="utf-8")))
     except StateGraphError as exc:
@@ -227,7 +232,7 @@ async def add_state(version: OwnedVersion, body: StateIn):
         effective = graph.add_state(
             StateSnapshot(
                 body.state_id,
-                version.root.name,
+                version.logical_id,
                 body.name,
                 body.parent_state_id,
                 [Step(**s) for s in body.steps],
@@ -246,7 +251,7 @@ async def lock_element(version: OwnedVersion, body: ElementIn):
     bbox = tuple(body.bbox) if body.bbox and len(body.bbox) == 4 else None
     try:
         obj = graph.lock_element(
-            ElementObject(body.object_id, version.root.name, body.state_id, body.state_element_key, body.label, body.semantic, bbox)
+            ElementObject(body.object_id, version.logical_id, body.state_id, body.state_element_key, body.label, body.semantic, bbox)
         )
     except StateGraphError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
@@ -269,7 +274,7 @@ async def relate_elements(version: OwnedVersion, body: RelationIn):
 async def save_sfs_draft(version: OwnedVersion, body: DraftIn):
     draft = SfsDraft(
         doc_id=body.doc_id,
-        version_id=version.root.name,
+        version_id=version.logical_id,
         scope_object_ids=body.scope_object_ids,
         title=body.title,
         body_md=body.body_md,
@@ -334,7 +339,7 @@ def _job_for(version: HtmlVersion, job_id: str) -> AnalysisJob:
 
 @router.post("/{version_num}/analysis", status_code=status.HTTP_202_ACCEPTED)
 async def start_analysis(version: OwnedVersion):
-    job = AnalysisJob(job_id=uuid.uuid4().hex, version_id=version.root.name)
+    job = AnalysisJob(job_id=uuid.uuid4().hex, version_id=version.logical_id)
     _ANALYSIS_JOBS[job.job_id] = (version.id, job)
     run_static_analysis(job, version.source, version.entry)
     return {"job_id": job.job_id, **job.snapshot()}
