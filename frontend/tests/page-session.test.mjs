@@ -8,7 +8,7 @@ const bundled = await build({
   entryPoints: ['src/utils/pageSession.ts'],
   bundle: true, write: false, platform: 'node', format: 'esm',
 })
-const { createPageSessionGuard } = await import(
+const { createPageSessionGuard, mergeProjectPageUpdate } = await import(
   'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].contents).toString('base64')
 )
 
@@ -64,6 +64,9 @@ function callback(file, name, scope) {
   const tree = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest)
   function find(node) {
     if (ts.isVariableDeclaration(node) && node.name.getText(tree) === name) return node.initializer
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(tree) === 'HtmlStudioHost') {
+      return node.attributes.properties.find(prop => prop.name.getText(tree) === name)?.initializer.expression
+    }
     return ts.forEachChild(node, find)
   }
   const expression = find(tree).getText(tree)
@@ -87,31 +90,115 @@ test('late V1 summary cannot overwrite another page’s V1', async () => {
   assert.equal(versions[0].commit_message, 'B')
 })
 
+test('HtmlStudioHost upload only invokes AppModalsHost reload in the original session', async () => {
+  const designs = { pageSession: createPageSessionGuard() }
+  const calls = []
+  let stream = 'A'
+  const modal = {
+    designs, activeProjectId: 'p', activePage: { id: 'A' },
+    loadPageState(project, page) {
+      calls.push([project, page])
+      stream = null
+    },
+  }
+  const upload = callback('components/HtmlStudioHost', 'upload', {
+    pageSession: callback('components/AppModalsHost', 'pageSession', modal),
+    onImported: callback('components/AppModalsHost', 'onImported', modal),
+    pageId: 'A', picked: [], entry: 'index.html',
+    api: { uploadHtmlVersion: async () => ({ version_num: 5 }) },
+    setOpenVersion: v => calls.push(v), setBusy() {}, setError(error) { assert.equal(error, null) },
+  })
+  await upload()
+  assert.deepEqual(calls, [5, ['p', 'A']])
+  calls.length = 0
+  const pending = upload()
+  designs.pageSession.advance()
+  stream = 'B'
+  await pending
+  assert.equal(stream, 'B')
+  assert.deepEqual(calls, [])
+})
+
+const pageA = { id: 'A', project_id: 'p', page_type: 'screen', current_version: 3, baseline_version: 3 }
+const pageB = { ...pageA, id: 'B', current_version: 5, is_running: true, active_run_id: 'run-B' }
+const project = { id: 'p', pages: [pageA, pageB], current_version: 3, baseline_version: 3, updated_at: '03' }
+
+function response(num) {
+  const page = { ...pageA, current_version: num, baseline_version: num }
+  const oldB = { ...pageB, current_version: 4, is_running: false, active_run_id: null }
+  return {
+    project: { ...project, pages: [page, oldB], updated_at: '0' + num },
+    page, version: { version_num: num, page_id: 'A' },
+  }
+}
+
+function savedVersionHarness() {
+  const pageSession = createPageSessionGuard()
+  const effects = []
+  const projectsRef = { current: [project] }
+  const setProjects = callback('App', 'setProjects', { projectsRef, renderProjects() {}, useCallback: fn => fn })
+  const apply = callback('App', 'applySavedVersion', {
+    pageSession, effectivePageId: 'A', activeProjectId: 'p', projectsRef, setProjects, mergeProjectPageUpdate,
+    setImportModalOpen: open => effects.push(open),
+    setVersions: fn => effects.push(fn([])),
+    setSelectedVersion: v => effects.push(v),
+    loadVersionPreview: (...args) => effects.push(args), toast() {},
+  })
+  return { pageSession, projectsRef, effects, apply }
+}
+
 for (const source of ['import', 'patch']) {
-  test(source + ' updates only the project after navigation, even on return', async () => {
-    const pageSession = createPageSessionGuard()
-    const effects = []
-    let projects = [{ id: 'p' }]
-    const res = { project: { id: 'p', current_version: 2 }, page: { id: 'A' }, version: { version_num: 2 } }
-    const apply = callback('App', 'applySavedVersion', {
-      pageSession, effectivePageId: 'A', activeProjectId: 'p',
-      setProjects: fn => { projects = fn(projects) },
-      setImportModalOpen: open => effects.push(open),
-      setVersions: fn => effects.push(fn([])),
-      setSelectedVersion: v => effects.push(v),
-      loadVersionPreview: (...args) => effects.push(args), toast() {},
-    })
+  test(source + ' after navigation merges A without touching running B or the new session', async () => {
+    const { pageSession, projectsRef, effects, apply } = savedVersionHarness()
     const token = pageSession.current()
     pageSession.advance()
-    pageSession.advance()
+    const res = response(4)
     await apply(res, token, source)
-    assert.equal(projects[0], res.project)
-    await apply({ ...res, page: { id: 'B' } }, pageSession.current(), source)
+    const [updated] = projectsRef.current
+    assert.equal(updated.pages[0], res.page)
+    assert.equal(updated.pages[1], pageB)
+    assert.equal(updated.active_run_id, 'run-B')
     assert.deepEqual(effects, [])
-    await apply(res, pageSession.current(), source)
-    assert.deepEqual(effects, [...(source === 'import' ? [false] : []), [res.version], 2, ['A', 2]])
+    await apply({ ...res, page: pageB }, pageSession.current(), source)
+    assert.deepEqual(effects, [])
   })
+
+  for (const navigate of [false, true]) {
+    test(source + ' ignores late V4 after V5 ' + (navigate ? 'across A → B → A' : 'in the same session'), async () => {
+      const { pageSession, projectsRef, effects, apply } = savedVersionHarness()
+      const old = pageSession.current()
+      if (navigate) {
+        pageSession.advance()
+        pageSession.advance()
+      }
+      const latest = response(5)
+      const first = apply(latest, pageSession.current(), source)
+      const accepted = projectsRef.current
+      await Promise.all([first, apply(response(4), old, source)])
+      assert.equal(projectsRef.current, accepted)
+      assert.equal(accepted[0].pages[0], latest.page)
+      assert.equal(accepted[0].current_version, 5)
+      assert.equal(accepted[0].baseline_version, 5)
+      assert.equal(accepted[0].updated_at, '05')
+      assert.deepEqual(effects, [...(source === 'import' ? [false] : []), [latest.version], 5, ['A', 5]])
+    })
+  }
 }
+
+test('baseline and run updates preserve sibling state and allow an explicit older baseline', async () => {
+  const projectsRef = { current: [project] }
+  const setProjects = callback('App', 'setProjects', { projectsRef, renderProjects() {}, useCallback: fn => fn })
+  const scope = { setProjects, mergeProjectPageUpdate }
+  callback('App', 'markRunStarted', scope)('p', 'B', 'retry')
+  const running = projectsRef.current[0].pages[1]
+  assert.equal(running.active_run_id, 'retry')
+  await callback('App', 'handleSetBaseline', {
+    ...scope, effectivePageId: 'A', toast() {},
+    api: { setPageBaseline: async () => ({ ...pageA, baseline_version: 1 }) },
+  })(1)
+  assert.equal(projectsRef.current[0].baseline_version, 1)
+  assert.equal(projectsRef.current[0].pages[1], running)
+})
 
 test('late visual save forwards the original token without clearing the new canvas', async () => {
   const pageSession = createPageSessionGuard()

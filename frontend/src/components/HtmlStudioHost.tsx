@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react'
 import { api } from '../api'
 import { HtmlStudio } from './HtmlStudio'
+import type { createPageSessionGuard } from '../utils/pageSession'
 
 interface Props {
+  pageSession: ReturnType<typeof createPageSessionGuard>
   pageId: string
   onImported: () => void
 }
@@ -19,7 +21,7 @@ function relativePath(file: File): string {
   return parts.length > 1 ? parts.slice(1).join('/') : parts[0]
 }
 
-export function HtmlStudioHost({ pageId, onImported }: Props) {
+export function HtmlStudioHost({ pageId, pageSession, onImported }: Props) {
   const [picked, setPicked] = useState<Picked[]>([])
   const [entry, setEntry] = useState('index.html')
   const [busy, setBusy] = useState(false)
@@ -41,17 +43,20 @@ export function HtmlStudioHost({ pageId, onImported }: Props) {
     setEntry(htmls.includes('index.html') ? 'index.html' : htmls[0] ?? '')
   }
 
-  async function upload() {
+  const upload = async () => {
+    const token = pageSession.current()
     setBusy(true)
     setError(null)
     try {
       const out = await api.uploadHtmlVersion(pageId, picked, entry)
+      if (!pageSession.isCurrent(token)) return
       setOpenVersion(out.version_num)
       onImported()
     } catch (e) {
+      if (!pageSession.isCurrent(token)) return
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setBusy(false)
+      pageSession.runIfCurrent(token, () => setBusy(false))
     }
   }
 

@@ -15,6 +15,7 @@ import { useReferenceDesigns } from './hooks/useReferenceDesigns'
 import { useSplitPane } from './hooks/useSplitPane'
 import { useToast } from './hooks/useToast'
 import { useWorkspaceMode } from './hooks/useWorkspaceMode'
+import { mergeProjectPageUpdate, pickDefaultPage } from './utils/pageSession'
 import {
   VIEWPORT_PRESETS,
   type AttachedReferenceDesign,
@@ -23,7 +24,6 @@ import {
   type PageControlItem,
   type Project,
   type ProjectDesign,
-  type ProjectPage,
   type ProjectVersion,
   type ReferenceDesignInput,
   type RunItem,
@@ -39,15 +39,6 @@ import {
 const LAST_PROJECT_KEY = 'protoforge_last_project_v1'
 const LAST_PAGE_KEY = 'protoforge_last_page_v1'
 
-function pickDefaultPage(proj: Project | null, preferredPageId?: string | null): ProjectPage | null {
-  if (!proj || !proj.pages || proj.pages.length === 0) return null
-  if (preferredPageId) {
-    const matched = proj.pages.find((pg) => pg.id === preferredPageId)
-    if (matched) return matched
-  }
-  return proj.pages.find((pg) => pg.page_type === 'screen') || proj.pages[0]
-}
-
 export default function App() {
   const [authChecked, setAuthChecked] = useState(false)
   const [user, setUser] = useState<UserInfo | null>(null)
@@ -60,7 +51,17 @@ export default function App() {
   })
   const [sharedElements, setSharedElements] = useState<SharedElement[]>([])
 
-  const [projects, setProjects] = useState<Project[]>([])
+  const [projects, renderProjects] = useState<Project[]>([])
+  // Responses can arrive in one React batch. Gate preview effects on the latest accepted snapshot.
+  const projectsRef = useRef<Project[]>([])
+  const setProjects = useCallback((update: Project[] | ((prev: Project[]) => Project[])) => {
+    const prev = projectsRef.current
+    const next = typeof update === 'function' ? update(prev) : update
+    if (next === prev) return false
+    projectsRef.current = next
+    renderProjects(next)
+    return true
+  }, [])
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
   const [activePageId, setActivePageId] = useState<string | null>(null)
   const [selectedSourcePageIds, setSelectedSourcePageIds] = useState<string[]>([])
@@ -298,7 +299,7 @@ export default function App() {
         setUser(null)
       }
     }
-  }, [setSidebarOpen])
+  }, [setSidebarOpen, setProjects])
 
   useEffect(() => {
     if (user) {
@@ -375,7 +376,8 @@ export default function App() {
               api.listPageVersions(pageId),
             ])
             if (!isCurrent()) return
-            setProjects(freshProjects)
+            const targetPg = freshProjects.flatMap((p) => p.pages).find((pg) => pg.id === pageId)
+            if (!targetPg || !setProjects((prev) => mergeProjectPageUpdate(prev, targetPg.project_id, targetPg))) return
             setVersions(
               freshVersions.map((v) => {
                 const key = `${pageId}:${v.version_num}`
@@ -389,16 +391,14 @@ export default function App() {
               }),
             )
             if (donePayload.status === 'success' && donePayload.result_version) {
+              if (donePayload.result_version < targetPg.current_version) return
               setRecoverableMasterGoBundle(null)
               setSelectedVersion(donePayload.result_version)
               await loadVersionPreview(pageId, donePayload.result_version)
               if (!isCurrent()) return
               toast(`已生成并落盘新版本 V${donePayload.result_version}`, 'success')
             } else {
-              const targetPg = freshProjects
-                .flatMap((p) => p.pages || [])
-                .find((pg) => pg.id === pageId)
-              if (targetPg && targetPg.page_type === 'screen' && targetPg.current_version === 0) {
+              if (targetPg.page_type === 'screen' && targetPg.current_version === 0) {
                 api
                   .getLatestPageMasterGoBundle(pageId)
                   .then((latestBundle) => {
@@ -422,7 +422,7 @@ export default function App() {
         },
       })
     },
-    [pageSession, loadVersionPreview, toast, setRecoverableMasterGoBundle],
+    [setProjects, pageSession, loadVersionPreview, toast, setRecoverableMasterGoBundle],
   )
 
   // 5. Load active page state & auto-resume running SSE
@@ -446,7 +446,10 @@ export default function App() {
           showDesignPool ? api.listPageDesigns(pageId).catch(() => []) : [],
         ])
         if (requestId !== pageRequest.current) return
-        setProjects((prev) => prev.map((p) => (p.id === proj.id ? proj : p)))
+        const targetPage = proj.pages.find((pg) => pg.id === pageId)
+        if (!targetPage || !setProjects((prev) =>
+          mergeProjectPageUpdate(prev, projectId, targetPage, { updatedAt: proj.updated_at }),
+        )) return
         setVersions(vers)
         setRuns((prev) =>
           runList.map((serverRun) => {
@@ -468,10 +471,9 @@ export default function App() {
         )
         setProjectDesigns(designList)
 
-        const targetPage = proj.pages?.find((pg) => pg.id === pageId) || pickDefaultPage(proj)
         const targetVer =
-          (targetPage?.baseline_version ?? 0) > 0
-            ? targetPage!.baseline_version
+          targetPage.baseline_version > 0
+            ? targetPage.baseline_version
             : vers.length > 0
               ? vers[0].version_num
               : null
@@ -488,7 +490,7 @@ export default function App() {
         toast(err instanceof Error ? err.message : '加载页面数据失败', 'error')
       }
     },
-    [attachToRunStream, loadVersionPreview, toast],
+    [setProjects, attachToRunStream, loadVersionPreview, toast],
   )
 
   useLayoutEffect(() => () => {
@@ -587,7 +589,7 @@ export default function App() {
   const handleRenameProject = async (id: string, name: string) => {
     try {
       const updated = await api.renameProject(id, name)
-      setProjects((prev) => prev.map((p) => (p.id === id ? updated : p)))
+      setProjects((prev) => prev.map((p) => (p.id === id ? { ...p, name: updated.name } : p)))
       toast('项目已重命名', 'success')
     } catch (err) {
       toast(err instanceof Error ? err.message : '重命名失败', 'error')
@@ -615,8 +617,9 @@ export default function App() {
   const handleCreatePage = async (projectId: string, name: string) => {
     try {
       const created = await api.createPage(projectId, name)
-      const freshProj = await api.getProject(projectId)
-      setProjects((prev) => prev.map((p) => (p.id === freshProj.id ? freshProj : p)))
+      setProjects((prev) => prev.map((p) => p.id !== projectId ? p : {
+        ...p, pages: [...p.pages, created].sort((a, b) => a.sort_order - b.sort_order),
+      }))
       setActiveProjectId(projectId)
       setActivePageId(created.id)
       toast(`已新建页面「${created.name}」`, 'success')
@@ -628,13 +631,7 @@ export default function App() {
   const handleRenamePage = async (pageId: string, name: string) => {
     try {
       const updated = await api.renamePage(pageId, name)
-      setProjects((prev) =>
-        prev.map((p) =>
-          p.id === updated.project_id
-            ? { ...p, pages: p.pages.map((pg) => (pg.id === updated.id ? updated : pg)) }
-            : p,
-        ),
-      )
+      setProjects((prev) => mergeProjectPageUpdate(prev, updated.project_id, updated))
       toast('页面已重命名', 'success')
     } catch (err) {
       toast(err instanceof Error ? err.message : '重命名页面失败', 'error')
@@ -644,11 +641,21 @@ export default function App() {
   const handleDeletePage = async (pageId: string) => {
     try {
       await api.deletePage(pageId)
-      const freshProjects = await api.listProjects()
-      setProjects(freshProjects)
+      setProjects((prev) => prev.map((project) => {
+        if (!project.pages.some((page) => page.id === pageId)) return project
+        const remaining = { ...project, pages: project.pages.filter((page) => page.id !== pageId) }
+        const main = pickDefaultPage(remaining)
+        return {
+          ...remaining,
+          current_version: main?.current_version ?? 0,
+          baseline_version: main?.baseline_version ?? 0,
+          session_id: main?.session_id ?? null,
+          pending_revert_note: main?.pending_revert_note ?? null,
+        }
+      }))
       setSelectedSourcePageIds((prev) => prev.filter((id) => id !== pageId))
       if (effectivePageId === pageId && activeProjectId) {
-        const nextProj = freshProjects.find((p) => p.id === activeProjectId) || null
+        const nextProj = projectsRef.current.find((p) => p.id === activeProjectId) || null
         setActivePageId(pickDefaultPage(nextProj)?.id ?? null)
       }
       toast('页面已删除', 'info')
@@ -699,13 +706,7 @@ export default function App() {
     if (!effectivePageId) return
     try {
       const updatedPage = await api.setPageBaseline(effectivePageId, v)
-      setProjects((prev) =>
-        prev.map((p) =>
-          p.id === updatedPage.project_id
-            ? { ...p, pages: p.pages.map((pg) => (pg.id === updatedPage.id ? updatedPage : pg)) }
-            : p,
-        ),
-      )
+      setProjects((prev) => mergeProjectPageUpdate(prev, updatedPage.project_id, updatedPage))
       toast(`已将 V${v} 设为当前修改基线（保留历史对话上下文）`, 'success')
     } catch (err) {
       toast(err instanceof Error ? err.message : '切换基线失败', 'error')
@@ -717,18 +718,14 @@ export default function App() {
   const isFullPageBuild = !hasExistingPageVersion || genMode === 'redesign' || effectiveBaseVer === 0
 
   const markRunStarted = (projectId: string, pageId: string, runId: string, clearRevertNote = false) => {
-    const running = { is_running: true, active_run_id: runId }
-    setProjects((prev) =>
-      prev.map((project) => project.id !== projectId ? project : {
-        ...project,
-        ...running,
-        pages: project.pages.map((page) => page.id !== pageId ? page : {
-          ...page,
-          ...running,
-          ...(clearRevertNote && { pending_revert_note: null }),
-        }),
-      }),
-    )
+    setProjects((prev) => {
+      const page = prev.find((p) => p.id === projectId)?.pages.find((pg) => pg.id === pageId)
+      if (!page) return prev
+      return mergeProjectPageUpdate(prev, projectId, {
+        ...page, is_running: true, active_run_id: runId,
+        ...(clearRevertNote && { pending_revert_note: null }),
+      })
+    })
   }
 
   const handleSubmitPrompt = async (
@@ -986,15 +983,20 @@ export default function App() {
   }
 
   const applySavedVersion = async (res: ImportHtmlOut, token: symbol | null, source: 'import' | 'patch') => {
-    setProjects((prev) => prev.map((p) => (p.id === res.project.id ? res.project : p)))
-    if (!token || !pageSession.isCurrent(token) || res.project.id !== activeProjectId) return
-    if (res.page && res.page.id !== effectivePageId) return
+    const pageId = res.version.page_id ?? effectivePageId
+    const page = res.page ?? res.project.pages.find((pg) => pg.id === pageId)
+    if (!page || page.id !== pageId || page.id !== effectivePageId || res.project.id !== activeProjectId) return
+    const accepted = setProjects((prev) =>
+      mergeProjectPageUpdate(prev, res.project.id, page, { updatedAt: res.project.updated_at }),
+    )
+    if (!accepted || !token || !pageSession.isCurrent(token) || page.current_version !== res.version.version_num) return
 
     if (source === 'import') setImportModalOpen(false)
     setVersions((prev) => [res.version, ...prev.filter((v) => v.version_num !== res.version.version_num)])
     setSelectedVersion(res.version.version_num)
     if (effectivePageId) await loadVersionPreview(effectivePageId, res.version.version_num)
-    if (!pageSession.isCurrent(token)) return
+    const latest = projectsRef.current.find((p) => p.id === activeProjectId)?.pages.find((pg) => pg.id === page.id)
+    if (!pageSession.isCurrent(token) || latest?.current_version !== page.current_version) return
     toast(
       source === 'import'
         ? `已导入为 V${res.version.version_num}，可直接预览并继续 AI 迭代`
