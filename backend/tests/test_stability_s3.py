@@ -241,3 +241,46 @@ async def test_error_after_successful_commit_keeps_snapshot(screen, monkeypatch)
             )
         ).one()
         assert Path(row.nas_path).read_bytes() == normalized("A").encode()
+
+
+
+@pytest.mark.parametrize("via_upload", [False, True])
+async def test_concurrent_html_studio_and_page_import_preserve_both_versions(screen, tmp_path, via_upload):
+    client, _pid, page = screen
+    studio_html = "<!DOCTYPE html><html><body><h1>Studio-Marker</h1></body></html>"
+    if via_upload:
+        studio_req = client.post(
+            f"/api/pages/{page}/html-versions/upload",
+            data={"entry": "index.html", "label": "StudioUpload"},
+            files=[("files", ("index.html", studio_html.encode("utf-8"), "text/html"))],
+        )
+    else:
+        src = tmp_path / "studio_src"
+        src.mkdir()
+        (src / "index.html").write_text(studio_html, encoding="utf-8")
+        studio_req = client.post(
+            f"/api/pages/{page}/html-versions",
+            json={"source_dir": str(src), "entry": "index.html", "label": "StudioFolder"},
+        )
+
+    page_req = client.post(f"/api/pages/{page}/import-html", json=body("PlainImport"))
+    r1, r2 = await asyncio.gather(studio_req, page_req)
+    assert r1.status_code == 201, r1.text
+    assert r2.status_code == 201, r2.text
+
+    v_studio = r1.json()["version_num"]
+    v_plain = r2.json()["version"]["version_num"]
+    assert {v_studio, v_plain} == {1, 2}
+
+    async with async_session_factory() as db:
+        rows = (
+            await db.scalars(
+                select(ProjectVersion)
+                .where(ProjectVersion.page_id == page)
+                .order_by(ProjectVersion.version_num.asc())
+            )
+        ).all()
+    assert len(rows) == 2
+    by_num = {r.version_num: Path(r.nas_path).read_text(encoding="utf-8") for r in rows}
+    assert "Studio-Marker" in by_num[v_studio]
+    assert "PlainImport" in by_num[v_plain]

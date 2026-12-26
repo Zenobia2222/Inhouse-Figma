@@ -10,7 +10,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import UserInfo, get_current_user
@@ -22,6 +22,7 @@ from app.html_package import analyze_package, package_to_dict
 from app.html_states import ElementObject, StateGraph, StateGraphError, StateSnapshot, Step
 from app.html_version_store import import_package_to_version, resolve_version_file, write_uploaded_package
 from app.models import Project, ProjectPage, ProjectVersion, utcnow
+from app.services.version_write_service import version_write
 from app.sfs_draft_store import SfsDraft, SfsDraftStore, atomic_write_text
 from app.sfs_skeleton import build_sfs_skeleton
 from app.storage import atomic_write_bytes, get_nas_project_versions_dir
@@ -90,30 +91,37 @@ async def _owned_version(
 OwnedVersion = Annotated[HtmlVersion, Depends(_owned_version)]
 
 
-async def _next_version(db: AsyncSession, page: ProjectPage, user: UserInfo) -> tuple[int, Path]:
-    if page.is_running:
-        raise HTTPException(status_code=409, detail="AI 任务运行中，不能导入版本")
-    latest = await db.scalar(select(func.max(ProjectVersion.version_num)).where(ProjectVersion.page_id == page.id))
-    number = max(latest or 0, page.current_version) + 1
-    root = get_nas_project_versions_dir(user.ldap_username, page.project_id, page.id)
-    return number, root / f"v{number}" / "html_src"
-
-
-async def _save_version(
-    db: AsyncSession, page: ProjectPage, number: int, dest: Path, entry: str, label: str, manifest: dict,
+async def _write_html_version(
+    db: AsyncSession,
+    page: ProjectPage,
+    user: UserInfo,
+    entry: str,
+    label: str,
+    writer,
 ):
-    entry_path = resolve_version_file(dest, entry)
-    atomic_write_bytes(dest.parent / "index.html", entry_path.read_bytes())
-    db.add(ProjectVersion(
-        project_id=page.project_id, page_id=page.id, version_num=number, parent_version=page.current_version,
-        nas_path=str(entry_path), referenced_hashes=json.dumps([item["sha256"] for item in manifest["files"]]),
-        prompt_summary=f"{label}：{entry}"[:240],
-        suggested_commit_message=suggest_for_html_import(entry),
-    ))
-    page.current_version = number
-    page.updated_at = utcnow()
-    await db.commit()
-    return {"version_num": number, "label": label, "manifest": manifest}
+    async with version_write(db, user.ldap_username, page.project_id, page.id) as (ver_row, locked_page, _undo):
+        target_page = locked_page or page
+        if target_page.is_running:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="AI 任务运行中，不能导入版本")
+        dest = Path(ver_row.nas_path).parent / "html_src"
+        try:
+            manifest = writer(dest)
+        except FileExistsError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+        except (ValueError, PermissionError) as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+        entry_path = resolve_version_file(dest, entry)
+        atomic_write_bytes(dest.parent / "index.html", entry_path.read_bytes())
+        ver_row.parent_version = target_page.current_version
+        ver_row.nas_path = str(entry_path)
+        ver_row.referenced_hashes = json.dumps([item["sha256"] for item in manifest["files"]])
+        ver_row.prompt_summary = f"{label}：{entry}"[:240]
+        ver_row.suggested_commit_message = suggest_for_html_import(entry)
+        target_page.current_version = ver_row.version_num
+        target_page.updated_at = utcnow()
+        version_num = ver_row.version_num
+    return {"version_num": version_num, "label": label, "manifest": manifest}
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -127,16 +135,14 @@ async def import_html_version(
     if not src.is_dir():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="输入目录不存在")
 
-    next_ver, dest = await _next_version(db, page, user)
-
-    try:
-        manifest = import_package_to_version(src, body.entry, dest)
-    except FileExistsError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-    except (ValueError, PermissionError) as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-
-    return await _save_version(db, page, next_ver, dest, body.entry, body.label, manifest)
+    return await _write_html_version(
+        db,
+        page,
+        user,
+        body.entry,
+        body.label,
+        lambda dest: import_package_to_version(src, body.entry, dest),
+    )
 
 
 @router.get("/{version_num}/manifest")
@@ -386,7 +392,8 @@ async def upload_html_version(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    next_ver, dest = await _next_version(db, page, user)
+    if page.is_running:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="AI 任务运行中，不能导入版本")
     if len(files) > MAX_UPLOAD_FILES:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文件数量超过上限")
 
@@ -400,11 +407,11 @@ async def upload_html_version(
         name = (upload.filename or "").replace("\\", "/")
         payload.append((name, data))
 
-    try:
-        manifest = write_uploaded_package(payload, entry, dest)
-    except FileExistsError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-    except (ValueError, PermissionError) as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-
-    return await _save_version(db, page, next_ver, dest, entry, label, manifest)
+    return await _write_html_version(
+        db,
+        page,
+        user,
+        entry,
+        label,
+        lambda dest: write_uploaded_package(payload, entry, dest),
+    )
