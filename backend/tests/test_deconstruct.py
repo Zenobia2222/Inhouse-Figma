@@ -24,7 +24,6 @@ from app.harness import HarnessSettings
 from app.main import app
 from app.models import UserSetting
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
-from app.run_manager import run_manager
 from app.seed_elements import seed_preset_elements
 from app.storage import resolve_project_asset_image_path
 from app.validator import build_offline_export_package, build_preview_html, validate_html_artifact
@@ -357,7 +356,7 @@ async def test_run_with_private_assets_injects_manifest_and_exports_zip():
                 },
             )
             assert run_resp.status_code == 202
-            run_id = run_resp.json()["id"]
+            _run_id = run_resp.json()["id"]
             # Wait for background task to finish
             for _ in range(40):
                 detail = (await zhangsan.get(f"/api/projects/{pid}/runs")).json()[-1]

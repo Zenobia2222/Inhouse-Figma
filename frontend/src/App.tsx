@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { GripVertical, Loader2, X } from 'lucide-react'
 import { api, ApiError, subscribeRunStream } from './api'

@@ -5,7 +5,6 @@ import hashlib
 import json
 import logging
 import mimetypes
-import os
 import re
 import time
 import uuid
@@ -1720,7 +1719,7 @@ async def promote_deconstruct_crop_to_shared(
 
 
 @app.post("/api/projects/{project_id}/deconstruct/finalize-kinds")
-async def finalize_deconstruct_element_kinds(
+async def finalize_deconstruct_element_kinds(  # noqa: F811  # removed in M2.0
     project_id: str,
     body: DeconstructFinalizeKindsRequest,
     user: UserInfo = Depends(get_current_user),

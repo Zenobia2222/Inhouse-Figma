@@ -47,7 +47,7 @@ class SlowMockRunner(BaseAgentRunner):
 
     async def run(self, ctx: AgentRunContext, emit: TraceCallback) -> str:
         self.seen_contexts.append(ctx)
-        await emit("thinking", "running", f"规划项目 {ctx.project_id}", f"Key check sk-secret123456789012", 10)
+        await emit("thinking", "running", f"规划项目 {ctx.project_id}", "Key check sk-secret123456789012", 10)
         await asyncio.sleep(self.delay * 0.4)
         await emit("read", "success", "读取工作区与图元", f"elements={len(ctx.elements_manifest.get('elements', []))}", 15)
         await asyncio.sleep(self.delay * 0.6)

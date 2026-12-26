@@ -1,7 +1,6 @@
 """Synthetic layer contract tests, independent of the evaluation pages."""
 import base64
 import io
-import json
 from types import SimpleNamespace as NS
 import numpy as np
 from PIL import Image

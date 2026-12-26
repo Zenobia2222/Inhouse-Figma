@@ -24,7 +24,7 @@ export interface RequirementSection {
 }
 
 function escapeText(value: string) {
-  return value.replace(/\s+/g, ' ').trim().replace(/[\\|`*_\[\]<>&#~]/g, '\\$&')
+  return value.replace(/\s+/g, ' ').trim().replace(/[\\|`*_[\]<>&#~]/g, '\\$&')
 }
 
 export function requirementSections(rules: RequirementRule[]): RequirementSection[] {

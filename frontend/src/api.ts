@@ -1,6 +1,5 @@
 import type { RequirementRule, RequirementSection } from './utils/interactionRequirements'
 import type {
-  CroppedAssetOut,
   DeconstructCropOut,
   DeconstructExtractOut,
   DeconstructImageOut,

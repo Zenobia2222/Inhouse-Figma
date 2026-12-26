@@ -17,6 +17,8 @@ backend/tests/.pytest_runtime/
 **/__pycache__/
 *.pyc
 .pytest_cache/
+.venv/
+.ruff_cache/
 
 # Node dependencies & frontend build
 node_modules/
@@ -37,6 +39,7 @@ assets/local_assets/*
 #Design documents
 docs/*
 !docs/MODERNIZATION_PLAN.md
+!docs/ARCHITECTURE.md
 
 # Runtime logs (including daily rotated & error logs)
 *.log

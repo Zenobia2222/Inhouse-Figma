@@ -1,6 +1,6 @@
 """Paired structural and interaction checks. No page-specific selectors or coordinates."""
 from collections import Counter,defaultdict
-import json, hashlib, math, re, time
+import json, math, re, time
 
 
 def families(rows):

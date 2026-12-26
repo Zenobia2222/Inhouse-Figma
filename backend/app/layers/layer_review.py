@@ -5,7 +5,6 @@ import io
 import json
 import re
 import time
-from pathlib import Path
 
 import cv2
 import httpx
@@ -13,8 +12,8 @@ import numpy as np
 from PIL import Image
 from playwright.async_api import async_playwright
 from app.visual_rsi import (discover_chromium_executable, compute_pixel_fidelity,
-    render_html_to_png_and_metrics,run_visual_critic,_RENDER_SEMAPHORE)
-from app.layers.layer_scene import safe_id, num
+    _RENDER_SEMAPHORE)
+from app.layers.layer_scene import num
 from app.matching.composite_fit import loss
 
 
