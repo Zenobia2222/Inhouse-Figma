@@ -1,4 +1,6 @@
 ﻿# Package ProtoForge MVP into a clean deliverable ZIP archive (ready for Docker or standalone deployment)
+param([switch]$SkipFrontendBuild)
+
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DistDir = Join-Path $Root "dist_package"
@@ -10,10 +12,17 @@ if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
 # Ensure frontend dist is freshly built
-if (-not (Test-Path "$Root\frontend\dist\index.html")) {
+if (-not $SkipFrontendBuild) {
     Push-Location "$Root\frontend"
-    npm run build
-    Pop-Location
+    try {
+        npm run build
+        if ($LASTEXITCODE -ne 0) { throw "Frontend build failed (exit $LASTEXITCODE)" }
+    } finally {
+        Pop-Location
+    }
+}
+if (-not (Test-Path "$Root\frontend\dist\index.html" -PathType Leaf)) {
+    throw "Missing frontend/dist/index.html"
 }
 
 # Copy root deployment files
@@ -22,16 +31,34 @@ foreach ($f in @("Dockerfile", "docker-compose.yml", ".env.example", ".env.dev.e
     if (Test-Path $src) { Copy-Item $src (Join-Path $StageDir $f) }
 }
 
-# Copy backend source (excluding .venv, __pycache__, local data)
+foreach ($dir in @("plugins", "deploy")) {
+    Copy-Item -Recurse "$Root\$dir" $StageDir
+}
+
+# Skip local data before copying, including nested caches.
+function Copy-BackendDirectory([string]$Source, [string]$Destination) {
+    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+    foreach ($entry in Get-ChildItem -LiteralPath $Source -Force) {
+        if ($entry.PSIsContainer) {
+            if ($entry.Name -in @(".venv", "__pycache__", "local_ssd_data", "nas_storage", ".pytest_runtime", ".pytest_cache")) { continue }
+            Copy-BackendDirectory $entry.FullName (Join-Path $Destination $entry.Name)
+        } else {
+            Copy-Item -LiteralPath $entry.FullName -Destination $Destination
+        }
+    }
+}
+
 New-Item -ItemType Directory -Path "$StageDir\backend" -Force | Out-Null
-Copy-Item "$Root\backend\requirements.txt" "$StageDir\backend\requirements.txt"
-Copy-Item -Recurse "$Root\backend\app" "$StageDir\backend\app"
-if (Test-Path "$Root\backend\tests") { Copy-Item -Recurse "$Root\backend\tests" "$StageDir\backend\tests" }
-Get-ChildItem -Path "$StageDir\backend" -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+foreach ($file in @("pyproject.toml", "uv.lock", "requirements.txt")) {
+    Copy-Item "$Root\backend\$file" "$StageDir\backend"
+}
+foreach ($dir in @("app", "scripts", "tests")) {
+    Copy-BackendDirectory "$Root\backend\$dir" "$StageDir\backend\$dir"
+}
 
 # Copy frontend source + prebuilt dist (excluding node_modules)
 New-Item -ItemType Directory -Path "$StageDir\frontend" -Force | Out-Null
-foreach ($item in @("package.json", "package-lock.json", "tsconfig.json", "vite.config.ts", "index.html", "src", "dist")) {
+foreach ($item in @("package.json", "package-lock.json", "tsconfig.json", "vite.config.ts", "index.html", "src", "tests", "dist")) {
     $src = Join-Path "$Root\frontend" $item
     if (Test-Path $src) { Copy-Item -Recurse $src (Join-Path "$StageDir\frontend" $item) }
 }
