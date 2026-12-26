@@ -111,7 +111,7 @@ async def get_ops_metrics(
         )
 
     return OpsMetricsOut(
-        active_slots=run_manager._active_slots,
+        active_slots=run_manager.active_slot_count,
         max_concurrent_runs=settings.max_concurrent_runs,
         total_projects=total_projects,
         total_versions=total_versions,

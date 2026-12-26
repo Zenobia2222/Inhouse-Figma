@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
@@ -33,13 +33,21 @@ from app.schemas import (
     DesignLibraryProjectUpdate,
     ReferenceUploadOut,
 )
+from app.services.design_library_service import (
+    active_asset,
+    active_assets,
+    active_project,
+    as_utc,
+    find_active_duplicate,
+    get_library_version as get_library_version,
+    load_asset_summaries,
+    read_design_upload,
+    save_temp_reference_sync,
+    serialize_version,
+)
 from app.storage import (
-    MAX_DESIGN_UPLOAD_BYTES,
     _SAFE_HASH_RE,
-    atomic_write_bytes,
-    get_nas_deconstruct_asset_path,
     get_nas_design_image_variant_path,
-    normalize_design_png,
     save_immutable_design_image,
 )
 
@@ -49,238 +57,6 @@ _VERSION_LOCK = asyncio.Lock()
 _ALLOWED_VERSION_LABELS = {"", "评审中", "已定稿", "临时草稿"}
 
 
-async def read_design_upload(file: UploadFile) -> bytes:
-    data = bytearray()
-    while chunk := await file.read(min(1024 * 1024, MAX_DESIGN_UPLOAD_BYTES + 1 - len(data))):
-        if len(data) + len(chunk) > MAX_DESIGN_UPLOAD_BYTES:
-            raise HTTPException(status_code=413, detail="设计稿图片不能超过 20MB")
-        data.extend(chunk)
-    return bytes(data)
-
-
-async def _active_project(db: AsyncSession, project_id: str) -> DesignLibraryProject:
-    project = await db.scalar(select(DesignLibraryProject).where(
-        DesignLibraryProject.id == project_id, DesignLibraryProject.is_deleted.is_(False)
-    ))
-    if not project:
-        raise HTTPException(status_code=404, detail="设计稿库项目不存在")
-    return project
-
-
-def _active_assets():
-    return select(DesignAsset).join(
-        DesignLibraryProject, DesignLibraryProject.id == DesignAsset.library_project_id
-    ).where(DesignAsset.is_deleted.is_(False), DesignLibraryProject.is_deleted.is_(False))
-
-
-async def _active_asset(db: AsyncSession, asset_id: str, *, lock: bool = False) -> DesignAsset:
-    stmt = _active_assets().where(DesignAsset.id == asset_id).execution_options(populate_existing=True)
-    asset = await db.scalar(stmt.with_for_update() if lock else stmt)
-    if not asset:
-        raise HTTPException(status_code=404, detail="设计稿不存在")
-    return asset
-
-
-async def get_library_version(db: AsyncSession, version_id: str, *, historical: bool = False):
-    stmt = select(DesignAssetVersion, DesignAsset).join(
-        DesignAsset, DesignAsset.id == DesignAssetVersion.asset_id
-    ).where(DesignAssetVersion.id == version_id)
-    if not historical:
-        stmt = stmt.where(
-            DesignAssetVersion.is_deleted.is_(False),
-            DesignAsset.id.in_(_active_assets().with_only_columns(DesignAsset.id)),
-        )
-    return (await db.execute(stmt)).one_or_none()
-
-
-def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
-    if dt is None:
-        return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
-
-
-def _design_image_url(image_hash: str) -> str:
-    return f"/api/design-library/assets/{image_hash}.png"
-
-
-def _design_thumb_url(image_hash: str) -> str:
-    return f"/api/design-library/assets/{image_hash}.png?variant=thumb"
-
-
-def _serialize_version(
-    v: DesignAssetVersion,
-    *,
-    latest_version_num: int,
-    user_ldap: str,
-    asset_creator_ldap: str,
-) -> DesignAssetVersionOut:
-    return DesignAssetVersionOut(
-        id=v.id,
-        asset_id=v.asset_id,
-        version_num=v.version_num,
-        version_label=v.version_label or "",
-        note=v.note or "",
-        image_hash=v.image_hash,
-        image_url=_design_image_url(v.image_hash),
-        thumb_url=_design_thumb_url(v.image_hash),
-        width=v.width,
-        height=v.height,
-        file_size=v.file_size,
-        uploader_ldap=v.uploader_ldap,
-        mastergo_url=v.mastergo_url,
-        is_latest=(v.version_num == latest_version_num and not v.is_deleted),
-        can_delete=(user_ldap == v.uploader_ldap or user_ldap == asset_creator_ldap),
-        created_at=_as_utc(v.created_at) or v.created_at,
-    )
-
-
-def _save_temp_reference_sync(user_ldap: str, project_id: str, raw_bytes: bytes) -> tuple[str, int, int, int]:
-    """Normalize and store a temp project-private reference image in deconstruct/sources/."""
-    import hashlib
-
-    png_bytes, img = normalize_design_png(raw_bytes)
-    width, height = img.size
-    sha = hashlib.sha256(png_bytes).hexdigest()
-    target = get_nas_deconstruct_asset_path(user_ldap, project_id, "sources", sha)
-    if not target.exists():
-        atomic_write_bytes(target, png_bytes)
-    return sha, width, height, len(png_bytes)
-
-
-async def _find_active_duplicate(db: AsyncSession, image_hash: str) -> Optional[dict]:
-    """Return existing active design asset info when SHA-256 already exists in non-deleted versions."""
-    # Serialize same-image inserts across PostgreSQL workers, even for different assets.
-    if db.get_bind().dialect.name == "postgresql":
-        await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(image_hash, 0))))
-    stmt = (
-        select(DesignAssetVersion, DesignAsset, DesignLibraryProject, DesignLibraryFolder)
-        .join(DesignAsset, DesignAsset.id == DesignAssetVersion.asset_id)
-        .join(DesignLibraryProject, DesignLibraryProject.id == DesignAsset.library_project_id)
-        .outerjoin(DesignLibraryFolder, DesignLibraryFolder.id == DesignAsset.folder_id)
-        .where(
-            DesignAssetVersion.image_hash == image_hash,
-            DesignAssetVersion.is_deleted == False,  # noqa: E712
-            DesignAsset.is_deleted == False,  # noqa: E712
-            DesignLibraryProject.is_deleted == False,  # noqa: E712
-        )
-        .order_by(DesignAssetVersion.created_at.desc())
-        .limit(1)
-    )
-    row = (await db.execute(stmt)).first()
-    if not row:
-        return None
-    ver, asset, proj, folder = row
-    folder_name = folder.name if folder and not folder.is_deleted else "未分类"
-    return {
-        "code": "DESIGN_DUPLICATE",
-        "message": f"与已有稿件「{proj.name} / {folder_name} / {asset.name} v{ver.version_num}」完全相同",
-        "existing_asset_id": asset.id,
-        "existing_asset_name": asset.name,
-        "existing_project_id": proj.id,
-        "existing_project_name": proj.name,
-        "existing_folder_name": folder_name,
-        "existing_version_id": ver.id,
-        "existing_version_num": ver.version_num,
-    }
-
-
-async def _load_asset_summaries(
-    db: AsyncSession,
-    assets: list[DesignAsset],
-    user_ldap: str,
-) -> list[DesignAssetOut]:
-    if not assets:
-        return []
-    asset_ids = [a.id for a in assets]
-    proj_ids = list({a.library_project_id for a in assets})
-    folder_ids = list({a.folder_id for a in assets if a.folder_id})
-
-    proj_map = {
-        p.id: p.name
-        for p in (
-            await db.execute(select(DesignLibraryProject).where(DesignLibraryProject.id.in_(proj_ids)))
-        ).scalars()
-    }
-    folder_map = {}
-    if folder_ids:
-        folder_map = {
-            f.id: f.name
-            for f in (
-                await db.execute(
-                    select(DesignLibraryFolder).where(
-                        DesignLibraryFolder.id.in_(folder_ids),
-                        DesignLibraryFolder.is_deleted == False,  # noqa: E712
-                    )
-                )
-            ).scalars()
-        }
-
-    # Single batch aggregation for latest_version_num & version_count (no cached columns!)
-    agg_rows = (
-        await db.execute(
-            select(
-                DesignAssetVersion.asset_id,
-                func.max(DesignAssetVersion.version_num),
-                func.count(DesignAssetVersion.id),
-            )
-            .where(
-                DesignAssetVersion.asset_id.in_(asset_ids),
-                DesignAssetVersion.is_deleted == False,  # noqa: E712
-            )
-            .group_by(DesignAssetVersion.asset_id)
-        )
-    ).all()
-    latest_num_map: dict[str, int] = {aid: int(mx or 0) for aid, mx, _cnt in agg_rows}
-    count_map: dict[str, int] = {aid: int(cnt or 0) for aid, _mx, cnt in agg_rows}
-
-    latest_ver_map: dict[str, DesignAssetVersion] = {}
-    if latest_num_map:
-        vers = (
-            await db.execute(
-                select(DesignAssetVersion).where(
-                    DesignAssetVersion.asset_id.in_(list(latest_num_map.keys())),
-                    DesignAssetVersion.is_deleted == False,  # noqa: E712
-                )
-            )
-        ).scalars()
-        for v in vers:
-            if v.version_num == latest_num_map.get(v.asset_id):
-                latest_ver_map[v.asset_id] = v
-
-    results: list[DesignAssetOut] = []
-    for a in assets:
-        lnum = latest_num_map.get(a.id, 0)
-        lv = latest_ver_map.get(a.id)
-        results.append(
-            DesignAssetOut(
-                id=a.id,
-                library_project_id=a.library_project_id,
-                library_project_name=proj_map.get(a.library_project_id, ""),
-                folder_id=a.folder_id if a.folder_id in folder_map else None,
-                folder_name=folder_map.get(a.folder_id, "未分类") if a.folder_id else "未分类",
-                name=a.name,
-                creator_ldap=a.creator_ldap,
-                can_delete=(a.creator_ldap == user_ldap),
-                version_count=count_map.get(a.id, 0),
-                latest_version_num=lnum,
-                latest_version=_serialize_version(
-                    lv,
-                    latest_version_num=lnum,
-                    user_ldap=user_ldap,
-                    asset_creator_ldap=a.creator_ldap,
-                )
-                if lv
-                else None,
-                created_at=_as_utc(a.created_at) or a.created_at,
-                updated_at=_as_utc(a.updated_at) or a.updated_at,
-            )
-        )
-    return results
-
-
-# ---------------------------------------------------------------------------
-# Projects
-# ---------------------------------------------------------------------------
 @router.get("/api/design-library/projects", response_model=list[DesignLibraryProjectOut])
 async def list_library_projects(
     _user: UserInfo = Depends(get_current_user),
@@ -332,8 +108,8 @@ async def list_library_projects(
             sort_order=p.sort_order,
             folder_count=int(f_counts.get(p.id, 0)),
             asset_count=int(a_counts.get(p.id, 0)),
-            created_at=_as_utc(p.created_at) or p.created_at,
-            updated_at=_as_utc(p.updated_at) or p.updated_at,
+            created_at=as_utc(p.created_at) or p.created_at,
+            updated_at=as_utc(p.updated_at) or p.updated_at,
         )
         for p in projects
     ]
@@ -378,8 +154,8 @@ async def create_library_project(
         sort_order=proj.sort_order,
         folder_count=0,
         asset_count=0,
-        created_at=_as_utc(proj.created_at) or proj.created_at,
-        updated_at=_as_utc(proj.updated_at) or proj.updated_at,
+        created_at=as_utc(proj.created_at) or proj.created_at,
+        updated_at=as_utc(proj.updated_at) or proj.updated_at,
     )
 
 
@@ -390,7 +166,7 @@ async def update_library_project(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await _active_project(db, project_id)
+    proj = await active_project(db, project_id)
     if body.name is not None:
         name = body.name.strip()
         if not name:
@@ -438,8 +214,8 @@ async def update_library_project(
         sort_order=proj.sort_order,
         folder_count=int(f_cnt or 0),
         asset_count=int(a_cnt or 0),
-        created_at=_as_utc(proj.created_at) or proj.created_at,
-        updated_at=_as_utc(proj.updated_at) or proj.updated_at,
+        created_at=as_utc(proj.created_at) or proj.created_at,
+        updated_at=as_utc(proj.updated_at) or proj.updated_at,
     )
 
 
@@ -449,7 +225,7 @@ async def delete_library_project(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await _active_project(db, project_id)
+    proj = await active_project(db, project_id)
     if proj.creator_ldap != user.ldap_username:
         raise HTTPException(status_code=403, detail="仅项目创建人可删除该项目")
     proj.is_deleted = True
@@ -467,7 +243,7 @@ async def list_library_folders(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _active_project(db, project_id)
+    await active_project(db, project_id)
     folders = list(
         (
             await db.execute(
@@ -504,8 +280,8 @@ async def list_library_folders(
             can_delete=(f.creator_ldap == user.ldap_username),
             sort_order=f.sort_order,
             asset_count=int(counts.get(f.id, 0)),
-            created_at=_as_utc(f.created_at) or f.created_at,
-            updated_at=_as_utc(f.updated_at) or f.updated_at,
+            created_at=as_utc(f.created_at) or f.created_at,
+            updated_at=as_utc(f.updated_at) or f.updated_at,
         )
         for f in folders
     ]
@@ -518,7 +294,7 @@ async def create_library_folder(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _active_project(db, project_id)
+    await active_project(db, project_id)
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="文件夹名称不能为空")
@@ -552,8 +328,8 @@ async def create_library_folder(
         can_delete=True,
         sort_order=folder.sort_order,
         asset_count=0,
-        created_at=_as_utc(folder.created_at) or folder.created_at,
-        updated_at=_as_utc(folder.updated_at) or folder.updated_at,
+        created_at=as_utc(folder.created_at) or folder.created_at,
+        updated_at=as_utc(folder.updated_at) or folder.updated_at,
     )
 
 
@@ -606,8 +382,8 @@ async def update_library_folder(
         can_delete=(folder.creator_ldap == user.ldap_username),
         sort_order=folder.sort_order,
         asset_count=int(cnt or 0),
-        created_at=_as_utc(folder.created_at) or folder.created_at,
-        updated_at=_as_utc(folder.updated_at) or folder.updated_at,
+        created_at=as_utc(folder.created_at) or folder.created_at,
+        updated_at=as_utc(folder.updated_at) or folder.updated_at,
     )
 
 
@@ -701,7 +477,7 @@ async def list_library_assets(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    stmt = _active_assets()
+    stmt = active_assets()
     if project_id:
         stmt = stmt.where(DesignAsset.library_project_id == project_id)
     if uncategorized:
@@ -740,7 +516,7 @@ async def list_library_assets(
 
     stmt = stmt.order_by(DesignAsset.updated_at.desc()).limit(200)
     assets = list((await db.execute(stmt)).scalars())
-    return await _load_asset_summaries(db, assets, user.ldap_username)
+    return await load_asset_summaries(db, assets, user.ldap_username)
 
 
 @router.post("/api/design-library/assets", response_model=DesignAssetDetailOut, status_code=status.HTTP_201_CREATED)
@@ -756,7 +532,7 @@ async def create_library_asset(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _active_project(db, library_project_id)
+    await active_project(db, library_project_id)
     clean_folder_id = (folder_id or "").strip() or None
     if clean_folder_id:
         fld = await db.get(DesignLibraryFolder, clean_folder_id)
@@ -780,9 +556,9 @@ async def create_library_asset(
         raise HTTPException(status_code=400, detail=str(exc))
 
     async with _VERSION_LOCK:
-        await _active_project(db, library_project_id)
+        await active_project(db, library_project_id)
         if not force:
-            dup = await _find_active_duplicate(db, sha)
+            dup = await find_active_duplicate(db, sha)
             if dup:
                 raise HTTPException(status_code=409, detail=dup)
 
@@ -814,8 +590,8 @@ async def create_library_asset(
         await db.commit()
     await db.refresh(asset)
     await db.refresh(ver)
-    summary = (await _load_asset_summaries(db, [asset], user.ldap_username))[0]
-    ver_out = _serialize_version(ver, latest_version_num=1, user_ldap=user.ldap_username, asset_creator_ldap=asset.creator_ldap)
+    summary = (await load_asset_summaries(db, [asset], user.ldap_username))[0]
+    ver_out = serialize_version(ver, latest_version_num=1, user_ldap=user.ldap_username, asset_creator_ldap=asset.creator_ldap)
     return DesignAssetDetailOut(**summary.model_dump(), versions=[ver_out])
 
 
@@ -825,8 +601,8 @@ async def get_library_asset_detail(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    asset = await _active_asset(db, asset_id)
-    summary = (await _load_asset_summaries(db, [asset], user.ldap_username))[0]
+    asset = await active_asset(db, asset_id)
+    summary = (await load_asset_summaries(db, [asset], user.ldap_username))[0]
     vers = list(
         (
             await db.execute(
@@ -840,7 +616,7 @@ async def get_library_asset_detail(
         ).scalars()
     )
     ver_outs = [
-        _serialize_version(
+        serialize_version(
             v,
             latest_version_num=summary.latest_version_num,
             user_ldap=user.ldap_username,
@@ -858,7 +634,7 @@ async def update_library_asset(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    asset = await _active_asset(db, asset_id)
+    asset = await active_asset(db, asset_id)
     if "name" in body.model_fields_set and body.name is not None:
         clean_name = body.name.strip()
         if not clean_name:
@@ -874,7 +650,7 @@ async def update_library_asset(
     asset.updated_at = utcnow()
     await db.commit()
     await db.refresh(asset)
-    return (await _load_asset_summaries(db, [asset], user.ldap_username))[0]
+    return (await load_asset_summaries(db, [asset], user.ldap_username))[0]
 
 
 @router.delete("/api/design-library/assets/{asset_id}")
@@ -883,7 +659,7 @@ async def delete_library_asset(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    asset = await _active_asset(db, asset_id)
+    asset = await active_asset(db, asset_id)
     if asset.creator_ldap != user.ldap_username:
         raise HTTPException(status_code=403, detail="仅设计稿创建人可删除该条目")
     asset.is_deleted = True
@@ -907,7 +683,7 @@ async def append_library_asset_version(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _active_asset(db, asset_id)
+    await active_asset(db, asset_id)
     clean_label = version_label.strip()
     if clean_label not in _ALLOWED_VERSION_LABELS:
         raise HTTPException(status_code=400, detail="状态标签仅支持：评审中 / 已定稿 / 临时草稿 / 留空")
@@ -924,9 +700,9 @@ async def append_library_asset_version(
     async with _VERSION_LOCK:
         for _attempt in range(3):
             # A rollback expires all ORM objects. Reload parents and recheck duplicates on every attempt.
-            asset = await _active_asset(db, asset_id, lock=True)
+            asset = await active_asset(db, asset_id, lock=True)
             if not force:
-                dup = await _find_active_duplicate(db, sha)
+                dup = await find_active_duplicate(db, sha)
                 if dup:
                     raise HTTPException(status_code=409, detail=dup)
             max_ver = int(
@@ -958,7 +734,7 @@ async def append_library_asset_version(
             try:
                 await db.commit()
                 await db.refresh(ver)
-                return _serialize_version(
+                return serialize_version(
                     ver,
                     latest_version_num=ver.version_num,
                     user_ldap=user.ldap_username,
@@ -1004,7 +780,7 @@ async def upload_temp_reference_image(
     raw = await read_design_upload(file)
     try:
         sha, width, height, file_size = await asyncio.to_thread(
-            _save_temp_reference_sync, user.ldap_username, project_id, raw
+            save_temp_reference_sync, user.ldap_username, project_id, raw
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

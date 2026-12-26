@@ -19,7 +19,6 @@ from app.commit_suggester import fallback_suggest_from_prompt, schedule_ai_commi
 from app.crypto import decrypt_api_key
 from app.database import async_session_factory
 from app.harness import DEFAULT_FIDELITY_TARGET, DEFAULT_RSI_ROUNDS, MAX_RSI_ROUNDS, clean_gateway_url, parse_harness, resolve_deconstruct
-from app.design_library_routes import get_library_version
 from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
 from app.mastergo_pipeline import get_nas_mastergo_bundle_dir
 from app.mastergo_preflight import run_mastergo_preflight
@@ -27,6 +26,7 @@ from app.runners import AgentRunContext, get_agent_runner
 from app.runners.base import CardStatus, CardType
 from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
+from app.services.design_library_service import get_library_version
 from app.storage import (
     atomic_write_text,
     clean_flow_entry,
@@ -204,6 +204,10 @@ class ConcurrentRunManager:
         self._active_slots: int = 0
         self._seq_counters: dict[str, int] = {}
         self._seq_locks: dict[str, asyncio.Lock] = {}
+
+    @property
+    def active_slot_count(self) -> int:
+        return self._active_slots
 
     @staticmethod
     def _auto_match_elements(prompt: str, candidates: list[SharedElement], max_pick: int = 3) -> list[SharedElement]:
