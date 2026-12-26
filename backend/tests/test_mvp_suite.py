@@ -4,7 +4,6 @@ import asyncio
 import io
 import json
 import os
-import sys
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -14,18 +13,7 @@ import pytest
 import pytest_asyncio
 from PIL import Image
 
-# Point storage & DB to an isolated temp test directory BEFORE importing app modules
-TEST_ROOT = Path(__file__).resolve().parent / ".pytest_runtime"
-os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{(TEST_ROOT / 'test.db').as_posix()}"
-os.environ["STORAGE_WORK_DIR"] = str((TEST_ROOT / "work").resolve())
-os.environ["STORAGE_NAS_DIR"] = str((TEST_ROOT / "nas").resolve())
-os.environ["CC_HOME_ROOT"] = str((TEST_ROOT / "cc_home").resolve())
-os.environ["AUTH_LDAP_ENABLED"] = "false"
-os.environ["LDAP_MODE"] = "mock"
-os.environ["REQUIRE_BYOK"] = "true"
-os.environ["RUN_TIMEOUT_SECONDS"] = "60"
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+TEST_ROOT = Path(os.environ["STORAGE_WORK_DIR"]).parent
 
 from app.config import settings
 from app.crypto import encrypt_api_key, mask_api_key
@@ -105,6 +93,7 @@ async def setup_test_env():
     yield
     await engine.dispose()
     shutil.rmtree(TEST_ROOT, ignore_errors=True)
+    TEST_ROOT.mkdir(exist_ok=True)
 
 
 async def _login_client(username: str, password: str = "123456") -> httpx.AsyncClient:

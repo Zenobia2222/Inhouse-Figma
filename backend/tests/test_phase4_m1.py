@@ -20,14 +20,7 @@ import pytest
 import pytest_asyncio
 from PIL import Image
 
-TEST_ROOT = Path(__file__).resolve().parent / ".pytest_runtime"
-os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{(TEST_ROOT / 'test.db').as_posix()}")
-os.environ.setdefault("STORAGE_WORK_DIR", str((TEST_ROOT / "work").resolve()))
-os.environ.setdefault("STORAGE_NAS_DIR", str((TEST_ROOT / "nas").resolve()))
-os.environ.setdefault("CC_HOME_ROOT", str((TEST_ROOT / "cc_home").resolve()))
-os.environ.setdefault("AUTH_LDAP_ENABLED", "false")
-os.environ.setdefault("LDAP_MODE", "mock")
-os.environ.setdefault("REQUIRE_BYOK", "true")
+TEST_ROOT = Path(os.environ["STORAGE_WORK_DIR"]).parent
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
