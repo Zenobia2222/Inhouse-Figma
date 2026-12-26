@@ -70,7 +70,7 @@ async def test_interaction_sections_uses_only_submitted_rules():
         page_id = next(page["id"] for page in project["pages"] if page["page_type"] == "screen")
         rules = [{"control": "保存", "trigger": "点击", "detail": "打开保存窗口"}]
         sections = [{"title": "工具栏", "summary": "保存操作", "ids": [1]}]
-        with patch("app.main.organize_requirements", return_value=sections) as organize:
+        with patch("app.routers.pages.organize_requirements", return_value=sections) as organize:
             response = await client.post(
                 f"/api/pages/{page_id}/interaction-sections",
                 json={"rules": rules, "instruction": "按模块归类"},
