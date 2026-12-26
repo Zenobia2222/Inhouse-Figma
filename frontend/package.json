@@ -5,8 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --test tests/png-flow.test.mjs",
+    "typecheck": "tsc --noEmit",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "lint": "eslint src"
   },
   "dependencies": {
     "clsx": "^2.1.1",
@@ -20,12 +23,17 @@
     "tailwind-merge": "^3.0.1"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@tailwindcss/vite": "^4.0.9",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^16.5.0",
     "tailwindcss": "^4.0.9",
     "typescript": "^5.7.3",
+    "typescript-eslint": "^8.77.0",
     "vite": "^6.2.0"
   }
 }

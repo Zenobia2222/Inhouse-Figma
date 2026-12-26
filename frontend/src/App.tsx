@@ -1,28 +1,25 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { GripVertical, Loader2, X } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { api, ApiError, subscribeRunStream } from './api'
-import { ApiKeyModal } from './components/ApiKeyModal'
+import { AppModalsHost } from './components/AppModalsHost'
 import { ChatTracePane } from './components/ChatTracePane'
-import { DesignDeconstructModal } from './components/DesignDeconstructModal'
-import { DesignLibraryModal, type PickedLibraryDesign } from './components/DesignLibraryModal'
-import { ElementLibraryModal } from './components/ElementLibraryModal'
-import { ImportHtmlModal } from './components/ImportHtmlModal'
-import { MasterGoImportModal } from './components/MasterGoImportModal'
-import { SfsGeneratorModal } from './components/SfsGeneratorModal'
+import { ExitPresentationBubble } from './components/ExitPresentationBubble'
 import { showDesignPool, showLegacySfs } from './documentFeatures'
-import { HtmlStudioHost } from './components/HtmlStudioHost'
 import { LoginPage } from './components/LoginPage'
-import { PreviewCanvas, type PreviewCanvasHandle } from './components/PreviewCanvas'
-import { loadV0DirectPrompt, PromptConfigModal } from './components/PromptConfigModal'
+import { PreviewCanvas } from './components/PreviewCanvas'
 import { StudioRailAndNav } from './components/StudioRailAndNav'
 import { TopBar } from './components/TopBar'
+import { useAppModals } from './hooks/useAppModals'
+import { useReferenceDesigns } from './hooks/useReferenceDesigns'
+import { useSplitPane } from './hooks/useSplitPane'
+import { useToast } from './hooks/useToast'
+import { useWorkspaceMode } from './hooks/useWorkspaceMode'
 import {
   VIEWPORT_PRESETS,
   type AttachedReferenceDesign,
   type CroppedAssetOut,
   type ImportHtmlOut,
-  type MasterGoBundleOut,
   type PageControlItem,
   type Project,
   type ProjectDesign,
@@ -37,17 +34,8 @@ import {
   type UserApiKeyStatus,
   type UserInfo,
   type ViewportSpec,
-  type WorkspaceMode,
 } from './types'
 
-interface ToastItem {
-  id: number
-  message: string
-  tone: 'info' | 'success' | 'error'
-}
-
-const SPLIT_STORAGE_KEY = 'protoforge_split_ratio_v2'
-const SIDEBAR_STORAGE_KEY = 'protoforge_sidebar_open_v1'
 const LAST_PROJECT_KEY = 'protoforge_last_project_v1'
 const LAST_PAGE_KEY = 'protoforge_last_page_v1'
 
@@ -58,50 +46,6 @@ function pickDefaultPage(proj: Project | null, preferredPageId?: string | null):
     if (matched) return matched
   }
   return proj.pages.find((pg) => pg.page_type === 'screen') || proj.pages[0]
-}
-
-function ExitPresentationBubble({ onExit }: { onExit: () => void }) {
-  const [position, setPosition] = useState({ left: '100vw', top: '16px' })
-  const drag = useRef({ startX: 0, startY: 0, left: 0, top: 0, moved: false })
-
-  return (
-    <button
-      type="button"
-      aria-keyshortcuts="Escape"
-      title="点击退出演示（Esc），拖动可移动"
-      className="fixed z-50 flex h-11 w-28 touch-none select-none items-center justify-center gap-1.5 rounded-full border border-white/25 bg-slate-900/90 text-sm font-medium text-white shadow-lg cursor-grab active:cursor-grabbing hover:bg-slate-900 focus-visible:ring-2 focus-visible:ring-blue-500"
-      style={{
-        left: `clamp(0.5rem, ${position.left}, 100vw - 7.5rem)`,
-        top: `clamp(0.5rem, ${position.top}, 100dvh - 3.25rem)`,
-      }}
-      onPointerDown={event => {
-        if (!event.isPrimary || event.button !== 0) return
-        const { left, top } = event.currentTarget.getBoundingClientRect()
-        drag.current = { startX: event.clientX, startY: event.clientY, left, top, moved: false }
-        event.currentTarget.setPointerCapture(event.pointerId)
-      }}
-      onPointerMove={event => {
-        if (!event.isPrimary || !event.currentTarget.hasPointerCapture(event.pointerId)) return
-        const state = drag.current
-        const deltaX = event.clientX - state.startX
-        const deltaY = event.clientY - state.startY
-        if (!state.moved && Math.hypot(deltaX, deltaY) < 5) return
-        state.moved = true
-        setPosition({ left: `${state.left + deltaX}px`, top: `${state.top + deltaY}px` })
-      }}
-      onPointerUp={event => {
-        if (!event.isPrimary || !event.currentTarget.hasPointerCapture(event.pointerId)) return
-        const { startX, startY, moved } = drag.current
-        if (!moved && Math.hypot(event.clientX - startX, event.clientY - startY) < 5) onExit()
-      }}
-      onClick={event => {
-        if (event.detail === 0) onExit()
-      }}
-    >
-      <GripVertical className="size-4 text-slate-300" />
-      退出演示
-    </button>
-  )
 }
 
 export default function App() {
@@ -160,12 +104,6 @@ export default function App() {
       }
     }
   }, [])
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('define')
-  const [lastNonPresentMode, setLastNonPresentMode] = useState<'define' | 'edit'>('define')
-  const [pendingPatchCount, setPendingPatchCount] = useState(0)
-  const [pendingModeSwitch, setPendingModeSwitch] = useState<WorkspaceMode | null>(null)
-  const [savingModeSwitch, setSavingModeSwitch] = useState(false)
-  const previewCanvasRef = useRef<PreviewCanvasHandle | null>(null)
   const [promptDraft, setPromptDraft] = useState('')
   const [attachedElements, setAttachedElements] = useState<SharedElement[]>([])
   const [attachedPrivateAssets, setAttachedPrivateAssets] = useState<CroppedAssetOut[]>([])
@@ -174,80 +112,45 @@ export default function App() {
   const [defineFocusedControlId, setDefineFocusedControlId] = useState<string | null>(null)
   const [pickForChatActive, setPickForChatActive] = useState(false)
   const [deselectTargetSignal, setDeselectTargetSignal] = useState<{ pf_id: string; seq: number } | null>(null)
-  const [referenceDesigns, setReferenceDesigns] = useState<AttachedReferenceDesign[]>([])
-  const [genMode, setGenMode] = useState<'revise' | 'redesign'>('revise')
-  const [uploadingTempRefCount, setUploadingTempRefCount] = useState(0)
-  const pageSessionRef = useRef(0)
-  const referenceDesignsRef = useRef<AttachedReferenceDesign[]>([])
-  referenceDesignsRef.current = referenceDesigns
-  const updateSharedSelection = (selected: SharedElement[]) => {
-    const ids = new Set(selected.map(item => item.id))
-    setAttachedElements(selected)
-    setReferenceDesigns(current =>
-      current.map(rd => ({
-        ...rd,
-        sharedElements: (rd.sharedElements || []).filter(item => ids.has(item.id)),
-        sharedPlacements: (rd.sharedPlacements || []).filter(item => ids.has(item.element_id)),
-      })),
-    )
-  }
   const [projectDesigns, setProjectDesigns] = useState<ProjectDesign[]>([])
   const [uploadingDesigns, setUploadingDesigns] = useState(false)
   const [sseState, setSseState] = useState<'idle' | 'connected' | 'reconnecting'>('idle')
 
-  // Collapsible Project -> Page sidebar state
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
-    const saved = localStorage.getItem(SIDEBAR_STORAGE_KEY)
-    return saved === null ? true : saved === '1'
-  })
-  const [createFormOpen, setCreateFormOpen] = useState(false)
-  const [elementModalMode, setElementModalMode] = useState<'pick' | 'manage' | null>(null)
-  const [deconstructModalOpen, setDeconstructModalOpen] = useState(false)
-  const [designLibraryOpen, setDesignLibraryOpen] = useState(false)
-  const [designLibraryMode, setDesignLibraryMode] = useState<'manage' | 'pick' | 'deconstruct_pick'>('manage')
-  const [designLibraryUploadFile, setDesignLibraryUploadFile] = useState<File | null>(null)
-  const [deconstructInitialRef, setDeconstructInitialRef] = useState<{
-    source_hash: string
-    image_url: string
-    width: number
-    height: number
-    name: string
-    design_asset_id: string
-    design_version_id: string
-    design_version_num: number
-    version_label?: string
-  } | null>(null)
-  const [masterGoModalOpen, setMasterGoModalOpen] = useState(false)
-  const [activeMasterGoBundle, setActiveMasterGoBundle] = useState<MasterGoBundleOut | null>(null)
-  const [recoverableMasterGoBundle, setRecoverableMasterGoBundle] = useState<MasterGoBundleOut | null>(null)
-  const [byokModalOpen, setByokModalOpen] = useState(false)
-  const [byokFocusSection, setByokFocusSection] = useState<'mastergo' | null>(null)
-  const [promptModalOpen, setPromptModalOpen] = useState(false)
-  const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false)
-  const [importModalOpen, setImportModalOpen] = useState(false)
-  const [htmlStudioOpen, setHtmlStudioOpen] = useState(false)
-  const [sfsTargets, setSfsTargets] = useState<SelectedCanvasTarget[] | null>(null)
-
-  // Resizable split-pane ratio (left artboard canvas % of main stage)
-  const [leftRatio, setLeftRatio] = useState<number>(() => {
-    const saved = Number(localStorage.getItem(SPLIT_STORAGE_KEY))
-    return saved >= 35 && saved <= 80 ? saved : 66
-  })
-  const splitContainerRef = useRef<HTMLDivElement | null>(null)
-  const draggingRef = useRef(false)
   const sseUnsubRef = useRef<(() => void) | null>(null)
   const commitOverridesRef = useRef<Map<string, string>>(new Map())
   const pageRequest = useRef(0)
   const previewRequest = useRef(0)
 
-  const [toasts, setToasts] = useState<ToastItem[]>([])
-  const toast = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
-    const id = Date.now() + Math.random()
-    setToasts((prev) => [...prev.slice(-3), { id, message, tone }])
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id))
-    }, 4200)
-  }, [])
+  const activeProject = projects.find((p) => p.id === activeProjectId) || null
+  const activePage =
+    activeProject?.pages?.find((pg) => pg.id === activePageId) || pickDefaultPage(activeProject) || null
+  const effectivePageId = activePage?.id ?? null
+
+  const { toasts, pushToast: toast } = useToast()
+  const modals = useAppModals()
+  const {
+    createFormOpen, setCreateFormOpen, setElementModalMode, setDeconstructModalOpen,
+    setDeconstructInitialRef, setDesignLibraryUploadFile, setMasterGoModalOpen, setByokModalOpen,
+    setPromptModalOpen, shortcutsModalOpen, setShortcutsModalOpen, setImportModalOpen,
+    setHtmlStudioOpen, setSfsTargets,
+  } = modals
+  const workspace = useWorkspaceMode()
+  const {
+    workspaceMode, lastNonPresentMode, pendingPatchCount, setPendingPatchCount,
+    previewCanvasRef, applyWorkspaceMode, handleRequestWorkspaceMode,
+  } = workspace
+  const designs = useReferenceDesigns({
+    activeProjectId, activeProject, activePage, effectivePageId, projectDesigns, versions,
+    promptDraft, setPromptDraft, setAttachedElements, setAttachedPrivateAssets,
+    setSelectedCanvasTargets, setDeselectTargetSignal, applyAndPersistPageViewport, modals, toast,
+  })
+  const {
+    referenceDesigns, setReferenceDesigns, genMode, setGenMode, uploadingTempRefCount,
+    setUploadingTempRefCount, pageSessionRef, canAttachDesign, updateSharedSelection,
+    activeMasterGoBundle, setActiveMasterGoBundle, recoverableMasterGoBundle, setRecoverableMasterGoBundle,
+    bindMasterGoBundle, handleGenModeChange, handleRemoveReferenceDesign, handleUploadTempReference,
+    handleSaveTempToLibrary, handleToggleSelectDesign, handleRemovePrivateAsset, handleClearReferenceImage,
+  } = designs
 
   useEffect(() => {
     const root = document.documentElement
@@ -261,28 +164,7 @@ export default function App() {
     return () => cancelAnimationFrame(raf)
   }, [shellTheme])
 
-  useEffect(() => {
-    localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarOpen ? '1' : '0')
-  }, [sidebarOpen])
-
-  const applyWorkspaceMode = useCallback((next: WorkspaceMode) => {
-    if (next !== 'present') {
-      setLastNonPresentMode(next)
-    }
-    setWorkspaceMode(next)
-  }, [])
-
-  const handleRequestWorkspaceMode = useCallback(
-    (next: WorkspaceMode) => {
-      if (next === workspaceMode) return
-      if (workspaceMode === 'edit' && pendingPatchCount > 0) {
-        setPendingModeSwitch(next)
-        return
-      }
-      applyWorkspaceMode(next)
-    },
-    [workspaceMode, pendingPatchCount, applyWorkspaceMode],
-  )
+  const { sidebarOpen, setSidebarOpen, leftRatio, splitContainerRef, startDragging } = useSplitPane()
 
   useEffect(() => {
     const isTypingTarget = (target: EventTarget | null) => {
@@ -352,6 +234,8 @@ export default function App() {
     shortcutsModalOpen,
     pendingPatchCount,
     previewHtml,
+    previewCanvasRef,
+    setShortcutsModalOpen,
   ])
 
   useEffect(() => {
@@ -365,10 +249,6 @@ export default function App() {
     setPickForChatActive(false)
     setDefineFocusedControlId(null)
   }, [activeProjectId, activePageId])
-
-  const activeProject = projects.find((p) => p.id === activeProjectId) || null
-  const activePage =
-    activeProject?.pages?.find((pg) => pg.id === activePageId) || pickDefaultPage(activeProject) || null
 
   // 1. Check session on mount
   useEffect(() => {
@@ -418,7 +298,7 @@ export default function App() {
         setUser(null)
       }
     }
-  }, [])
+  }, [setSidebarOpen])
 
   useEffect(() => {
     if (user) {
@@ -535,7 +415,7 @@ export default function App() {
         },
       })
     },
-    [loadVersionPreview, toast],
+    [loadVersionPreview, toast, setRecoverableMasterGoBundle],
   )
 
   // 5. Load active page state & auto-resume running SSE
@@ -604,8 +484,6 @@ export default function App() {
     [attachToRunStream, loadVersionPreview, toast],
   )
 
-  const effectivePageId = activePage?.id ?? null
-
   useEffect(() => {
     pageSessionRef.current += 1
     setGenMode('revise')
@@ -625,7 +503,11 @@ export default function App() {
     setLoadingPreview(false)
     setActiveMasterGoBundle(null)
     setRecoverableMasterGoBundle(null)
-  }, [activeProjectId, effectivePageId])
+  }, [
+    activeProjectId, effectivePageId, pageSessionRef, readStoredPageViewport, setGenMode,
+    setUploadingTempRefCount, setSfsTargets, setHtmlStudioOpen, setReferenceDesigns,
+    setDeconstructInitialRef, setDesignLibraryUploadFile, setActiveMasterGoBundle, setRecoverableMasterGoBundle,
+  ])
 
   useEffect(() => {
     let cancelled = false
@@ -649,7 +531,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [activePage?.id, activePage?.page_type, activePage?.current_version, activePage?.baseline_version])
+  }, [activePage?.id, activePage?.page_type, activePage?.current_version, activePage?.baseline_version, setRecoverableMasterGoBundle])
 
   useEffect(() => {
     if (activeProjectId && effectivePageId) {
@@ -663,29 +545,6 @@ export default function App() {
       sseUnsubRef.current?.()
     }
   }, [activeProjectId, effectivePageId, loadPageState])
-
-  // Draggable split-pane mouse handlers
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (!draggingRef.current || !splitContainerRef.current) return
-      const rect = splitContainerRef.current.getBoundingClientRect()
-      const pct = ((e.clientX - rect.left) / rect.width) * 100
-      const clamped = Math.min(80, Math.max(35, pct))
-      setLeftRatio(clamped)
-      localStorage.setItem(SPLIT_STORAGE_KEY, String(Math.round(clamped)))
-    }
-    const onUp = () => {
-      draggingRef.current = false
-      document.body.style.cursor = ''
-      document.body.style.userSelect = ''
-    }
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
-    return () => {
-      window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup', onUp)
-    }
-  }, [])
 
   // Actions
   const handleSelectProject = (projectId: string) => {
@@ -842,227 +701,6 @@ export default function App() {
   const effectiveBaseVer = selectedVersion ?? activePage?.baseline_version ?? 0
   const hasExistingPageVersion = Boolean(activePage ? activePage.current_version > 0 : activeProject && activeProject.current_version > 0)
   const isFullPageBuild = !hasExistingPageVersion || genMode === 'redesign' || effectiveBaseVer === 0
-  const canAttachDesign = Boolean(activePage && activePage.page_type !== 'flow' && !activeMasterGoBundle)
-  const canAttachDesignRef = useRef(canAttachDesign)
-  canAttachDesignRef.current = canAttachDesign
-
-  const handleGenModeChange = (nextMode: 'revise' | 'redesign') => {
-    setGenMode(nextMode)
-  }
-
-  const makeRefKey = (source: 'library' | 'temp', idOrHash: string) =>
-    `${source}:${idOrHash}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`
-
-  const bindMasterGoBundle = (bundle: MasterGoBundleOut): boolean => {
-    if (referenceDesignsRef.current.length > 0) {
-      if (!window.confirm('绑定 MasterGo 快照将清空当前已挂载的参考设计稿与拆解图元，确定继续吗？')) {
-        return false
-      }
-    }
-    pageSessionRef.current += 1
-    setActiveMasterGoBundle(bundle)
-    setRecoverableMasterGoBundle(bundle)
-    applyAndPersistPageViewport(effectivePageId, bundle.canvas_width, bundle.canvas_height)
-    setAttachedElements([])
-    setAttachedPrivateAssets([])
-    setSelectedCanvasTargets([])
-    setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
-    setReferenceDesigns([])
-    return true
-  }
-
-  const removeReferenceDesignCascade = (target: AttachedReferenceDesign, remaining: AttachedReferenceDesign[]) => {
-    const keepPrivateHashes = new Set<string>()
-    const keepSharedIds = new Set<string>()
-    for (const rd of remaining) {
-      for (const pa of rd.privateAssets || []) keepPrivateHashes.add(pa.crop_hash)
-      for (const se of rd.sharedElements || []) keepSharedIds.add(se.id)
-    }
-    const removedPrivateHashes = new Set((target.privateAssets || []).map((pa) => pa.crop_hash))
-    const removedSharedIds = new Set((target.sharedElements || []).map((se) => se.id))
-    if (removedPrivateHashes.size > 0) {
-      setAttachedPrivateAssets((prev) =>
-        prev.filter((pa) => !removedPrivateHashes.has(pa.crop_hash) || keepPrivateHashes.has(pa.crop_hash)),
-      )
-    }
-    if (removedSharedIds.size > 0) {
-      setAttachedElements((prev) =>
-        prev.filter((se) => !removedSharedIds.has(se.id) || keepSharedIds.has(se.id)),
-      )
-    }
-  }
-
-  const handleRemoveReferenceDesign = (key: string) => {
-    const target = referenceDesigns.find((item) => item.key === key)
-    if (!target) return
-    const hasDeconstruct =
-      (target.privateAssets?.length || 0) > 0 ||
-      (target.sharedElements?.length || 0) > 0 ||
-      (target.sharedPlacements?.length || 0) > 0
-    if (hasDeconstruct) {
-      if (!window.confirm(`移除「${target.name}」将同时移除其带入的拆解图元，确定继续吗？`)) {
-        return
-      }
-    }
-    const remaining = referenceDesigns.filter((item) => item.key !== key)
-    setReferenceDesigns(remaining)
-    if (hasDeconstruct) {
-      removeReferenceDesignCascade(target, remaining)
-    }
-  }
-
-  const appendReferenceDesignsBatch = (items: AttachedReferenceDesign[]): boolean => {
-    if (items.length === 0) return false
-    if (!activePage || activePage.page_type === 'flow') {
-      toast('交互流程页不支持挂载参考设计稿', 'error')
-      return false
-    }
-    if (activeMasterGoBundle) {
-      toast('当前已绑定 MasterGo 快照，请先解除绑定再挂载设计稿', 'error')
-      return false
-    }
-    const current = referenceDesignsRef.current
-
-    // Deduplicate against current list and within batch (aligns with backend M5 422)
-    const seenHashes = new Set(current.map((rd) => rd.image_hash.toLowerCase()))
-    const seenVersionIds = new Set(current.map((rd) => rd.design_version_id).filter(Boolean) as string[])
-    const filtered: AttachedReferenceDesign[] = []
-    for (const item of items) {
-      const h = item.image_hash.toLowerCase()
-      const vid = item.design_version_id || null
-      if (seenHashes.has(h) || (vid && seenVersionIds.has(vid))) {
-        continue
-      }
-      seenHashes.add(h)
-      if (vid) seenVersionIds.add(vid)
-      filtered.push(item)
-    }
-    if (filtered.length === 0) {
-      toast('所选设计稿已在当前对话中，无需重复挂载', 'info')
-      return false
-    }
-
-    const merged = [...current, ...filtered]
-    referenceDesignsRef.current = merged
-    setReferenceDesigns(merged)
-    return true
-  }
-
-  const appendReferenceDesignWithGuard = (next: AttachedReferenceDesign): boolean =>
-    appendReferenceDesignsBatch([next])
-
-  const handleUploadTempReference = async (file: File) => {
-    if (!activeProjectId || !activePage) return
-    if (activePage.page_type === 'flow') {
-      toast('交互流程页不支持上传参考设计稿', 'error')
-      return
-    }
-    if (activeMasterGoBundle) {
-      toast('当前已绑定 MasterGo 快照，请先解除绑定再上传参考设计稿', 'error')
-      return
-    }
-    const sessionAtStart = pageSessionRef.current
-    setUploadingTempRefCount((c) => c + 1)
-    try {
-      const uploaded = await api.uploadTempReference(activeProjectId, file)
-      // H5 guard: drop stale response if page switched or MasterGo was bound mid-upload
-      if (pageSessionRef.current !== sessionAtStart || !canAttachDesignRef.current) {
-        return
-      }
-      const ok = appendReferenceDesignWithGuard({
-        key: makeRefKey('temp', uploaded.image_hash),
-        source: 'temp',
-        image_hash: uploaded.image_hash,
-        image_url: uploaded.image_url,
-        name: uploaded.name || file.name,
-        width: uploaded.width,
-        height: uploaded.height,
-      })
-      if (ok) {
-        toast(`已挂载临时设计稿「${uploaded.name || file.name}」`, 'success')
-      }
-    } catch (err) {
-      if (pageSessionRef.current === sessionAtStart) {
-        toast(err instanceof Error ? err.message : '上传参考设计稿失败', 'error')
-      }
-    } finally {
-      setUploadingTempRefCount((c) => Math.max(0, c - 1))
-    }
-  }
-
-  const toAttachedLibraryDesign = (picked: PickedLibraryDesign): AttachedReferenceDesign => ({
-    key: makeRefKey('library', picked.version.id),
-    source: 'library',
-    image_hash: picked.version.image_hash,
-    image_url: picked.version.image_url,
-    name: picked.asset.name,
-    width: picked.version.width,
-    height: picked.version.height,
-    design_asset_id: picked.asset.id,
-    design_version_id: picked.version.id,
-    design_version_num: picked.version.version_num,
-    version_label: picked.version.version_label,
-    is_latest: picked.version.is_latest,
-    latest_version_num: picked.asset.latest_version_num,
-  })
-
-  const handlePickFromLibrary = (picked: PickedLibraryDesign) => {
-    const { asset, version } = picked
-    if (designLibraryMode === 'deconstruct_pick') {
-      if (!canAttachDesign) {
-        toast('当前页面不支持拆图元（联调页或已绑定 MasterGo 快照）', 'error')
-        return
-      }
-      setDeconstructInitialRef({
-        source_hash: version.image_hash,
-        image_url: version.image_url,
-        width: version.width,
-        height: version.height,
-        name: asset.name,
-        design_asset_id: asset.id,
-        design_version_id: version.id,
-        design_version_num: version.version_num,
-        version_label: version.version_label,
-      })
-      setDesignLibraryOpen(false)
-      setDeconstructModalOpen(true)
-      return
-    }
-    const ok = appendReferenceDesignWithGuard(toAttachedLibraryDesign(picked))
-    if (ok) {
-      setDesignLibraryOpen(false)
-      toast(`已挂载「${asset.name} · v${version.version_num}」`, 'success')
-    }
-  }
-
-  const handlePickMultipleFromLibrary = (pickedList: PickedLibraryDesign[]) => {
-    if (pickedList.length === 0) return
-    const ok = appendReferenceDesignsBatch(pickedList.map(toAttachedLibraryDesign))
-    if (ok) {
-      toast(
-        pickedList.length === 1
-          ? `已挂载「${pickedList[0].asset.name} · v${pickedList[0].version.version_num}」`
-          : `已按顺序挂载 ${pickedList.length} 张共享设计稿`,
-        'success',
-      )
-    }
-  }
-
-  const handleSaveTempToLibrary = async (rd: AttachedReferenceDesign) => {
-    try {
-      const resp = await fetch(rd.image_url, { credentials: 'include' })
-      if (!resp.ok) throw new Error('读取临时参考图失败')
-      const blob = await resp.blob()
-      const ext = blob.type === 'image/jpeg' ? '.jpg' : blob.type === 'image/webp' ? '.webp' : '.png'
-      const safeName = (rd.name || 'design').replace(/\.[a-z0-9]+$/i, '') + ext
-      const file = new File([blob], safeName, { type: blob.type || 'image/png' })
-      setDesignLibraryUploadFile(file)
-      setDesignLibraryMode('manage')
-      setDesignLibraryOpen(true)
-    } catch (err) {
-      toast(err instanceof Error ? err.message : '准备存入设计稿库失败', 'error')
-    }
-  }
 
   const handleSubmitPrompt = async (
     prompt: string,
@@ -1234,25 +872,6 @@ export default function App() {
     } finally {
       setUploadingDesigns(false)
     }
-  }
-
-  const handleToggleSelectDesign = (designId: string) => {
-    const design = projectDesigns.find(item => item.id === designId)
-    if (!design) return
-    const existing = referenceDesigns.find(item => item.image_hash === design.image_hash && item.source === 'temp')
-    if (existing) {
-      handleRemoveReferenceDesign(existing.key)
-      return
-    }
-    appendReferenceDesignWithGuard({
-      key: makeRefKey('temp', design.image_hash),
-      source: 'temp',
-      image_hash: design.image_hash,
-      image_url: design.image_url,
-      name: design.name || '设计稿',
-      width: 0,
-      height: 0,
-    })
   }
 
   const handleRenameProjectDesign = async (designId: string, name: string) => {
@@ -1441,9 +1060,7 @@ export default function App() {
             setCreateFormOpen(true)
           }}
           onOpenDesignLibrary={() => {
-            setDesignLibraryUploadFile(null)
-            setDesignLibraryMode('manage')
-            setDesignLibraryOpen(true)
+            modals.openDesignLibrary('manage')
           }}
           onOpenImportHtml={() => setImportModalOpen(true)}
           onOpenSfsGenerator={() => setSfsTargets([])}
@@ -1542,9 +1159,7 @@ export default function App() {
                   toast('当前已绑定 MasterGo 快照或为联调页，暂不支持挂载设计稿', 'error')
                   return
                 }
-                setDesignLibraryUploadFile(null)
-                setDesignLibraryMode('pick')
-                setDesignLibraryOpen(true)
+                modals.openDesignLibrary('pick')
               }}
               onRepairRuntimeError={handleRepairRuntimeError}
               onVisualPatched={async (res) => {
@@ -1599,11 +1214,7 @@ export default function App() {
             <>
               {/* Draggable Split Handle */}
               <div
-                onMouseDown={() => {
-                  draggingRef.current = true
-                  document.body.style.cursor = 'col-resize'
-                  document.body.style.userSelect = 'none'
-                }}
+                onMouseDown={startDragging}
                 title="拖拽调整画布与对话栏比例"
                 className="w-1.5 shrink-0 transition-colors cursor-col-resize relative group z-10 bg-transparent"
               >
@@ -1645,9 +1256,7 @@ export default function App() {
                   uploadingTempRefCount={uploadingTempRefCount}
                   onRemoveReferenceDesign={handleRemoveReferenceDesign}
                   onOpenDesignLibraryPick={() => {
-                    setDesignLibraryUploadFile(null)
-                    setDesignLibraryMode('pick')
-                    setDesignLibraryOpen(true)
+                    modals.openDesignLibrary('pick')
                   }}
                   onUploadTempReference={handleUploadTempReference}
                   onSaveTempToLibrary={handleSaveTempToLibrary}
@@ -1663,15 +1272,7 @@ export default function App() {
                   onRemoveAttachedElement={(id) =>
                     updateSharedSelection(attachedElements.filter(item => item.id !== id))
                   }
-                  onRemovePrivateAsset={(cropHash) => {
-                    setAttachedPrivateAssets((prev) => prev.filter((x) => x.crop_hash !== cropHash))
-                    setReferenceDesigns((prev) =>
-                      prev.map((rd) => ({
-                        ...rd,
-                        privateAssets: (rd.privateAssets || []).filter((pa) => pa.crop_hash !== cropHash),
-                      })),
-                    )
-                  }}
+                  onRemovePrivateAsset={handleRemovePrivateAsset}
                   onRemoveSelectedTarget={(pfId) => {
                     setSelectedCanvasTargets((prev) => prev.filter((x) => x.pf_id !== pfId))
                     setDeselectTargetSignal({ pf_id: pfId, seq: Date.now() })
@@ -1680,24 +1281,7 @@ export default function App() {
                     setSelectedCanvasTargets([])
                     setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
                   }}
-                  onClearReferenceImage={() => {
-                    if (referenceDesigns.length === 1) {
-                      handleRemoveReferenceDesign(referenceDesigns[0].key)
-                    } else if (referenceDesigns.length > 0) {
-                      const hasDeconstruct = referenceDesigns.some(
-                        (rd) => (rd.privateAssets?.length || 0) > 0 || (rd.sharedElements?.length || 0) > 0,
-                      )
-                      if (hasDeconstruct && !window.confirm('清空全部参考设计稿将同时移除其拆解图元，确定继续吗？')) {
-                        return
-                      }
-                      if (hasDeconstruct) {
-                        for (const rd of referenceDesigns) {
-                          removeReferenceDesignCascade(rd, [])
-                        }
-                      }
-                      setReferenceDesigns([])
-                    }
-                  }}
+                  onClearReferenceImage={handleClearReferenceImage}
               onOpenElementPicker={() => setElementModalMode('pick')}
               onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
               onOpenByokModal={() => setByokModalOpen(true)}
@@ -1726,403 +1310,29 @@ export default function App() {
         </main>
       </div>
 
-      {/* Unsaved visual-edit patches confirmation when leaving Edit mode */}
-      {pendingModeSwitch && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div
-            className="pf-panel w-full max-w-sm rounded-xl border p-4 space-y-3 shadow-2xl"
-            style={{ borderColor: 'var(--pf-border-strong)' }}
-          >
-            <h3 className="text-sm font-semibold" style={{ color: 'var(--pf-text)' }}>
-              当前有 {pendingPatchCount} 项未保存的画布微调
-            </h3>
-            <p className="text-xs leading-relaxed" style={{ color: 'var(--pf-text-muted)' }}>
-              切换模式前请选择将微调保存为新版本，或放弃当前未保存的拖拽修改。
-            </p>
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={savingModeSwitch}
-                onClick={() => setPendingModeSwitch(null)}
-                className="pf-btn-ghost px-2.5 py-1.5 text-xs cursor-pointer disabled:opacity-40"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={savingModeSwitch}
-                onClick={() => {
-                  const target = pendingModeSwitch
-                  previewCanvasRef.current?.discardPendingPatches()
-                  setPendingModeSwitch(null)
-                  applyWorkspaceMode(target)
-                }}
-                className="pf-btn px-2.5 py-1.5 text-xs cursor-pointer disabled:opacity-40"
-                style={{ color: 'var(--pf-danger-text)' }}
-              >
-                丢弃并切换
-              </button>
-              <button
-                type="button"
-                disabled={savingModeSwitch}
-                onClick={async () => {
-                  const target = pendingModeSwitch
-                  setSavingModeSwitch(true)
-                  try {
-                    const ok = await previewCanvasRef.current?.savePendingPatches()
-                    if (ok) {
-                      setPendingModeSwitch(null)
-                      applyWorkspaceMode(target)
-                    }
-                  } finally {
-                    setSavingModeSwitch(false)
-                  }
-                }}
-                className="pf-btn-primary px-3 py-1.5 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
-              >
-                {savingModeSwitch && <Loader2 className="w-3 h-3 animate-spin" />}
-                保存并切换
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* QoL-6: Global Shortcuts Cheatsheet Modal */}
-      {shortcutsModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setShortcutsModalOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="pf-panel w-full max-w-lg rounded-2xl border p-5 space-y-4 shadow-2xl"
-            style={{ borderColor: 'var(--pf-border-strong)' }}
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold" style={{ color: 'var(--pf-text)' }}>
-                  快捷键速查
-                </h3>
-                <p className="text-[11px] mt-0.5" style={{ color: 'var(--pf-text-muted)' }}>
-                  输入框聚焦时自动跳过字母/数字快捷键，避免干扰打字
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShortcutsModalOpen(false)}
-                className="pf-btn-ghost w-7 h-7 flex items-center justify-center cursor-pointer"
-                aria-label="关闭快捷键速查"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-              {[
-                { key: 'Alt + 1', desc: '切换到「交互定义」模式' },
-                { key: 'Alt + 2', desc: '切换到「控件编辑」模式' },
-                { key: 'Alt + 3', desc: '切换到全屏「演示」模式' },
-                { key: 'Alt + S', desc: '定义模式切换画布吸管点选' },
-                { key: 'Ctrl / ⌘ + Z', desc: '编辑模式单步撤回微调' },
-                { key: 'Shift + 1', desc: '画布缩放一键适应并居中' },
-                { key: 'Space + 拖拽', desc: '抓手平移画布（中键亦可）' },
-                { key: 'Ctrl / ⌘ + 滚轮', desc: '画布无极放大 / 缩小' },
-                { key: '?', desc: '打开或关闭快捷键速查' },
-                { key: 'Esc', desc: '取消吸管 / 退出演示 / 清选' },
-              ].map((item) => (
-                <div
-                  key={item.key}
-                  className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border"
-                  style={{ borderColor: 'var(--pf-divider)', backgroundColor: 'var(--pf-bg-subtle)' }}
-                >
-                  <span className="truncate" style={{ color: 'var(--pf-text-secondary)' }}>
-                    {item.desc}
-                  </span>
-                  <kbd
-                    className="px-1.5 py-0.5 rounded border text-[10px] font-mono shrink-0"
-                    style={{
-                      borderColor: 'var(--pf-border-strong)',
-                      backgroundColor: 'var(--pf-bg-panel)',
-                      color: 'var(--pf-text)',
-                    }}
-                  >
-                    {item.key}
-                  </kbd>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modals */}
-      <ElementLibraryModal
-        open={elementModalMode !== null}
-        mode={elementModalMode || 'manage'}
-        initialSelectedIds={attachedElements.map((e) => e.id)}
-        onClose={() => {
-          setElementModalMode(null)
-          refreshSharedElements()
-        }}
-        onConfirmPick={updateSharedSelection}
-        onOpenDeconstruct={() => {
-          setElementModalMode(null)
-          setDeconstructModalOpen(true)
-        }}
-        onToast={toast}
-      />
-
-      <DesignLibraryModal
-        open={designLibraryOpen}
-        mode={designLibraryMode}
-        currentWorkspaceProjectName={activeProject?.name}
-        initialUploadFile={designLibraryUploadFile}
-        existingHashes={referenceDesigns.map((rd) => rd.image_hash)}
-        canDeconstruct={canAttachDesign}
-        onClose={() => {
-          setDesignLibraryOpen(false)
-          setDesignLibraryUploadFile(null)
-        }}
-        onPickVersion={handlePickFromLibrary}
-        onPickMultiple={handlePickMultipleFromLibrary}
-        onDeconstructVersion={(picked) => {
-          if (!canAttachDesign) {
-            toast('当前页面不支持拆图元（联调页或已绑定 MasterGo 快照）', 'error')
-            return
-          }
-          setDeconstructInitialRef({
-            source_hash: picked.version.image_hash,
-            image_url: picked.version.image_url,
-            width: picked.version.width,
-            height: picked.version.height,
-            name: picked.asset.name,
-            design_asset_id: picked.asset.id,
-            design_version_id: picked.version.id,
-            design_version_num: picked.version.version_num,
-            version_label: picked.version.version_label,
-          })
-          setDesignLibraryOpen(false)
-          setDeconstructModalOpen(true)
-        }}
-        onToast={toast}
-      />
-
-      <DesignDeconstructModal
-        key={effectivePageId}
-        open={deconstructModalOpen}
-        projectId={activeProjectId}
-        sharedElements={sharedElements}
-        initialLibraryRef={deconstructInitialRef}
-        onOpenDesignLibraryPick={() => {
-          setDeconstructModalOpen(false)
-          setDesignLibraryUploadFile(null)
-          setDesignLibraryMode('deconstruct_pick')
-          setDesignLibraryOpen(true)
-        }}
-        onClose={() => {
-          setDeconstructModalOpen(false)
-          setDeconstructInitialRef(null)
-        }}
-        onBringToChat={({
-          privateAssets,
-          sharedElements: linked,
-          sharedPlacements,
-          referenceImageHash,
-          referenceImageUrl,
-          referenceWidth,
-          referenceHeight,
-          designAssetId,
-          designVersionId,
-          designVersionNum,
-          designName,
-          versionLabel,
-        }) => {
-          // H3 guard: reject bringing deconstructed assets into MasterGo-bound or flow pages
-          if (!canAttachDesignRef.current) {
-            toast('当前页面为联调页或已绑定 MasterGo 快照，无法带入拆解图元', 'error')
-            return
-          }
-          const isLibrary = Boolean(designVersionId)
-          const current = referenceDesignsRef.current
-          const existingIdx = current.findIndex((rd) =>
-            isLibrary
-              ? rd.design_version_id === designVersionId || rd.image_hash.toLowerCase() === referenceImageHash.toLowerCase()
-              : rd.image_hash.toLowerCase() === referenceImageHash.toLowerCase(),
-          )
-          const newEntry: AttachedReferenceDesign = {
-            key: makeRefKey(isLibrary ? 'library' : 'temp', designVersionId || referenceImageHash),
-            source: isLibrary ? 'library' : 'temp',
-            image_hash: referenceImageHash,
-            image_url: referenceImageUrl,
-            name: designName || (isLibrary ? '共享设计稿' : '拆解设计稿'),
-            width: referenceWidth || 0,
-            height: referenceHeight || 0,
-            design_asset_id: designAssetId ?? null,
-            design_version_id: designVersionId ?? null,
-            design_version_num: designVersionNum ?? null,
-            version_label: versionLabel ?? null,
-            privateAssets,
-            sharedElements: linked,
-            sharedPlacements,
-          }
-          const hasExistingDeconstruct = current.some(
-            (rd, idx) =>
-              idx !== existingIdx &&
-              ((rd.privateAssets?.length || 0) > 0 || (rd.sharedPlacements?.length || 0) > 0),
-          )
-          let nextRefs: AttachedReferenceDesign[]
-          let replacedOld: AttachedReferenceDesign[] = []
-          if (existingIdx >= 0) {
-            replacedOld = [current[existingIdx]]
-            nextRefs = current.map((rd, idx) => (idx === existingIdx ? newEntry : rd))
-          } else if (hasExistingDeconstruct && (privateAssets.length > 0 || sharedPlacements.length > 0)) {
-            // M4 guard: avoid mixing deconstructed crops from multiple designs
-            if (!window.confirm('当前已带入另一张设计稿的拆解图元，确定替换为本次拆解的设计稿吗？')) {
-              return
-            }
-            replacedOld = [...current]
-            nextRefs = [newEntry]
-          } else {
-            nextRefs = [...current, newEntry]
-          }
-
-          const keepPrivateHashes = new Set<string>()
-          const keepSharedIds = new Set<string>()
-          for (const rd of nextRefs) {
-            for (const pa of rd.privateAssets || []) keepPrivateHashes.add(pa.crop_hash)
-            for (const se of rd.sharedElements || []) keepSharedIds.add(se.id)
-          }
-          const removedPrivate = new Set(
-            replacedOld.flatMap((rd) => (rd.privateAssets || []).map((pa) => pa.crop_hash)),
-          )
-          const removedShared = new Set(
-            replacedOld.flatMap((rd) => (rd.sharedElements || []).map((se) => se.id)),
-          )
-          setAttachedPrivateAssets((prev) => {
-            const base = prev.filter((pa) => !removedPrivate.has(pa.crop_hash) || keepPrivateHashes.has(pa.crop_hash))
-            const seen = new Set(base.map((pa) => pa.crop_hash))
-            return [...base, ...privateAssets.filter((pa) => !seen.has(pa.crop_hash))]
-          })
-          setAttachedElements((prev) => {
-            const base = prev.filter((se) => !removedShared.has(se.id) || keepSharedIds.has(se.id))
-            const seen = new Set(base.map((se) => se.id))
-            return [...base, ...linked.filter((se) => !seen.has(se.id))]
-          })
-          setReferenceDesigns(nextRefs)
-          if (versions.length === 0 && !promptDraft.trim()) {
-            setPromptDraft(loadV0DirectPrompt())
-          }
-          const countText =
-            privateAssets.length > 0 || linked.length > 0
-              ? `已带入 ${privateAssets.length} 个私有图元${linked.length ? ` + ${linked.length} 个共享图元` : ''}及设计稿至对话`
-              : '已带入设计稿原图至对话'
-          toast(
-            (activePage?.is_running ?? activeProject?.is_running)
-              ? `${countText}（当前有任务运行中，结束后即可发送）`
-              : `${countText}，请检查或修改提示词后再点击发送`,
-            'success',
-          )
-        }}
-        onSharedElementsUpdated={refreshSharedElements}
-        onOpenByokModal={() => setByokModalOpen(true)}
-        onToast={toast}
-      />
-
-      <MasterGoImportModal
-        open={masterGoModalOpen}
-        projectId={activeProjectId}
-        pageId={effectivePageId}
-        masterGoTokenConfigured={Boolean(byokStatus?.mastergo_token_configured)}
-        initialBundle={activeMasterGoBundle || recoverableMasterGoBundle}
-        onClose={() => setMasterGoModalOpen(false)}
-        onOpenSettings={() => {
-          setByokFocusSection('mastergo')
-          setByokModalOpen(true)
-        }}
-        onApplyBundleToChat={(bundle) => {
-          if (!bindMasterGoBundle(bundle)) return
-          if (bundle.prefill_prompt) {
-            setPromptDraft(bundle.prefill_prompt)
-          }
-          toast(`已将 MasterGo 快照「${bundle.frame_name || bundle.layer_id}」填入对话，请确认或补充业务说明后发送`, 'success')
-        }}
-        onToast={toast}
-      />
-
-      <ApiKeyModal
-        open={byokModalOpen}
-        status={byokStatus}
-        focusSection={byokFocusSection}
-        onClose={() => {
-          setByokModalOpen(false)
-          setByokFocusSection(null)
-        }}
-        onUpdated={(next) => setByokStatus(next)}
-      />
-
-      {sfsTargets && activeProject && (
-        <SfsGeneratorModal
-          project={activeProject}
-          activePage={activePage}
-          versions={versions}
-          selectedVersion={selectedVersion}
-          initialTargets={sfsTargets}
-          pageControls={pageControls}
-          defaultSkill={byokStatus?.harness?.sfs_skill}
-          previewHtml={previewHtml}
-          onClose={() => setSfsTargets(null)}
-        />
-      )}
-
-      {htmlStudioOpen && activeProjectId && activePage && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6">
-          <div className="relative flex h-[85vh] w-[92vw] flex-col rounded-lg bg-white text-gray-900 shadow-xl">
-            <div className="flex items-center justify-between border-b px-4 py-2 text-sm">
-              <span>HTML 原型工作台 · {activePage.name}</span>
-              <button className="rounded px-2 py-1" onClick={() => setHtmlStudioOpen(false)}>关闭</button>
-            </div>
-            <div className="min-h-0 flex-1">
-              <HtmlStudioHost pageId={activePage.id} onImported={() => void loadPageState(activeProjectId, activePage.id)} />
-            </div>
-          </div>
-        </div>
-      )}
-
-      <PromptConfigModal
-        open={promptModalOpen}
-        status={byokStatus}
-        onClose={() => setPromptModalOpen(false)}
-        onUpdated={(next) => setByokStatus(next)}
-        onOpenByokModal={() => setByokModalOpen(true)}
-        onToast={toast}
-      />
-
-      <ImportHtmlModal
-        open={importModalOpen}
-        project={activeProject}
+      <AppModalsHost
+        modals={modals}
+        workspace={workspace}
+        designs={designs}
+        toasts={toasts}
+        toast={toast}
+        activeProject={activeProject}
+        activeProjectId={activeProjectId}
         activePage={activePage}
-        onClose={() => setImportModalOpen(false)}
-        onImported={handleImportedHtml}
+        effectivePageId={effectivePageId}
+        attachedElements={attachedElements}
+        sharedElements={sharedElements}
+        refreshSharedElements={refreshSharedElements}
+        setPromptDraft={setPromptDraft}
+        byokStatus={byokStatus}
+        setByokStatus={setByokStatus}
+        versions={versions}
+        selectedVersion={selectedVersion}
+        pageControls={pageControls}
+        previewHtml={previewHtml}
+        loadPageState={loadPageState}
+        handleImportedHtml={handleImportedHtml}
       />
-
-      {/* Toast Stack */}
-      <div className="fixed bottom-5 right-5 z-[60] flex flex-col gap-2 pointer-events-none">
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className={`px-4 py-2.5 rounded-lg text-xs shadow-lg pointer-events-auto ${
-              t.tone === 'success'
-                ? 'pf-pill-success'
-                : t.tone === 'error'
-                  ? 'pf-pill-danger'
-                  : 'pf-popover'
-            }`}
-          >
-            {t.message}
-          </div>
-        ))}
-      </div>
     </div>
   )
 }

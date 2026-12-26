@@ -1,6 +1,5 @@
 """Re-review a bounded MasterGo refinement through the configured visual gateway."""
 import asyncio
-from pathlib import Path
 import numpy as np
 import cv2
 

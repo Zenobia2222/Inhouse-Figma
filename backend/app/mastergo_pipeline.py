@@ -24,7 +24,6 @@ from app.database import async_session_factory
 from app.mastergo_mcp import (
     MasterGoError,
     MasterGoMCPClient,
-    MasterGoMCPError,
     get_mastergo_import_semaphore,
 )
 from app.models import MasterGoBundle, utcnow
@@ -1229,7 +1228,7 @@ class MasterGoImportManager:
                     )
                 )
                 await db.commit()
-        except Exception as exc:
+        except Exception:
             cleanup_mastergo_bundle_dir(user_ldap, project_id, bundle_id)
             logger.exception("MasterGo bundle unexpected error: bundle_id=%s", bundle_id)
             async with async_session_factory() as db:

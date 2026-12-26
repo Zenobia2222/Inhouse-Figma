@@ -2,24 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import sys
-import tempfile
 from pathlib import Path
 
 import httpx
 import pytest
-
-_RUNTIME = Path(tempfile.mkdtemp(prefix="html_routes_"))
-os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{(_RUNTIME / 'test.db').as_posix()}"
-os.environ["STORAGE_WORK_DIR"] = str((_RUNTIME / "work").resolve())
-os.environ["STORAGE_NAS_DIR"] = str((_RUNTIME / "nas").resolve())
-os.environ["CC_HOME_ROOT"] = str((_RUNTIME / "cc_home").resolve())
-os.environ["AUTH_LDAP_ENABLED"] = "false"
-os.environ["LDAP_MODE"] = "mock"
-os.environ["REQUIRE_BYOK"] = "true"
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.database import init_db  # noqa: E402
 from app.main import app  # noqa: E402

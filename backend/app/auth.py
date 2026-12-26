@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import jwt
-from fastapi import Cookie, Depends, Header, HTTPException, Response, status
+from fastapi import Cookie, Header, HTTPException, Response, status
 
 from app.config import settings
 from app.schemas import UserInfo

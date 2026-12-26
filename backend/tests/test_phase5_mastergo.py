@@ -57,7 +57,6 @@ from app.runners.cc_cli import _build_cc_prompt
 from app.storage import (
     atomic_write_bytes,
     get_nas_deconstruct_asset_path,
-    get_nas_deconstruct_dir,
     get_project_workdir,
     prepare_run_element_snapshot,
 )

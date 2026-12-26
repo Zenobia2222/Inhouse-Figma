@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import asyncio
 import io
-import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,7 +12,7 @@ from app.config import settings
 from app.main import app
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
 from app.runners.cc_cli import _build_cc_prompt
-from app.storage import archive_nas_version_snapshot, get_project_workdir, sync_baseline_to_workdir
+from app.storage import get_project_workdir, sync_baseline_to_workdir
 
 
 def _login(client: TestClient, username: str = "zhangsan", password: str = "123456") -> None:

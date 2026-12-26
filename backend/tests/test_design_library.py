@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
-import json
 import os
 import sys
 import uuid
@@ -14,22 +13,14 @@ import httpx
 import pytest
 import pytest_asyncio
 from PIL import Image
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-TEST_ROOT = Path(__file__).resolve().parent / ".pytest_runtime"
-os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{(TEST_ROOT / 'test.db').as_posix()}")
-os.environ.setdefault("STORAGE_WORK_DIR", str((TEST_ROOT / "work").resolve()))
-os.environ.setdefault("STORAGE_NAS_DIR", str((TEST_ROOT / "nas").resolve()))
-os.environ.setdefault("CC_HOME_ROOT", str((TEST_ROOT / "cc_home").resolve()))
-os.environ.setdefault("AUTH_LDAP_ENABLED", "false")
-os.environ.setdefault("LDAP_MODE", "mock")
-os.environ.setdefault("REQUIRE_BYOK", "true")
+TEST_ROOT = Path(os.environ["STORAGE_WORK_DIR"]).parent
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import app.main as main_mod
+import app.routers.deconstruct as deconstruct_mod
 import app.run_manager as run_manager_mod
 from app.crypto import encrypt_api_key, mask_api_key
 from app.database import async_session_factory, init_db
@@ -39,7 +30,6 @@ from app.models import (
     DesignAssetVersion,
     DesignLibraryFolder,
     DesignLibraryProject,
-    ProjectPage,
     Run,
     UserSetting,
 )
@@ -47,9 +37,7 @@ from app.runners.base import AgentRunContext
 from app.runners.cc_cli import _build_cc_prompt, _is_branch_integration_ctx
 from app.storage import (
     MAX_DESIGN_UPLOAD_BYTES,
-    get_nas_deconstruct_asset_path,
     get_nas_design_image_path,
-    get_project_workdir,
     prepare_run_element_snapshot,
     resolve_project_asset_image_path_and_ext,
     resolve_reference_design_path,
@@ -352,7 +340,7 @@ async def test_deconstruct_extract_and_crop_from_shared_library(monkeypatch: pyt
                 [],
             )
 
-        monkeypatch.setattr(main_mod, "extract_components_via_vision", _fake_extract)
+        monkeypatch.setattr(deconstruct_mod, "extract_components_via_vision", _fake_extract)
 
         ext_resp = await client.post(
             f"/api/projects/{pid}/deconstruct/extract",

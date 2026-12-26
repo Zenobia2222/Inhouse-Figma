@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import sqlite3
 import sys
@@ -32,7 +31,7 @@ from app.commit_suggester import (
 from app.crypto import encrypt_api_key, mask_api_key
 from app.database import async_session_factory, create_engine_from_url, init_db
 from app.main import app
-from app.models import ProjectVersion, UserSetting
+from app.models import UserSetting
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
 
 SAMPLE_HTML = (
@@ -203,7 +202,7 @@ async def test_redesign_v1_resets_commit_message_and_refreshes_suggestion() -> N
     client = await _login_client("zhangsan")
     try:
         proj = (await client.post("/api/projects", json={"name": "Redesign Commit Reset"})).json()
-        pid = proj["id"]
+        _pid = proj["id"]
         pg = next(p for p in proj["pages"] if p["page_type"] == "screen")
 
         # Import V1 and set a formal commit_message
