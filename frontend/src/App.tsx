@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Loader2 } from 'lucide-react'
 import { api, ApiError, subscribeRunStream } from './api'
@@ -146,7 +146,7 @@ export default function App() {
   })
   const {
     referenceDesigns, setReferenceDesigns, genMode, setGenMode, uploadingTempRefCount,
-    setUploadingTempRefCount, pageSessionRef, canAttachDesign, updateSharedSelection,
+    setUploadingTempRefCount, pageSession, canAttachDesign, updateSharedSelection,
     activeMasterGoBundle, setActiveMasterGoBundle, recoverableMasterGoBundle, setRecoverableMasterGoBundle,
     bindMasterGoBundle, handleGenModeChange, handleRemoveReferenceDesign, handleUploadTempReference,
     handleSaveTempToLibrary, handleToggleSelectDesign, handleRemovePrivateAsset, handleClearReferenceImage,
@@ -333,12 +333,17 @@ export default function App() {
   const attachToRunStream = useCallback(
     (pageId: string, runId: string, afterSeq: number) => {
       const requestId = pageRequest.current
+      const token = pageSession.current()
+      const isCurrent = () => pageSession.isCurrent(token) && requestId === pageRequest.current
       sseUnsubRef.current?.()
       setSseState('connected')
 
       sseUnsubRef.current = subscribeRunStream(runId, afterSeq, {
-        onConnectionChange: (st) => setSseState(st),
+        onConnectionChange: (st) => {
+          if (isCurrent()) setSseState(st)
+        },
         onTrace: (ev) => {
+          if (!isCurrent()) return
           setRuns((prev) =>
             prev.map((r) => {
               if (r.id !== runId) return r
@@ -348,6 +353,7 @@ export default function App() {
           )
         },
         onDone: async (donePayload) => {
+          if (!isCurrent()) return
           setSseState('idle')
           setRuns((prev) =>
             prev.map((r) =>
@@ -368,7 +374,7 @@ export default function App() {
               api.listProjects(),
               api.listPageVersions(pageId),
             ])
-            if (requestId !== pageRequest.current) return
+            if (!isCurrent()) return
             setProjects(freshProjects)
             setVersions(
               freshVersions.map((v) => {
@@ -386,6 +392,7 @@ export default function App() {
               setRecoverableMasterGoBundle(null)
               setSelectedVersion(donePayload.result_version)
               await loadVersionPreview(pageId, donePayload.result_version)
+              if (!isCurrent()) return
               toast(`已生成并落盘新版本 V${donePayload.result_version}`, 'success')
             } else {
               const targetPg = freshProjects
@@ -395,7 +402,7 @@ export default function App() {
                 api
                   .getLatestPageMasterGoBundle(pageId)
                   .then((latestBundle) => {
-                    if (latestBundle && latestBundle.state === 'READY') {
+                    if (isCurrent() && latestBundle && latestBundle.state === 'READY') {
                       setRecoverableMasterGoBundle(latestBundle)
                     }
                   })
@@ -415,7 +422,7 @@ export default function App() {
         },
       })
     },
-    [loadVersionPreview, toast, setRecoverableMasterGoBundle],
+    [pageSession, loadVersionPreview, toast, setRecoverableMasterGoBundle],
   )
 
   // 5. Load active page state & auto-resume running SSE
@@ -484,8 +491,13 @@ export default function App() {
     [attachToRunStream, loadVersionPreview, toast],
   )
 
+  useLayoutEffect(() => () => {
+    pageSession.advance()
+    previewRequest.current++
+    pageRequest.current++
+  }, [activeProjectId, effectivePageId, pageSession])
+
   useEffect(() => {
-    pageSessionRef.current += 1
     setGenMode('revise')
     setUploadingTempRefCount(0)
     setViewport(readStoredPageViewport(effectivePageId))
@@ -504,7 +516,7 @@ export default function App() {
     setActiveMasterGoBundle(null)
     setRecoverableMasterGoBundle(null)
   }, [
-    activeProjectId, effectivePageId, pageSessionRef, readStoredPageViewport, setGenMode,
+    activeProjectId, effectivePageId, readStoredPageViewport, setGenMode,
     setUploadingTempRefCount, setSfsTargets, setHtmlStudioOpen, setReferenceDesigns,
     setDeconstructInitialRef, setDesignLibraryUploadFile, setActiveMasterGoBundle, setRecoverableMasterGoBundle,
   ])
@@ -702,6 +714,21 @@ export default function App() {
   const hasExistingPageVersion = Boolean(activePage ? activePage.current_version > 0 : activeProject && activeProject.current_version > 0)
   const isFullPageBuild = !hasExistingPageVersion || genMode === 'redesign' || effectiveBaseVer === 0
 
+  const markRunStarted = (projectId: string, pageId: string, runId: string, clearRevertNote = false) => {
+    const running = { is_running: true, active_run_id: runId }
+    setProjects((prev) =>
+      prev.map((project) => project.id !== projectId ? project : {
+        ...project,
+        ...running,
+        pages: project.pages.map((page) => page.id !== pageId ? page : {
+          ...page,
+          ...running,
+          ...(clearRevertNote && { pending_revert_note: null }),
+        }),
+      }),
+    )
+  }
+
   const handleSubmitPrompt = async (
     prompt: string,
     elementIds: string[],
@@ -716,6 +743,9 @@ export default function App() {
     },
   ) => {
     if (!activeProjectId || !activePage) return
+    const token = pageSession.current()
+    const projectId = activeProjectId
+    const pageId = activePage.id
     try {
       const isFlow = activePage.page_type === 'flow'
       const baseVer = overrides?.baseVersion ?? selectedVersion ?? activePage.baseline_version ?? 0
@@ -759,7 +789,7 @@ export default function App() {
         : []
       const hasExplicitAssets =
         isMasterGo || Boolean(overrides?.skipAutoMatch) || elementIds.length > 0 || effectivePrivate.length > 0
-      const newRun = await api.createPageRun(activePage.id, prompt, isMasterGo ? [] : elementIds, {
+      const newRun = await api.createPageRun(pageId, prompt, isMasterGo ? [] : elementIds, {
         mode: isMasterGo ? 'create' : mode,
         viewport_width: runViewport.width,
         viewport_height: runViewport.height,
@@ -786,6 +816,8 @@ export default function App() {
         target_components: isMasterGo ? [] : selectedCanvasTargets,
         mastergo_bundle_id: isMasterGo ? activeMasterGoBundle!.id : null,
       })
+      markRunStarted(projectId, pageId, newRun.id, true)
+      if (!pageSession.isCurrent(token)) return
       const runForDisplay =
         !isFlow &&
         !isMasterGo &&
@@ -829,24 +861,9 @@ export default function App() {
       setReferenceDesigns([])
       if (isFlow) setSelectedSourcePageIds([])
       setRuns((prev) => [...prev, runForDisplay])
-      setProjects((prev) =>
-        prev.map((p) =>
-          p.id === activeProjectId
-            ? {
-                ...p,
-                is_running: true,
-                active_run_id: newRun.id,
-                pages: p.pages.map((pg) =>
-                  pg.id === activePage.id
-                    ? { ...pg, is_running: true, active_run_id: newRun.id, pending_revert_note: null }
-                    : pg,
-                ),
-              }
-            : p,
-        ),
-      )
-      attachToRunStream(activePage.id, newRun.id, 0)
+      attachToRunStream(pageId, newRun.id, 0)
     } catch (err) {
+      if (!pageSession.isCurrent(token)) return
       if (err instanceof ApiError && err.status === 400 && err.message.includes('API_KEY_REQUIRED')) {
         toast('请先配置您的个人 API Key 后再生成', 'error')
         setByokModalOpen(true)
@@ -913,25 +930,17 @@ export default function App() {
 
   const handleRetryRun = async (run: RunItem) => {
     if (!activeProjectId || !effectivePageId) return
+    const token = pageSession.current()
+    const projectId = activeProjectId
+    const pageId = effectivePageId
     try {
       const newRun = await api.retryRun(run.id)
+      markRunStarted(projectId, pageId, newRun.id)
+      if (!pageSession.isCurrent(token)) return
       setRuns((prev) => [...prev, newRun])
-      setProjects((prev) =>
-        prev.map((p) =>
-          p.id === activeProjectId
-            ? {
-                ...p,
-                is_running: true,
-                active_run_id: newRun.id,
-                pages: p.pages.map((pg) =>
-                  pg.id === effectivePageId ? { ...pg, is_running: true, active_run_id: newRun.id } : pg,
-                ),
-              }
-            : p,
-        ),
-      )
-      attachToRunStream(effectivePageId, newRun.id, 0)
+      attachToRunStream(pageId, newRun.id, 0)
     } catch (err) {
+      if (!pageSession.isCurrent(token)) return
       if (err instanceof ApiError && err.status === 400 && err.message.includes('API_KEY_REQUIRED')) {
         toast('请先配置您的个人 API Key 后再生成', 'error')
         setByokModalOpen(true)
@@ -943,26 +952,18 @@ export default function App() {
 
   const handleExcludeElementAndRetry = async (runId: string, elementId: string) => {
     if (!activeProjectId || !effectivePageId) return
+    const token = pageSession.current()
+    const projectId = activeProjectId
+    const pageId = effectivePageId
     try {
       const newRun = await api.retryRun(runId, [elementId])
+      markRunStarted(projectId, pageId, newRun.id)
+      if (!pageSession.isCurrent(token)) return
       setRuns((prev) => [...prev, newRun])
-      setProjects((prev) =>
-        prev.map((p) =>
-          p.id === activeProjectId
-            ? {
-                ...p,
-                is_running: true,
-                active_run_id: newRun.id,
-                pages: p.pages.map((pg) =>
-                  pg.id === effectivePageId ? { ...pg, is_running: true, active_run_id: newRun.id } : pg,
-                ),
-              }
-            : p,
-        ),
-      )
       toast('已剔除该图元，正在基于原基线重新生成...', 'info')
-      attachToRunStream(effectivePageId, newRun.id, 0)
+      attachToRunStream(pageId, newRun.id, 0)
     } catch (err) {
+      if (!pageSession.isCurrent(token)) return
       toast(err instanceof Error ? err.message : '剔除重跑失败', 'error')
     }
   }
