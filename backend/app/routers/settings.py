@@ -13,7 +13,7 @@ from app.database import get_db
 from app.deconstruct import _DC_CONTRACT_PROMPT, DEFAULT_DC_GUIDANCE_PROMPT
 from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness
 from app.models import UserSetting, utcnow
-from app.routers.serializers import _as_utc
+from app.routers.serializers import as_utc
 from app.runners.cc_cli import _GEN_SECURITY_CONTRACT, _default_gen_rules_prompt
 from app.runners.codex_cli import CODEX_FROZEN_PROMPT_CONTRACT
 from app.sanitizer import sanitize_text
@@ -26,15 +26,15 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 # US-11: Per-User BYOK Encrypted API Key & Read-Only Runtime Config
 # ---------------------------------------------------------------------------
-def _effective_locked_model() -> str:
+def effective_locked_model() -> str:
     return (settings.locked_model_id or "claude-sonnet-4-6").strip()
 
 
-def _resolve_gateway(row: Optional[UserSetting]) -> str:
+def resolve_gateway(row: Optional[UserSetting]) -> str:
     return clean_gateway_url(row.gateway_base_url if row else None) or settings.llm_gateway_base_url
 
 
-def _decrypt_main_key(row: Optional[UserSetting]) -> str:
+def decrypt_main_key(row: Optional[UserSetting]) -> str:
     if row:
         try:
             return decrypt_api_key(row.api_key_encrypted)
@@ -45,7 +45,7 @@ def _decrypt_main_key(row: Optional[UserSetting]) -> str:
 
 def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
     harness = parse_harness(row.harness_json if row else None)
-    eff_model = (row.preferred_model if row and row.preferred_model else None) or _effective_locked_model()
+    eff_model = (row.preferred_model if row and row.preferred_model else None) or effective_locked_model()
     eff_dc = (
         (row.deconstruct_model if row and row.deconstruct_model else None)
         or (settings.deconstruct_model_id or "").strip()
@@ -60,7 +60,7 @@ def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
         preferred_model=row.preferred_model if row else None,
         deconstruct_model=eff_dc,
         gateway_base_url=row.gateway_base_url if row else None,
-        effective_gateway_base_url=_resolve_gateway(row),
+        effective_gateway_base_url=resolve_gateway(row),
         deconstruct_key_masked=row.deconstruct_api_key_masked if row else None,
         mastergo_token_configured=bool(row and row.mastergo_token_encrypted),
         mastergo_token_masked=row.mastergo_token_masked if row else None,
@@ -73,7 +73,7 @@ def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
         sfs_default_rules_prompt=SFS_DEFAULT_RULES_PROMPT,
         sfs_contract_prompt=SFS_FROZEN_CONTRACT,
         engine_type=engine_type,
-        updated_at=_as_utc(row.updated_at) if row else None,
+        updated_at=as_utc(row.updated_at) if row else None,
     )
 
 

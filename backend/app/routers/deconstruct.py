@@ -19,7 +19,6 @@ from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import design_library_routes
 from app.auth import get_current_user
 from app.config import settings
 from app.crypto import decrypt_api_key
@@ -35,9 +34,9 @@ from app.models import (
     UserSetting,
     utcnow,
 )
-from app.routers.deps import _require_owned_project
+from app.routers.deps import require_owned_project
 from app.routers.serializers import (
-    _serialize_element,
+    serialize_element,
 )
 from app.schemas import (
     CroppedAssetOut,
@@ -52,6 +51,7 @@ from app.schemas import (
     ElementOut,
     UserInfo,
 )
+from app.services.design_library_service import read_design_upload
 from app.storage import (
     atomic_write_bytes,
     atomic_write_text,
@@ -81,7 +81,7 @@ async def finalize_deconstruct_element_kinds(
     - If it already has a non-null `element_kind`, NEVER overwrite the shared library row;
       only persist the per-project override so the current page rebuild honors the user's choice.
     """
-    await _require_owned_project(db, project_id, user)
+    await require_owned_project(db, project_id, user)
     overrides: dict[str, str] = {}
     finalized_ids: list[str] = []
     if body.items:
@@ -120,8 +120,8 @@ async def upload_deconstruct_image(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _require_owned_project(db, project_id, user)
-    raw = await design_library_routes.read_design_upload(file)
+    await require_owned_project(db, project_id, user)
+    raw = await read_design_upload(file)
     try:
         png_bytes, img = await asyncio.to_thread(normalize_design_png, raw, deconstruct=True)
         width, height = img.size
@@ -179,7 +179,7 @@ async def get_deconstruct_asset(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _require_owned_project(db, project_id, user)
+    await require_owned_project(db, project_id, user)
     try:
         path = get_nas_deconstruct_asset_path(user.ldap_username, project_id, kind, image_hash)
     except ValueError:
@@ -200,7 +200,7 @@ async def extract_deconstruct_components(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _require_owned_project(db, project_id, user)
+    await require_owned_project(db, project_id, user)
     try:
         source_path = resolve_reference_design_path(user.ldap_username, project_id, body.source_hash)
     except ValueError as exc:
@@ -294,7 +294,7 @@ async def crop_deconstruct_regions(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _require_owned_project(db, project_id, user)
+    await require_owned_project(db, project_id, user)
     try:
         source_path = resolve_reference_design_path(user.ldap_username, project_id, body.source_hash)
         crops_raw = crop_design_regions(source_path, body.items, user.ldap_username, project_id)
@@ -316,7 +316,7 @@ async def promote_deconstruct_crop_to_shared(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _require_owned_project(db, project_id, user)
+    await require_owned_project(db, project_id, user)
     try:
         crop_path = get_nas_deconstruct_asset_path(user.ldap_username, project_id, "crops", body.crop_hash)
         shared_path = get_nas_element_image_path(body.crop_hash)
@@ -361,4 +361,4 @@ async def promote_deconstruct_crop_to_shared(
     db.add(el)
     await db.commit()
     await db.refresh(el)
-    return _serialize_element(el, user.ldap_username)
+    return serialize_element(el, user.ldap_username)

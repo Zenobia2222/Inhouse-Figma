@@ -13,10 +13,10 @@ from app.deconstruct import (
     normalize_design_image,
 )
 from app.models import ProjectDesign
-from app.routers.deps import _require_owned_page, _require_owned_project
-from app.routers.projects import _get_default_screen_page
+from app.routers.deps import require_owned_page, require_owned_project
+from app.routers.projects import get_default_screen_page
 from app.routers.serializers import (
-    _serialize_project_design,
+    serialize_project_design,
 )
 from app.schemas import (
     ProjectDesignOut,
@@ -38,13 +38,13 @@ async def list_project_designs(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _require_owned_project(db, project_id, user)
+    await require_owned_project(db, project_id, user)
     res = await db.execute(
         select(ProjectDesign)
         .where(ProjectDesign.project_id == project_id)
         .order_by(ProjectDesign.sort_order.asc(), ProjectDesign.created_at.asc())
     )
-    return [_serialize_project_design(d) for d in res.scalars().all()]
+    return [serialize_project_design(d) for d in res.scalars().all()]
 
 
 @project_router.post("/api/projects/{project_id}/designs", response_model=list[ProjectDesignOut], status_code=status.HTTP_201_CREATED)
@@ -54,8 +54,8 @@ async def upload_project_designs(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await _require_owned_project(db, project_id, user)
-    default_page = await _get_default_screen_page(db, project)
+    project = await require_owned_project(db, project_id, user)
+    default_page = await get_default_screen_page(db, project)
     if not files:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请至少上传一张设计稿图片")
     if len(files) > 20:
@@ -102,7 +102,7 @@ async def upload_project_designs(
     await db.commit()
     for row in created:
         await db.refresh(row)
-    return [_serialize_project_design(d) for d in created]
+    return [serialize_project_design(d) for d in created]
 
 
 @project_router.get("/api/projects/{project_id}/designs/{design_id}/image")
@@ -112,7 +112,7 @@ async def get_project_design_image(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _require_owned_project(db, project_id, user)
+    await require_owned_project(db, project_id, user)
     design = await db.get(ProjectDesign, design_id)
     if not design or design.project_id != project_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿不存在")
@@ -134,14 +134,14 @@ async def rename_project_design(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _require_owned_project(db, project_id, user)
+    await require_owned_project(db, project_id, user)
     design = await db.get(ProjectDesign, design_id)
     if not design or design.project_id != project_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿不存在")
     design.name = body.name.strip()
     await db.commit()
     await db.refresh(design)
-    return _serialize_project_design(design)
+    return serialize_project_design(design)
 
 
 @project_router.delete("/api/projects/{project_id}/designs/{design_id}")
@@ -151,7 +151,7 @@ async def delete_project_design(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _require_owned_project(db, project_id, user)
+    await require_owned_project(db, project_id, user)
     design = await db.get(ProjectDesign, design_id)
     if not design or design.project_id != project_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿不存在")
@@ -166,13 +166,13 @@ async def list_page_designs(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    _, pg = await _require_owned_page(db, page_id, user)
+    _, pg = await require_owned_page(db, page_id, user)
     res = await db.execute(
         select(ProjectDesign)
         .where(ProjectDesign.page_id == pg.id)
         .order_by(ProjectDesign.sort_order.asc(), ProjectDesign.created_at.asc())
     )
-    return [_serialize_project_design(d) for d in res.scalars().all()]
+    return [serialize_project_design(d) for d in res.scalars().all()]
 
 
 @page_router.post("/api/pages/{page_id}/designs", response_model=list[ProjectDesignOut], status_code=status.HTTP_201_CREATED)
@@ -182,7 +182,7 @@ async def upload_page_designs(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj, pg = await _require_owned_page(db, page_id, user)
+    proj, pg = await require_owned_page(db, page_id, user)
     if not files:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请至少上传一张设计稿图片")
     if len(files) > 20:
@@ -229,7 +229,7 @@ async def upload_page_designs(
     await db.commit()
     for row in created:
         await db.refresh(row)
-    return [_serialize_project_design(d) for d in created]
+    return [serialize_project_design(d) for d in created]
 
 
 @page_router.get("/api/pages/{page_id}/designs/{design_id}/image")
@@ -239,7 +239,7 @@ async def get_page_design_image(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj, pg = await _require_owned_page(db, page_id, user)
+    proj, pg = await require_owned_page(db, page_id, user)
     design = await db.get(ProjectDesign, design_id)
     if not design or design.page_id != pg.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿不存在")
@@ -261,14 +261,14 @@ async def rename_page_design(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    _, pg = await _require_owned_page(db, page_id, user)
+    _, pg = await require_owned_page(db, page_id, user)
     design = await db.get(ProjectDesign, design_id)
     if not design or design.page_id != pg.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿不存在")
     design.name = body.name.strip()
     await db.commit()
     await db.refresh(design)
-    return _serialize_project_design(design)
+    return serialize_project_design(design)
 
 
 @page_router.delete("/api/pages/{page_id}/designs/{design_id}")
@@ -278,7 +278,7 @@ async def delete_page_design(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    _, pg = await _require_owned_page(db, page_id, user)
+    _, pg = await require_owned_page(db, page_id, user)
     design = await db.get(ProjectDesign, design_id)
     if not design or design.page_id != pg.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿不存在")

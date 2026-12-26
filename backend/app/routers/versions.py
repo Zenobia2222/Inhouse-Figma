@@ -14,12 +14,12 @@ from app.auth import get_current_user
 from app.commit_suggester import suggest_for_html_import, suggest_for_visual_patch
 from app.database import get_db
 from app.models import Project, ProjectPage, ProjectVersion, utcnow
-from app.routers.deps import _require_owned_page, _require_owned_project
-from app.routers.projects import _ensure_project_pages, _get_default_screen_page
+from app.routers.deps import require_owned_page, require_owned_project
+from app.routers.projects import ensure_project_pages, get_default_screen_page
 from app.routers.serializers import (
-    _serialize_page,
-    _serialize_project,
-    _serialize_version,
+    serialize_page,
+    serialize_project,
+    serialize_version,
 )
 from app.schemas import (
     CommitMessageUpdate,
@@ -118,8 +118,8 @@ async def import_existing_html(
     await db.refresh(ver_row)
 
     return ImportHtmlOut(
-        project=_serialize_project(proj),
-        version=_serialize_version(ver_row, validation.referenced_hashes),
+        project=serialize_project(proj),
+        version=serialize_version(ver_row, validation.referenced_hashes),
         warnings=validation.warnings,
     )
 
@@ -142,7 +142,7 @@ async def list_versions(
         .where(ProjectVersion.project_id == project_id)
         .order_by(ProjectVersion.version_num.desc())
     )
-    return [_serialize_version(v) for v in res.scalars().all()]
+    return [serialize_version(v) for v in res.scalars().all()]
 
 
 @project_router.patch("/api/projects/{project_id}/versions/{version_num}/commit-message", response_model=ProjectVersionOut)
@@ -153,8 +153,8 @@ async def update_project_version_commit_message(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await _require_owned_project(db, project_id, user)
-    default_page = await _get_default_screen_page(db, proj)
+    proj = await require_owned_project(db, project_id, user)
+    default_page = await get_default_screen_page(db, proj)
     res = await db.execute(
         select(ProjectVersion).where(
             ProjectVersion.project_id == proj.id,
@@ -177,7 +177,7 @@ async def update_project_version_commit_message(
     ver.commit_message = body.commit_message
     await db.commit()
     await db.refresh(ver)
-    return _serialize_version(ver)
+    return serialize_version(ver)
 
 
 @project_router.get("/api/projects/{project_id}/versions/{version_num}/preview", response_class=HTMLResponse)
@@ -334,8 +334,8 @@ async def apply_version_visual_patch(
     await db.refresh(ver_row)
 
     return ImportHtmlOut(
-        project=_serialize_project(proj),
-        version=_serialize_version(ver_row, validation.referenced_hashes),
+        project=serialize_project(proj),
+        version=serialize_version(ver_row, validation.referenced_hashes),
         warnings=validation.warnings,
     )
 
@@ -386,7 +386,7 @@ async def set_project_baseline(
     proj.updated_at = utcnow()
     await db.commit()
     await db.refresh(proj)
-    return _serialize_project(proj)
+    return serialize_project(proj)
 
 
 @project_router.get("/api/projects/{project_id}/versions/{version_num}/export")
@@ -438,7 +438,7 @@ async def import_page_html(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj, pg = await _require_owned_page(db, page_id, user)
+    proj, pg = await require_owned_page(db, page_id, user)
     if pg.is_running:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -487,11 +487,11 @@ async def import_page_html(
     await db.refresh(pg)
     await db.refresh(proj)
     await db.refresh(ver_row)
-    pages = await _ensure_project_pages(db, proj)
+    pages = await ensure_project_pages(db, proj)
     return ImportHtmlOut(
-        project=_serialize_project(proj, pages),
-        page=_serialize_page(pg),
-        version=_serialize_version(ver_row, validation.referenced_hashes),
+        project=serialize_project(proj, pages),
+        page=serialize_page(pg),
+        version=serialize_version(ver_row, validation.referenced_hashes),
         warnings=validation.warnings,
     )
 
@@ -502,13 +502,13 @@ async def list_page_versions(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    _, pg = await _require_owned_page(db, page_id, user)
+    _, pg = await require_owned_page(db, page_id, user)
     res = await db.execute(
         select(ProjectVersion)
         .where(ProjectVersion.page_id == pg.id)
         .order_by(ProjectVersion.version_num.desc())
     )
-    return [_serialize_version(v) for v in res.scalars().all()]
+    return [serialize_version(v) for v in res.scalars().all()]
 
 
 @page_router.patch("/api/pages/{page_id}/versions/{version_num}/commit-message", response_model=ProjectVersionOut)
@@ -519,7 +519,7 @@ async def update_page_version_commit_message(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    _, pg = await _require_owned_page(db, page_id, user)
+    _, pg = await require_owned_page(db, page_id, user)
     res = await db.execute(
         select(ProjectVersion).where(
             ProjectVersion.page_id == pg.id,
@@ -532,7 +532,7 @@ async def update_page_version_commit_message(
     ver.commit_message = body.commit_message
     await db.commit()
     await db.refresh(ver)
-    return _serialize_version(ver)
+    return serialize_version(ver)
 
 
 @page_router.get("/api/pages/{page_id}/versions/{version_num}/preview", response_class=HTMLResponse)
@@ -542,7 +542,7 @@ async def preview_page_version(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj, pg = await _require_owned_page(db, page_id, user)
+    proj, pg = await require_owned_page(db, page_id, user)
     res = await db.execute(
         select(ProjectVersion).where(
             ProjectVersion.page_id == pg.id,
@@ -575,7 +575,7 @@ async def apply_page_version_visual_patch(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj, pg = await _require_owned_page(db, page_id, user)
+    proj, pg = await require_owned_page(db, page_id, user)
     if pg.is_running:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -669,11 +669,11 @@ async def apply_page_version_visual_patch(
     await db.refresh(pg)
     await db.refresh(proj)
     await db.refresh(ver_row)
-    pages = await _ensure_project_pages(db, proj)
+    pages = await ensure_project_pages(db, proj)
     return ImportHtmlOut(
-        project=_serialize_project(proj, pages),
-        page=_serialize_page(pg),
-        version=_serialize_version(ver_row, validation.referenced_hashes),
+        project=serialize_project(proj, pages),
+        page=serialize_page(pg),
+        version=serialize_version(ver_row, validation.referenced_hashes),
         warnings=validation.warnings,
     )
 
@@ -685,7 +685,7 @@ async def set_page_baseline(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj, pg = await _require_owned_page(db, page_id, user)
+    proj, pg = await require_owned_page(db, page_id, user)
     if pg.is_running:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -712,7 +712,7 @@ async def set_page_baseline(
     pg.updated_at = utcnow()
     await db.commit()
     await db.refresh(pg)
-    return _serialize_page(pg)
+    return serialize_page(pg)
 
 
 @page_router.get("/api/pages/{page_id}/versions/{version_num}/export")
@@ -722,7 +722,7 @@ async def export_page_version_offline(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj, pg = await _require_owned_page(db, page_id, user)
+    proj, pg = await require_owned_page(db, page_id, user)
     res = await db.execute(
         select(ProjectVersion).where(
             ProjectVersion.page_id == pg.id,

@@ -19,10 +19,10 @@ from app.database import get_db
 from app.models import (
     ProjectPage,
 )
-from app.routers.deps import _require_owned_page, _require_owned_project
-from app.routers.projects import _get_default_screen_page
+from app.routers.deps import require_owned_page, require_owned_project
+from app.routers.projects import get_default_screen_page
 from app.routers.serializers import (
-    _serialize_sfs_run,
+    serialize_sfs_run,
 )
 from app.schemas import (
     SfsRunCreate,
@@ -48,8 +48,8 @@ async def create_sfs_run(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await _require_owned_project(db, project_id, user)
-    page = await _get_default_screen_page(db, project)
+    project = await require_owned_project(db, project_id, user)
+    page = await get_default_screen_page(db, project)
     return await _start_sfs_run(request, db, user, page)
 
 
@@ -84,7 +84,7 @@ async def _start_sfs_run(request: Request, db: AsyncSession, user: UserInfo, pag
         targets=[item.model_dump() for item in body.targets],
         skill_override=body.skill_override,
     )
-    return _serialize_sfs_run(run)
+    return serialize_sfs_run(run)
 
 
 @router.get("/api/sfs-runs/{run_id}", response_model=SfsRunOut)
@@ -94,7 +94,7 @@ async def get_sfs_run(
     db: AsyncSession = Depends(get_db),
 ):
     run = await sfs_manager.get_run(db, user.ldap_username, run_id)
-    return _serialize_sfs_run(run)
+    return serialize_sfs_run(run)
 
 
 # ---------------------------------------------------------------------------
@@ -153,5 +153,5 @@ async def create_page_sfs_run(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    _, page = await _require_owned_page(db, page_id, user)
+    _, page = await require_owned_page(db, page_id, user)
     return await _start_sfs_run(request, db, user, page)

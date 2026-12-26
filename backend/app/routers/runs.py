@@ -24,9 +24,9 @@ from app.models import (
     ProjectPage,
     Run,
 )
-from app.routers.deps import _require_owned_page
+from app.routers.deps import require_owned_page
 from app.routers.serializers import (
-    _serialize_run,
+    serialize_run,
 )
 from app.run_manager import run_manager
 from app.sanitizer import sanitize_text
@@ -89,7 +89,7 @@ async def list_project_runs(
     )
     run_rows = list(res.scalars().all())
     latest_map = await _batch_latest_design_version_map(db, run_rows)
-    return [_serialize_run(r, latest_map) for r in run_rows]
+    return [serialize_run(r, latest_map) for r in run_rows]
 
 
 @create_router.post("/api/projects/{project_id}/runs", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED)
@@ -124,7 +124,7 @@ async def create_run(
         mastergo_bundle_id=body.mastergo_bundle_id,
     )
     res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == run.id))
-    return _serialize_run(res.scalar_one())
+    return serialize_run(res.scalar_one())
 
 
 @create_router.post("/api/runs/{run_id}/retry", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED)
@@ -159,7 +159,7 @@ async def retry_run(
             mastergo_bundle_id=orig_mg_bundle_id,
         )
         res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == new_run.id))
-        return _serialize_run(res.scalar_one())
+        return serialize_run(res.scalar_one())
 
     try:
         orig_ids = json.loads(orig.element_ids or "[]")
@@ -276,7 +276,7 @@ async def retry_run(
         source_page_ids=original_source_page_ids,
     )
     res = await db.execute(select(Run).options(selectinload(Run.events)).where(Run.id == new_run.id))
-    return _serialize_run(res.scalar_one())
+    return serialize_run(res.scalar_one())
 
 
 @router.post("/api/runs/{run_id}/cancel")
@@ -358,7 +358,7 @@ async def list_page_runs(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    _, pg = await _require_owned_page(db, page_id, user)
+    _, pg = await require_owned_page(db, page_id, user)
     res = await db.execute(
         select(Run)
         .options(selectinload(Run.events))
@@ -367,7 +367,7 @@ async def list_page_runs(
     )
     run_rows = list(res.scalars().all())
     latest_map = await _batch_latest_design_version_map(db, run_rows)
-    return [_serialize_run(r, latest_map) for r in run_rows]
+    return [serialize_run(r, latest_map) for r in run_rows]
 
 
 @page_router.post("/api/pages/{page_id}/runs", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED)
@@ -377,7 +377,7 @@ async def create_page_run(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj, pg = await _require_owned_page(db, page_id, user)
+    proj, pg = await require_owned_page(db, page_id, user)
     run = await run_manager.start_run(
         db=db,
         user_ldap=user.ldap_username,
@@ -403,4 +403,4 @@ async def create_page_run(
     res = await db.execute(
         select(Run).options(selectinload(Run.events)).where(Run.id == run.id)
     )
-    return _serialize_run(res.scalar_one())
+    return serialize_run(res.scalar_one())

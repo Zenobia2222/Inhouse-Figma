@@ -66,14 +66,15 @@ class SlowMockRunner(BaseAgentRunner):
         return ctx.session_id or f"sess_{ctx.project_id}"
 
 
+def _clear_test_database():
+    for suffix in ("", "-shm", "-wal", "-journal"):
+        (TEST_ROOT / f"test.db{suffix}").unlink(missing_ok=True)
+
+
 @pytest_asyncio.fixture(scope="module", autouse=True)
 async def setup_test_env():
-    import shutil
-
     await engine.dispose()
-    if TEST_ROOT.exists():
-        shutil.rmtree(TEST_ROOT, ignore_errors=True)
-    TEST_ROOT.mkdir(parents=True, exist_ok=True)
+    _clear_test_database()
     await init_db()
     await run_manager.recover_orphaned_runs()
     async with async_session_factory() as db:
@@ -92,8 +93,7 @@ async def setup_test_env():
         await db.commit()
     yield
     await engine.dispose()
-    shutil.rmtree(TEST_ROOT, ignore_errors=True)
-    TEST_ROOT.mkdir(exist_ok=True)
+    _clear_test_database()
 
 
 async def _login_client(username: str, password: str = "123456") -> httpx.AsyncClient:
