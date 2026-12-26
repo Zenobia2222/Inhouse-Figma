@@ -328,12 +328,14 @@ class SfsManager:
             ))
             if not stored_path:
                 raise HTTPException(status_code=404, detail="当前页面中不存在指定版本")
-            html_path = get_nas_version_html_path(user_ldap, project_id, selected_version, page_id=page.id)
+            try:
+                html_path = get_nas_version_html_path(
+                    user_ldap, project_id, selected_version, page_id=page.id, nas_path=stored_path
+                )
+            except FileNotFoundError:
+                raise HTTPException(status_code=404, detail="当前页面版本的 HTML 产物不存在")
             if not html_path.is_file():
-                legacy = get_nas_version_html_path(user_ldap, project_id, selected_version)
-                if Path(stored_path).resolve() != legacy or not legacy.is_file():
-                    raise HTTPException(status_code=404, detail="当前页面版本的 HTML 产物不存在")
-                html_path = legacy
+                raise HTTPException(status_code=404, detail="当前页面版本的 HTML 产物不存在")
         elif not files:
             raise HTTPException(status_code=400, detail="请上传 HTML 文件或文件夹")
         setting = await db.get(UserSetting, user_ldap)

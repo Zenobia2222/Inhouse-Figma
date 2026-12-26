@@ -1,17 +1,21 @@
 """Serialize page writers and reserve a DB version before accessing NAS."""
 
 import asyncio
+import logging
 import shutil
 from collections.abc import AsyncIterator, Callable
 from contextlib import ExitStack, asynccontextmanager
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
-from sqlalchemy import event, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.database import async_session_factory
 from app.models import ProjectPage, ProjectVersion
 from app.storage import get_nas_project_versions_dir
+
+logger = logging.getLogger(__name__)
 
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
@@ -51,6 +55,7 @@ async def _reserve_version(
                 ProjectVersion.project_id == project_id,
                 ProjectVersion.version_num == 1,
             )
+            .execution_options(populate_existing=True)
             .with_for_update()
         )
         row = result.scalar_one()
@@ -63,6 +68,61 @@ async def _reserve_version(
     return row, page
 
 
+async def _commit_snapshot(
+    db: AsyncSession,
+    row: ProjectVersion,
+    old_path: str,
+    archive_existing: Callable[[str], None] | None,
+    undo: ExitStack,
+) -> None:
+    # Capture before commit can expire the ORM instance. HTML Studio may have
+    # replaced the default index.html with a nested entry during publication.
+    row_id, expected = row.id, row.nas_path
+
+    async def commit_and_verify():
+        published = False
+        try:
+            await db.commit()
+            undo.pop_all()
+            published = True
+        except BaseException:
+            uncommitted = False
+            try:
+                async with async_session_factory() as check:
+                    actual = await check.scalar(
+                        select(ProjectVersion.nas_path).where(ProjectVersion.id == row_id)
+                    )
+                published = actual == expected
+                uncommitted = actual == old_path if archive_existing is not None else actual is None
+            except (Exception, asyncio.CancelledError):
+                logger.exception("Snapshot commit status unknown for %s", row_id)
+            finally:
+                if not uncommitted:
+                    undo.pop_all()
+            raise
+        finally:
+            if published and archive_existing is not None:
+                try:
+                    archive_existing(old_path)
+                except Exception:
+                    logger.exception("Could not archive previous snapshot for %s", row_id)
+
+    # Shield verification too. Repeated cancellation must never let ExitStack
+    # race a running commit or its independent status query.
+    task = asyncio.create_task(commit_and_verify())
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except (Exception, asyncio.CancelledError):
+                continue
+        if not task.cancelled():
+            task.exception()
+        raise
+
+
 @asynccontextmanager
 async def version_write(
     db: AsyncSession,
@@ -70,7 +130,7 @@ async def version_write(
     project_id: str,
     page_id: str | None,
     *,
-    archive_existing: Callable[[], None] | None = None,
+    archive_existing: Callable[[str], None] | None = None,
 ) -> AsyncIterator[tuple[ProjectVersion, ProjectPage | None, ExitStack]]:
     """Reserve a new number or update the sole V1 in place for redesign.
 
@@ -83,32 +143,15 @@ async def version_write(
                 db, project_id, page_id, archive_existing is not None
             )
             root = get_nas_project_versions_dir(user, project_id, page_id)
-            target = root / f"v{row.version_num}"
+            old_path = row.nas_path
+            suffix = f"_r{uuid4().hex}" if archive_existing is not None else ""
+            target = root / f"v{row.version_num}{suffix}"
             row.nas_path = str(target / "index.html")
-            backup = None
             with ExitStack() as undo:
-                if archive_existing is not None and target.exists():
-                    archive_existing()
-                    # Retain the original if even the restore rename fails.
-                    backup = root / f".redesign-{uuid4().hex}"
-                    target.rename(backup)
-                    undo.callback(backup.rename, target)
                 target.mkdir(exist_ok=False)
                 undo.callback(shutil.rmtree, target)
                 yield row, page, undo
-
-                # A wrapper may raise after SQLAlchemy has already committed.
-                # Disarm cleanup as soon as the transaction is durable.
-                def committed(session):
-                    undo.pop_all()
-
-                event.listen(db.sync_session, "after_commit", committed)
-                try:
-                    await db.commit()
-                finally:
-                    event.remove(db.sync_session, "after_commit", committed)
-            if backup is not None:
-                shutil.rmtree(backup, ignore_errors=True)
+                await _commit_snapshot(db, row, old_path, archive_existing, undo)
         except BaseException:
             await db.rollback()
             raise

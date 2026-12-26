@@ -381,19 +381,33 @@ def get_nas_project_versions_dir(
 
 
 def get_nas_version_html_path(
-    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str] = None
+    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str] = None,
+    *, nas_path: Optional[str] = None,
 ) -> Path:
     if version_num < 1:
         raise ValueError("版本号必须 >= 1")
     vdir = get_nas_project_versions_dir(user_ldap, project_id, page_id=page_id)
+    if nas_path:
+        entry = Path(nas_path).resolve()
+        if entry.is_dir():
+            entry = (entry / "index.html").resolve()
+        # A legacy project-level entry must belong to this version too.
+        if entry.is_relative_to(vdir):
+            return entry
+        if page_id:
+            legacy = get_nas_project_versions_dir(user_ldap, project_id) / f"v{version_num}"
+            if entry.is_relative_to(legacy):
+                return entry
+        raise FileNotFoundError("版本快照路径不属于当前页面")
     return _assert_within(vdir, vdir / f"v{version_num}" / "index.html")
 
 
 def read_nas_version_html(
-    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str] = None
+    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str] = None,
+    *, nas_path: Optional[str] = None,
 ) -> str:
-    path = get_nas_version_html_path(user_ldap, project_id, version_num, page_id=page_id)
-    if not path.exists() and page_id:
+    path = get_nas_version_html_path(user_ldap, project_id, version_num, page_id=page_id, nas_path=nas_path)
+    if not nas_path and not path.exists() and page_id:
         legacy = get_nas_version_html_path(user_ldap, project_id, version_num, page_id=None)
         if legacy.exists():
             path = legacy
@@ -403,19 +417,21 @@ def read_nas_version_html(
 
 
 def commit_html_to_nas_version(
-    user_ldap: str, project_id: str, version_num: int, html_content: str, page_id: Optional[str] = None
+    user_ldap: str, project_id: str, version_num: int, html_content: str, page_id: Optional[str] = None,
+    *, nas_path: Optional[str] = None,
 ) -> Path:
     """Atomically write validated HTML into immutable NAS version snapshot."""
-    target = get_nas_version_html_path(user_ldap, project_id, version_num, page_id=page_id)
+    target = get_nas_version_html_path(user_ldap, project_id, version_num, page_id=page_id, nas_path=nas_path)
     atomic_write_text(target, html_content)
     return target
 
 
 def archive_nas_version_snapshot(
-    user_ldap: str, project_id: str, version_num: int, archive_key: str, page_id: Optional[str] = None
+    user_ldap: str, project_id: str, version_num: int, archive_key: str, page_id: Optional[str] = None,
+    *, nas_path: Optional[str] = None,
 ) -> Optional[Path]:
     """Keep a replaced version snapshot in the local backend workspace."""
-    source_dir = get_nas_project_versions_dir(user_ldap, project_id, page_id=page_id) / f"v{version_num}"
+    source_dir = get_nas_version_html_path(user_ldap, project_id, version_num, page_id, nas_path=nas_path).parent
     if not source_dir.exists():
         return None
     archive_root = get_project_workdir(user_ldap, project_id, page_id=page_id) / ".history" / archive_key
@@ -433,12 +449,11 @@ def archive_nas_version_snapshot(
 
 
 def get_nas_version_src_dir(
-    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str] = None
+    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str] = None,
+    *, nas_path: Optional[str] = None,
 ) -> Path:
-    if version_num < 1:
-        raise ValueError("版本号必须 >= 1")
-    vdir = get_nas_project_versions_dir(user_ldap, project_id, page_id=page_id)
-    return _assert_within(vdir, vdir / f"v{version_num}" / "src")
+    entry = get_nas_version_html_path(user_ldap, project_id, version_num, page_id, nas_path=nas_path)
+    return _assert_within(entry.parent, entry.parent / "src")
 
 
 def has_modular_workspace_sources(workdir: Path) -> bool:
@@ -482,10 +497,11 @@ def _copy_tree_filtered(src_root: Path, dst_root: Path) -> None:
 
 
 def commit_workspace_src_to_nas_version(
-    user_ldap: str, project_id: str, version_num: int, workdir: Path, page_id: Optional[str] = None
+    user_ldap: str, project_id: str, version_num: int, workdir: Path, page_id: Optional[str] = None,
+    *, nas_path: Optional[str] = None,
 ) -> Path:
     """Atomically snapshot modular multi-screen source tree to NAS versions/v{N}/src/."""
-    dst = get_nas_version_src_dir(user_ldap, project_id, version_num, page_id=page_id)
+    dst = get_nas_version_src_dir(user_ldap, project_id, version_num, page_id=page_id, nas_path=nas_path)
     dst.parent.mkdir(parents=True, exist_ok=True)
     staging = dst.parent / f".tmp_src_{os.getpid()}_{version_num}"
     if staging.exists():
@@ -498,26 +514,29 @@ def commit_workspace_src_to_nas_version(
 
 
 def _version_source_dir(
-    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str]
+    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str],
+    *, nas_path: Optional[str] = None,
 ) -> Path:
-    src = get_nas_version_src_dir(user_ldap, project_id, version_num, page_id=page_id)
-    if page_id and not (src / "index.html").is_file() and not (src.parent / "index.html").is_file():
+    src = get_nas_version_src_dir(user_ldap, project_id, version_num, page_id=page_id, nas_path=nas_path)
+    if not nas_path and page_id and not (src / "index.html").is_file() and not (src.parent / "index.html").is_file():
         return get_nas_version_src_dir(user_ldap, project_id, version_num, page_id=None)
     return src
 
 
 def copy_nas_version_src(
-    user_ldap: str, project_id: str, from_version: int, to_version: int, page_id: Optional[str] = None
+    user_ldap: str, project_id: str, from_version: int, to_version: int, page_id: Optional[str] = None,
+    *, nas_path: Optional[str] = None,
 ) -> Optional[Path]:
     """Copy versions/v{from}/src/ -> versions/v{to}/src/ if modular sources exist."""
-    src = _version_source_dir(user_ldap, project_id, from_version, page_id)
+    src = _version_source_dir(user_ldap, project_id, from_version, page_id, nas_path=nas_path)
     if not (src.is_dir() and (src / "index.html").is_file()):
         return None
     return commit_workspace_src_to_nas_version(user_ldap, project_id, to_version, src, page_id=page_id)
 
 
 def sync_baseline_to_workdir(
-    user_ldap: str, project_id: str, baseline_version: int, page_id: Optional[str] = None
+    user_ldap: str, project_id: str, baseline_version: int, page_id: Optional[str] = None,
+    *, nas_path: Optional[str] = None,
 ) -> Path:
     """
     Synchronize NAS baseline version into fixed local SSD workdir before running.
@@ -527,20 +546,21 @@ def sync_baseline_to_workdir(
     workdir = get_project_workdir(user_ldap, project_id, page_id=page_id)
     _clear_workdir_sources(workdir)
     if baseline_version > 0:
-        nas_src = _version_source_dir(user_ldap, project_id, baseline_version, page_id)
+        nas_src = _version_source_dir(user_ldap, project_id, baseline_version, page_id, nas_path=nas_path)
         if nas_src.is_dir() and (nas_src / "index.html").is_file():
             _copy_tree_filtered(nas_src, workdir)
         else:
-            nas_html = read_nas_version_html(user_ldap, project_id, baseline_version, page_id=page_id)
+            nas_html = read_nas_version_html(user_ldap, project_id, baseline_version, page_id=page_id, nas_path=nas_path)
             atomic_write_text(workdir / "index.html", nas_html)
     return workdir
 
 
 def restore_workdir_from_version(
-    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str] = None
+    user_ldap: str, project_id: str, version_num: int, page_id: Optional[str] = None,
+    *, nas_path: Optional[str] = None,
 ) -> None:
     """Restore local workdir index.html back to previous good version on error/timeout/revert."""
-    sync_baseline_to_workdir(user_ldap, project_id, version_num, page_id=page_id)
+    sync_baseline_to_workdir(user_ldap, project_id, version_num, page_id=page_id, nas_path=nas_path)
 
 
 def get_nas_deconstruct_dir(
@@ -976,13 +996,13 @@ def prepare_flow_source_snapshot(
         target_dir = src_pages_root / slug
         target_dir.mkdir(parents=True, exist_ok=True)
 
-        nas_src = _version_source_dir(user_ldap, project_id, sp_ver, sp_id)
+        nas_src = _version_source_dir(user_ldap, project_id, sp_ver, sp_id, nas_path=sp.get("nas_path"))
 
         if nas_src.is_dir() and (nas_src / "index.html").is_file():
             _copy_tree_filtered(nas_src, target_dir)
             source_kind = "modular_src"
         else:
-            html_content = read_nas_version_html(user_ldap, project_id, sp_ver, page_id=sp_id)
+            html_content = read_nas_version_html(user_ldap, project_id, sp_ver, page_id=sp_id, nas_path=sp.get("nas_path"))
             atomic_write_text(target_dir / "index.html", html_content)
             source_kind = "single_html"
 

@@ -636,7 +636,7 @@ class ConcurrentRunManager:
         )
         execution.new_session_id = session_id
         try:
-            execution.prepare_workspace()
+            await execution.prepare_workspace()
             if execution.png_rebuild and int(v0_rsi_max_rounds or 0) >= 1:
                 await _VisualRefinement(execution).run_rounds()
             else:
@@ -658,7 +658,7 @@ class ConcurrentRunManager:
             execution.error_safe = f"AI 任务已超过 {execution.timeout_seconds} 秒硬超时限制，进程已强杀并自动还原上一版本 V{execution.baseline_version}。"
             execution.error_detail = f"TimeoutError: exceeded {execution.timeout_seconds}s hard timeout."
             await execution.emit("validate", "error", "任务超时强杀，已自动还原上一版", execution.error_safe, 0)
-            restore_workdir_from_version(execution.user_ldap, execution.project_id, execution.baseline_version, page_id=execution.page_id)
+            await execution.restore_baseline()
 
         except asyncio.CancelledError:
             execution.final_status = "cancelled"
@@ -666,7 +666,7 @@ class ConcurrentRunManager:
             execution.error_safe = f"任务已被用户主动中止，上一版本 V{execution.baseline_version} 已完好保留。"
             execution.error_detail = "Cancelled by user."
             await execution.emit("validate", "error", "任务已中止，上一版本完好保留", execution.error_safe, 0)
-            restore_workdir_from_version(execution.user_ldap, execution.project_id, execution.baseline_version, page_id=execution.page_id)
+            await execution.restore_baseline()
 
         except Exception as exc:
             execution.final_status = "failed"
@@ -682,7 +682,7 @@ class ConcurrentRunManager:
             )
             await execution.emit("validate", "error", "任务执行失败，已自动回滚至上一版", execution.error_safe, 0)
             try:
-                restore_workdir_from_version(execution.user_ldap, execution.project_id, execution.baseline_version, page_id=execution.page_id)
+                await execution.restore_baseline()
             except Exception:
                 logger.exception("Run rollback failed: run_id=%s project_id=%s", execution.run_id, execution.project_id)
 
@@ -1560,6 +1560,7 @@ class _RunExecution:
     new_session_id: Optional[str] = field(init=False, default=None)
     workdir: Optional[Path] = field(init=False, default=None)
     build_baseline: int = field(init=False)
+    baseline_path: str | None = field(init=False)
     manifest: dict = field(init=False)
     ctx: AgentRunContext = field(init=False)
     png_rebuild: bool = field(init=False)
@@ -1590,17 +1591,37 @@ class _RunExecution:
             self.run_id, card_type, card_status, title, detail, duration_ms, rsi_stage=self.rsi_stage
         )
 
-    def prepare_workspace(self) -> None:
+    async def snapshot_path(self, page_id, version_num):
+        if not version_num:
+            return None
+        async with async_session_factory() as db:
+            return await db.scalar(select(ProjectVersion.nas_path).where(
+                ProjectVersion.project_id == self.project_id,
+                ProjectVersion.page_id == page_id,
+                ProjectVersion.version_num == version_num,
+            ))
+
+    async def restore_baseline(self) -> None:
+        # Cancellation may arrive after a redesign has durably switched V1.
+        restore_workdir_from_version(
+            self.user_ldap, self.project_id, self.baseline_version, page_id=self.page_id,
+            nas_path=await self.snapshot_path(self.page_id, self.baseline_version),
+        )
+
+    async def prepare_workspace(self) -> None:
         # Sync baseline from NAS to fixed local SSD workdir + snapshot elements & flow source pages
         self.build_baseline = (
             self.baseline_version if self.build_baseline_version is None else self.build_baseline_version
         )
+        self.baseline_path = await self.snapshot_path(self.page_id, self.build_baseline)
         self.workdir = sync_baseline_to_workdir(
-            self.user_ldap, self.project_id, self.build_baseline, page_id=self.page_id
+            self.user_ldap, self.project_id, self.build_baseline, page_id=self.page_id, nas_path=self.baseline_path
         )
         mounted_source_pages: list[dict] = []
         inherited_asset_hashes: list[str] = []
         if self.page_type == "flow" and self.page_id:
+            for spec in self.source_page_specs or []:
+                spec["nas_path"] = await self.snapshot_path(spec["page_id"], spec["version_num"])
             mounted_source_pages, inherited_asset_hashes = prepare_flow_source_snapshot(
                 self.user_ldap, self.project_id, self.page_id, self.source_page_specs or []
             )
@@ -1870,7 +1891,7 @@ class _RunExecution:
             try:
                 from app.storage import read_nas_version_html as _read_ver_html
 
-                base_html = _read_ver_html(self.user_ldap, self.project_id, self.build_baseline, page_id=self.page_id)
+                base_html = _read_ver_html(self.user_ldap, self.project_id, self.build_baseline, page_id=self.page_id, nas_path=self.baseline_path)
                 base_cnt = len(re.findall(r"\bdata-pf-logic\s*=", base_html, re.IGNORECASE))
                 new_cnt = len(re.findall(r"\bdata-pf-logic\s*=", self.validation.normalized_html, re.IGNORECASE))
                 if base_cnt >= 3 and new_cnt < base_cnt * 0.7:
@@ -1886,9 +1907,9 @@ class _RunExecution:
                 pass
 
     async def commit_version(self) -> None:
-        def archive_v1():
+        def archive_v1(old_path):
             archive_nas_version_snapshot(
-                self.user_ldap, self.project_id, 1, f"redesign_{self.run_id}", page_id=self.page_id
+                self.user_ldap, self.project_id, 1, f"redesign_{self.run_id}", page_id=self.page_id, nas_path=old_path
             )
 
         async with async_session_factory() as db, version_write(
@@ -1903,11 +1924,13 @@ class _RunExecution:
             ver_row.commit_message = ""
             ver_row.suggested_commit_message = fallback_suggest_from_prompt(self.prompt, self.mode)
             commit_html_to_nas_version(
-                self.user_ldap, self.project_id, next_ver, self.validation.normalized_html, page_id=self.page_id
+                self.user_ldap, self.project_id, next_ver, self.validation.normalized_html, page_id=self.page_id,
+                nas_path=ver_row.nas_path,
             )
             if has_modular_workspace_sources(self.workdir):
                 commit_workspace_src_to_nas_version(
-                    self.user_ldap, self.project_id, next_ver, self.workdir, page_id=self.page_id
+                    self.user_ldap, self.project_id, next_ver, self.workdir, page_id=self.page_id,
+                    nas_path=ver_row.nas_path,
                 )
             elif not self.bundled_files:
                 self.index_file.write_text(self.validation.normalized_html, encoding="utf-8")

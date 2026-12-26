@@ -200,7 +200,7 @@ async def test_run_failure_preserves_v1(screen, monkeypatch, mode, fault):
 
         async def fail_commit(db):
             target = (
-                v1
+                next(v1.parent.parent.glob("v1_r*/index.html"))
                 if mode == "redesign"
                 else get_nas_version_html_path(USER, pid, 2, page)
             )
@@ -213,6 +213,7 @@ async def test_run_failure_preserves_v1(screen, monkeypatch, mode, fault):
     assert v1.read_bytes() == normalized("A").encode()
     assert (src / "index.html").read_bytes() == b"old source"
     assert not (v1.parent.parent / "v2").exists()
+    assert not list(v1.parent.parent.glob("v1_r*"))
     async with async_session_factory() as db:
         row = (
             await db.scalars(
@@ -284,3 +285,146 @@ async def test_concurrent_html_studio_and_page_import_preserve_both_versions(scr
     by_num = {r.version_num: Path(r.nas_path).read_text(encoding="utf-8") for r in rows}
     assert "Studio-Marker" in by_num[v_studio]
     assert "PlainImport" in by_num[v_plain]
+
+
+async def publish_v1(screen, redesign):
+    from types import SimpleNamespace
+
+    from app.run_manager import _RunExecution
+
+    _, pid, page = screen
+    work = get_project_workdir(USER, pid, page)
+    await _RunExecution.commit_version(
+        SimpleNamespace(
+            project_id=pid,
+            page_id=page,
+            user_ldap=USER,
+            run_id="run_s41",
+            mode="redesign" if redesign else "create",
+            baseline_version=int(redesign),
+            prompt="committed-B",
+            validation=validate_html_artifact(body("B")["html"]),
+            workdir=work,
+            index_file=work / "index.html",
+            bundled_files=[],
+            mastergo_bundle_id=None,
+            new_session_id=None,
+            is_primary_screen=True,
+        )
+    )
+
+
+@pytest.mark.parametrize("redesign", [False, True], ids=["create", "redesign"])
+async def test_cancel_during_sqlite_commit(screen, monkeypatch, redesign):
+    client, _, page = screen
+    if redesign:
+        assert (
+            await client.post(f"/api/pages/{page}/import-html", json=body("A"))
+        ).is_success
+    loop = asyncio.get_running_loop()
+    commit = AsyncSession.commit
+
+    async def traced_commit(db):
+        raw = await (await db.connection()).get_raw_connection()
+        driver = raw.driver_connection
+
+        def trace(sql):
+            if sql.strip().upper() == "COMMIT":
+                loop.call_soon_threadsafe(writer.cancel)
+
+        await driver.set_trace_callback(trace)
+        try:
+            await commit(db)
+        finally:
+            try:
+                await driver.set_trace_callback(None)
+            except ValueError:
+                pass  # Cancellation can invalidate the SQLite connection.
+
+    monkeypatch.setattr(AsyncSession, "commit", traced_commit)
+    writer = asyncio.create_task(publish_v1(screen, redesign))
+    with pytest.raises(asyncio.CancelledError):
+        await writer
+    async with async_session_factory() as db:
+        row = (
+            await db.scalars(
+                select(ProjectVersion).where(ProjectVersion.page_id == page)
+            )
+        ).one()
+        assert row.prompt_summary == "committed-B"
+        path = Path(row.nas_path)
+        assert path.is_file()
+        assert path.read_text(encoding="utf-8") == normalized("B")
+
+
+async def test_redesign_preview_isolation(screen, monkeypatch):
+    client, _, page = screen
+    assert (
+        await client.post(f"/api/pages/{page}/import-html", json=body("A"))
+    ).is_success
+    ready, release = asyncio.Event(), asyncio.Event()
+    commit = AsyncSession.commit
+
+    async def blocked(db):
+        ready.set()
+        await release.wait()
+        await commit(db)
+
+    monkeypatch.setattr(AsyncSession, "commit", blocked)
+    writer = asyncio.create_task(publish_v1(screen, True))
+    url = f"/api/pages/{page}/versions/1/preview"
+    try:
+        async with asyncio.timeout(5):
+            await ready.wait()
+            before = await client.get(url)
+            assert before.status_code == 200
+            assert ">A</button>" in before.text
+    finally:
+        release.set()
+        await writer
+    after = await client.get(url)
+    assert after.status_code == 200
+    assert ">B</button>" in after.text
+
+
+async def test_unknown_commit_outcome_retains_snapshot(screen, monkeypatch):
+    _, pid, page = screen
+
+    async def fail_commit(db):
+        raise RuntimeError("commit outcome unknown")
+
+    def fail_verification():
+        raise OSError("verification unavailable")
+
+    monkeypatch.setattr(AsyncSession, "commit", fail_commit)
+    monkeypatch.setattr(
+        "app.services.version_write_service.async_session_factory", fail_verification
+    )
+    with pytest.raises(RuntimeError, match="commit outcome unknown"):
+        await publish_v1(screen, False)
+    assert get_nas_version_html_path(USER, pid, 1, page).read_text(
+        encoding="utf-8"
+    ) == normalized("B")
+
+
+async def test_redesign_archive_failure_keeps_published_snapshot(screen, monkeypatch):
+    client, pid, page = screen
+    assert (
+        await client.post(f"/api/pages/{page}/import-html", json=body("A"))
+    ).is_success
+    old = get_nas_version_html_path(USER, pid, 1, page)
+    archived = []
+
+    def fail_archive(*args, **kwargs):
+        archived.append(kwargs["nas_path"])
+        raise OSError("archive unavailable")
+
+    monkeypatch.setattr("app.run_manager.archive_nas_version_snapshot", fail_archive)
+    await publish_v1(screen, True)
+    assert archived == [str(old)]
+    assert old.read_text(encoding="utf-8") == normalized("A")
+    async with async_session_factory() as db:
+        path = await db.scalar(
+            select(ProjectVersion.nas_path).where(ProjectVersion.page_id == page)
+        )
+        assert Path(path).read_text(encoding="utf-8") == normalized("B")

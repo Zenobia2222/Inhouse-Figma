@@ -66,7 +66,7 @@ page_router = APIRouter()
 
 async def _require_version(db: AsyncSession, page: ProjectPage, version_num: int) -> ProjectVersion:
     res = await db.execute(
-        select(ProjectVersion).where(
+        select(ProjectVersion).execution_options(populate_existing=True).where(
             ProjectVersion.project_id == page.project_id,
             ProjectVersion.page_id == page.id,
             ProjectVersion.version_num == version_num,
@@ -85,8 +85,8 @@ def _sync_project_version(proj: Project, default_page: ProjectPage) -> None:
     proj.updated_at = default_page.updated_at = utcnow()
 
 
-def _prepare_visual_patch(user, project_id, page_id, version_num, body, staging):
-    source = _version_source_dir(user, project_id, version_num, page_id)
+def _prepare_visual_patch(user, project_id, page_id, version_num, body, staging, nas_path):
+    source = _version_source_dir(user, project_id, version_num, page_id, nas_path=nas_path)
     if (source / "index.html").is_file():
         next_src_dir = staging / "src"
         _copy_tree_filtered(source, next_src_dir)
@@ -99,7 +99,7 @@ def _prepare_visual_patch(user, project_id, page_id, version_num, body, staging)
         bundled_html, _ = bundle_local_workspace_html(src_index_html, next_src_dir)
     else:
         try:
-            raw = read_nas_version_html(user, project_id, version_num, page_id=page_id)
+            raw = read_nas_version_html(user, project_id, version_num, page_id=page_id, nas_path=nas_path)
         except FileNotFoundError:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
         bundled_html = apply_visual_patches(raw, body.patches)
@@ -123,7 +123,8 @@ async def _save_version(db, user, proj, pg, body, *, project_scope, validation=N
         if version_num is not None:
             with TemporaryDirectory(dir=target.parent) as tmp:
                 staging = Path(tmp)
-                validation = _prepare_visual_patch(user, proj.id, pg.id, version_num, body, staging)
+                source = await _require_version(db, pg, version_num)
+                validation = _prepare_visual_patch(user, proj.id, pg.id, version_num, body, staging, source.nas_path)
                 if (staging / "src").is_dir():
                     (staging / "src").rename(target / "src")
             summary_txt = body.summary.strip() or f"可视化拖拽微调（基于 V{version_num}，修改 {len(body.patches)} 处控件）"
@@ -144,7 +145,9 @@ async def _save_version(db, user, proj, pg, body, *, project_scope, validation=N
         row.referenced_hashes = json.dumps(validation.referenced_hashes)
         commit_html_to_nas_version(user, proj.id, next_ver, validation.normalized_html, page_id=pg.id)
         if (target / "src").is_dir():
-            undo.callback(sync_baseline_to_workdir, user, proj.id, pg.baseline_version, page_id=pg.id)
+            baseline = await _require_version(db, pg, pg.baseline_version) if pg.baseline_version else None
+            undo.callback(sync_baseline_to_workdir, user, proj.id, pg.baseline_version,
+                          page_id=pg.id, nas_path=baseline.nas_path if baseline else None)
             sync_baseline_to_workdir(user, proj.id, next_ver, page_id=pg.id)
         else:
             index = get_project_workdir(user, proj.id, page_id=pg.id) / "index.html"
@@ -247,7 +250,7 @@ async def preview_version(
     ver = await _require_version(db, default_page, version_num)
 
     try:
-        html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=default_page.id)
+        html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=default_page.id, nas_path=ver.nas_path)
     except FileNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
 
@@ -315,10 +318,10 @@ async def set_project_baseline(
             detail="AI 任务运行中，无法切换基线版本",
         )
 
-    await _require_version(db, default_page, body.version_num)
+    ver = await _require_version(db, default_page, body.version_num)
 
     # Restore local SSD workdir to target historical version while KEEPING session_id context (US-06)
-    restore_workdir_from_version(user.ldap_username, project_id, body.version_num, page_id=default_page.id)
+    restore_workdir_from_version(user.ldap_username, project_id, body.version_num, page_id=default_page.id, nas_path=ver.nas_path)
 
     default_page.baseline_version = body.version_num
     if body.version_num < default_page.current_version:
@@ -346,7 +349,7 @@ async def export_version_offline(
 
     ver = await _require_version(db, default_page, version_num)
 
-    html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=default_page.id)
+    html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=default_page.id, nas_path=ver.nas_path)
     hashes = json.loads(ver.referenced_hashes or "[]")
     data, media_type, filename = build_offline_export_package(
         html,
@@ -461,7 +464,7 @@ async def preview_page_version(
     if not ver:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
     try:
-        html = read_nas_version_html(user.ldap_username, proj.id, version_num, page_id=pg.id)
+        html = read_nas_version_html(user.ldap_username, proj.id, version_num, page_id=pg.id, nas_path=ver.nas_path)
     except FileNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
     hashes = json.loads(ver.referenced_hashes or "[]")
@@ -536,7 +539,7 @@ async def set_page_baseline(
     ver = res.scalar_one_or_none()
     if not ver:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{body.version_num} 不存在")
-    restore_workdir_from_version(user.ldap_username, proj.id, body.version_num, page_id=pg.id)
+    restore_workdir_from_version(user.ldap_username, proj.id, body.version_num, page_id=pg.id, nas_path=ver.nas_path)
     pg.baseline_version = body.version_num
     if body.version_num < pg.current_version:
         pg.pending_revert_note = (
@@ -568,7 +571,7 @@ async def export_page_version_offline(
     ver = res.scalar_one_or_none()
     if not ver:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
-    html = read_nas_version_html(user.ldap_username, proj.id, version_num, page_id=pg.id)
+    html = read_nas_version_html(user.ldap_username, proj.id, version_num, page_id=pg.id, nas_path=ver.nas_path)
     hashes = json.loads(ver.referenced_hashes or "[]")
     export_title = f"{proj.name}_{pg.name}" if pg.page_type == "screen" else f"{proj.name}_联调原型"
     data, media_type, filename = build_offline_export_package(
