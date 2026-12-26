@@ -5,12 +5,13 @@ import zipfile
 import httpx
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 
 from app.config import settings
 from app.database import async_session_factory, init_db
 from app.main import app
 from app.models import Project, ProjectPage, Run, SfsRun
-from app.run_manager import run_manager
+from app.run_manager import ConcurrentRunManager, run_manager
 from app.storage import get_project_workdir
 
 pytestmark = pytest.mark.asyncio
@@ -148,3 +149,169 @@ async def test_project_write_numbers_versions_per_screen(versions, action):
         preview = await client.get(f"/api/pages/{page_id}/versions/2/preview")
         assert label in preview.text
         assert label in (get_project_workdir(USER, pid, page_id=page_id) / "index.html").read_text()
+
+
+@pytest.fixture
+def manager(monkeypatch):
+    monkeypatch.setattr(settings, "require_byok", False)
+    return ConcurrentRunManager()
+
+
+async def assert_released(manager, pid, first, expected):
+    async with async_session_factory() as db:
+        run = (await db.scalars(select(Run).where(Run.project_id == pid))).one()
+        assert run.status == expected
+        assert run.finished_at is not None
+        page = await db.get(ProjectPage, first)
+        project = await db.get(Project, pid)
+        for owner in (page, project):
+            assert owner.is_running is False
+            assert owner.active_run_id is None
+        assert manager.active_slot_count == 0
+        assert manager._tasks == manager._seq_counters == manager._seq_locks == {}
+        return run, page
+
+
+async def test_run_active_id(screens, manager, monkeypatch):
+    _, pid, first, _ = screens
+    started = asyncio.Event()
+
+    class WaitingRunner:
+        async def run(self, ctx, emit):
+            started.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr("app.run_manager.get_agent_runner", lambda engine: WaitingRunner())
+    async with async_session_factory() as db:
+        run = await manager.start_run(db, USER, pid, "生成首页", [], page_id=first)
+        task = manager._tasks[run.id]
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            async with async_session_factory() as reader:
+                assert run.id
+                assert (await reader.get(ProjectPage, first)).active_run_id == run.id
+                assert (await reader.get(Project, pid)).active_run_id == run.id
+        finally:
+            await manager.cancel_run(db, USER, run.id)
+            await task
+    await assert_released(manager, pid, first, "cancelled")
+
+
+async def test_run_earlycancel(screens, manager):
+    _, pid, first, _ = screens
+    async with async_session_factory() as db:
+        run = await manager.start_run(db, USER, pid, "生成首页", [], page_id=first)
+        task = manager._tasks[run.id]
+        queue = manager.bus.subscribe(run.id)
+        assert await manager.cancel_run(db, USER, run.id)
+        assert not manager._seq_locks  # background coroutine has not entered
+        await asyncio.gather(task, return_exceptions=True)
+        done = await asyncio.wait_for(queue.get(), 3)
+    await assert_released(manager, pid, first, "cancelled")
+    assert done["event"] == "done" and done["data"]["status"] == "cancelled"
+    assert queue.get_nowait() is None
+
+
+async def test_run_refresh_failure(screens, manager, monkeypatch):
+    _, pid, first, _ = screens
+
+    async def fail_refresh(run):
+        raise RuntimeError("refresh secret")
+
+    async with async_session_factory() as db:
+        monkeypatch.setattr(db, "refresh", fail_refresh)
+        with pytest.raises(RuntimeError, match="refresh secret"):
+            await manager.start_run(db, USER, pid, "生成首页", [], page_id=first)
+    run, _ = await assert_released(manager, pid, first, "failed")
+    assert run.error_message_safe and "secret" not in run.error_message_safe
+
+
+async def test_run_announce_failure(screens, manager, monkeypatch):
+    _, pid, first, _ = screens
+    append = manager._append_event
+    failures = []
+
+    class HtmlRunner:
+        async def run(self, ctx, emit):
+            (ctx.project_dir / "index.html").write_text(html_body("keep-version")["html"])
+            return "session"
+
+    async def fail_announcement(run_id, kind, status, title, *args, **kwargs):
+        if kind == "validate" and status == "success" and "已原子落盘" in title:
+            failures.append(title)
+            raise OSError("trace unavailable")
+        return await append(run_id, kind, status, title, *args, **kwargs)
+
+    monkeypatch.setattr("app.run_manager.get_agent_runner", lambda engine: HtmlRunner())
+    monkeypatch.setattr(manager, "_append_event", fail_announcement)
+    async with async_session_factory() as db:
+        run = await manager.start_run(db, USER, pid, "生成首页", [], page_id=first)
+        await manager._tasks[run.id]
+    assert failures
+    run, page = await assert_released(manager, pid, first, "success")
+    assert run.result_version == page.current_version == 1
+    assert "keep-version" in (get_project_workdir(USER, pid, page_id=first) / "index.html").read_text()
+
+
+async def test_dispatch_failure_after_registration(screens, manager, monkeypatch):
+    from app.run_manager import _RunRequest
+
+    _, pid, first, _ = screens
+    dispatch = _RunRequest.dispatch
+    queues = []
+
+    def fail_dispatch(request, owner, run, *args):
+        dispatch(request, owner, run, *args)
+        queues.append(owner.bus.subscribe(run.id))
+        raise RuntimeError("dispatch failed")
+
+    monkeypatch.setattr(_RunRequest, "dispatch", fail_dispatch)
+    async with async_session_factory() as db:
+        with pytest.raises(RuntimeError, match="dispatch failed"):
+            await manager.start_run(db, USER, pid, "生成首页", [], page_id=first)
+    await assert_released(manager, pid, first, "failed")
+    assert queues[0].get_nowait()["data"]["status"] == "failed"
+    assert queues[0].get_nowait() is None
+    assert queues[0].empty()
+
+
+async def test_finish_db_error_releases_only_own_slot(screens, manager, monkeypatch):
+    from app.run_manager import _RunExecution
+
+    _, pid, first, second = screens
+    executions = {}
+    both_started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold(execution):
+        executions[execution.page_id] = execution
+        if len(executions) == 2:
+            both_started.set()
+        await release.wait()
+
+    async def skip_trace(*args):
+        pass
+
+    def unavailable():
+        raise RuntimeError("terminal DB unavailable")
+
+    monkeypatch.setattr(_RunExecution, "run_and_validate", hold)
+    async with async_session_factory() as db:
+        runs = [await manager.start_run(db, USER, pid, "生成", [], page_id=p) for p in (first, second)]
+        tasks = [manager._tasks[run.id] for run in runs]
+        try:
+            await asyncio.wait_for(both_started.wait(), 3)
+            with monkeypatch.context() as patch:
+                patch.setattr("app.run_manager.async_session_factory", unavailable)
+                patch.setattr(executions[first], "emit", skip_trace)
+                tasks[0].cancel()
+                with pytest.raises(RuntimeError, match="terminal DB unavailable"):
+                    await tasks[0]
+                await executions[first].finish()
+            assert manager.active_slot_count == 1
+            for mapping in (manager._tasks, manager._seq_counters, manager._seq_locks):
+                assert set(mapping) == {runs[1].id}
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)

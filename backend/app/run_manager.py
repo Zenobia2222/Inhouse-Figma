@@ -21,7 +21,7 @@ from app.commit_suggester import fallback_suggest_from_prompt, schedule_ai_commi
 from app.crypto import decrypt_api_key
 from app.database import async_session_factory
 from app.harness import DEFAULT_FIDELITY_TARGET, DEFAULT_RSI_ROUNDS, MAX_RSI_ROUNDS, clean_gateway_url, parse_harness, resolve_deconstruct
-from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, utcnow
+from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, new_id, utcnow
 from app.mastergo_pipeline import get_nas_mastergo_bundle_dir
 from app.mastergo_preflight import run_mastergo_preflight
 from app.runners import AgentRunContext, get_agent_runner
@@ -190,6 +190,15 @@ def determine_generation_mode(
     return "multi_screen" if page_type == "flow" or has_modular_src else "single_page"
 
 
+@dataclass
+class _RunSlot:
+    project_id: str
+    page_id: str
+    is_primary_screen: bool
+    mastergo_bundle_id: Optional[str]
+    cleanup: Optional[asyncio.Task] = None
+
+
 class ConcurrentRunManager:
     """
     Production Concurrency Engine (多开并发核心):
@@ -206,14 +215,13 @@ class ConcurrentRunManager:
     def __init__(self) -> None:
         self.bus = RunEventBus()
         self._tasks: dict[str, asyncio.Task] = {}
-        self._slot_lock = asyncio.Lock()
-        self._active_slots: int = 0
+        self._active_slots: dict[str, _RunSlot] = {}
         self._seq_counters: dict[str, int] = {}
         self._seq_locks: dict[str, asyncio.Lock] = {}
 
     @property
     def active_slot_count(self) -> int:
-        return self._active_slots
+        return len(self._active_slots)
 
     @staticmethod
     def _auto_match_elements(prompt: str, candidates: list[SharedElement], max_pick: int = 3) -> list[SharedElement]:
@@ -393,7 +401,9 @@ class ConcurrentRunManager:
         )
 
         # ATOMIC compare-and-swap page mutex lock FIRST so duplicate clicks never burn global slots
+        run_id = new_id("run")
         run = Run(
+            id=run_id,
             project_id=project_id,
             page_id=target_page.id,
             user_ldap=user_ldap,
@@ -408,41 +418,123 @@ class ConcurrentRunManager:
             baseline_version=effective_baseline,
             status="running",
         )
-        await request.claim_page(db, run, target_page, clean_mg_bundle_id, is_primary_screen)
-
-        # Non-blocking global concurrency slot check (AC-22: fast 429 TOO_MANY_REQUESTS)
-        async with self._slot_lock:
-            if self._active_slots >= settings.max_concurrent_runs:
-                await db.rollback()
+        slot = _RunSlot(project_id, target_page.id, is_primary_screen, clean_mg_bundle_id)
+        try:
+            await request.claim_page(db, run, target_page, clean_mg_bundle_id, is_primary_screen)
+            # Check and reserve without yielding to another request on this event loop.
+            if self.active_slot_count >= settings.max_concurrent_runs:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail=f"TOO_MANY_REQUESTS: 当前并发请求已达上限（{settings.max_concurrent_runs}），请稍后重试",
                 )
-            self._active_slots += 1
-
-        try:
+            self._active_slots[run_id] = slot
             db.add(run)
             await db.commit()
-            await db.refresh(run)
-        except Exception:
+        except (Exception, asyncio.CancelledError):
+            self._active_slots.pop(run_id, None)
             await db.rollback()
-            async with self._slot_lock:
-                self._active_slots = max(0, self._active_slots - 1)
             raise
 
-        request.dispatch(
-            self, run, target_page, is_primary_screen, source_page_specs, effective_baseline,
-            build_baseline, all_snapshots, resolved_reference_images, clean_mg_bundle_id,
-            user_setting, resolved_api_key,
-        )
+        try:
+            await db.refresh(run)
+            request.dispatch(
+                self, run, target_page, is_primary_screen, source_page_specs, effective_baseline,
+                build_baseline, all_snapshots, resolved_reference_images, clean_mg_bundle_id,
+                user_setting, resolved_api_key,
+            )
+        except (Exception, asyncio.CancelledError):
+            task = self._tasks.get(run_id)
+            if task:
+                task.cancel()
+            await asyncio.shield(self._schedule_finish(run_id, "failed", "START_FAILED", "任务启动失败，请稍后重试。"))
+            raise
         return run
+
+    def _on_task_done(self, run_id: str, task: asyncio.Task) -> None:
+        # A task cancelled before its first step never reaches the coroutine's finally.
+        if task.cancelled() and run_id in self._active_slots:
+            self._schedule_finish(run_id, "cancelled", "CANCELLED", "任务已被用户主动中止。")
+
+    def _schedule_finish(
+        self, run_id: str, final_status: str, error_code: Optional[str], error_safe: Optional[str],
+        error_detail: Optional[str] = None, new_version_num: Optional[int] = None,
+    ) -> asyncio.Task:
+        slot = self._active_slots[run_id]
+        if slot.cleanup is None:
+            slot.cleanup = asyncio.get_running_loop().create_task(
+                self._finish_run(slot, run_id, final_status, error_code, error_safe, error_detail, new_version_num)
+            )
+        return slot.cleanup
+
+    async def _finish_run(
+        self, slot: _RunSlot, run_id: str, final_status: str, error_code: Optional[str],
+        error_safe: Optional[str], error_detail: Optional[str], new_version_num: Optional[int],
+    ) -> None:
+        try:
+            now = utcnow()
+            async with async_session_factory() as db:
+                await db.execute(
+                    update(Run)
+                    .where(Run.id == run_id)
+                    .values(
+                        status=final_status,
+                        result_version=new_version_num,
+                        error_code=error_code,
+                        error_message_safe=error_safe,
+                        error_detail_safe=error_detail,
+                        finished_at=now,
+                    )
+                )
+                await db.execute(
+                    update(ProjectPage)
+                    .where(ProjectPage.id == slot.page_id, ProjectPage.active_run_id == run_id)
+                    .values(
+                        is_running=False,
+                        active_run_id=None,
+                        updated_at=now,
+                    )
+                )
+                if slot.is_primary_screen:
+                    await db.execute(
+                        update(Project)
+                        .where(Project.id == slot.project_id, Project.active_run_id == run_id)
+                        .values(
+                            is_running=False,
+                            active_run_id=None,
+                            updated_at=now,
+                        )
+                    )
+                if slot.mastergo_bundle_id and final_status != "success":
+                    await db.execute(
+                        update(MasterGoBundle)
+                        .where(
+                            MasterGoBundle.id == slot.mastergo_bundle_id,
+                            MasterGoBundle.state == "GENERATING",
+                        )
+                        .values(state="READY", updated_at=now)
+                    )
+                await db.commit()
+        finally:
+            self._active_slots.pop(run_id, None)
+            self._tasks.pop(run_id, None)
+            self._seq_counters.pop(run_id, None)
+            self._seq_locks.pop(run_id, None)
+            self.bus.publish(run_id, {
+                "event": "done",
+                "data": {
+                    "run_id": run_id, "status": final_status,
+                    "result_version": new_version_num, "error_message_safe": error_safe,
+                },
+            })
+            self.bus.publish(run_id, None)
 
     async def cancel_run(self, db: AsyncSession, user_ldap: str, run_id: str) -> bool:
         run = await db.get(Run, run_id)
         if not run or run.user_ldap != user_ldap:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="任务不存在或无权限操作")
         task = self._tasks.get(run_id)
-        if task and not task.done():
+        slot = self._active_slots.get(run_id)
+        if task and not task.done() and slot and slot.cleanup is None and not task.cancelling():
             task.cancel()
             return True
         return False
@@ -553,8 +645,11 @@ class ConcurrentRunManager:
                 await execution.attach_interactions()
             await execution.check_logic_anchors()
             await execution.commit_version()
-            await execution.announce_version()
             execution.final_status = "success"
+            try:
+                await execution.announce_version()
+            except (Exception, asyncio.CancelledError):
+                logger.exception("Version announcement failed after commit: run_id=%s", run_id)
 
         except asyncio.TimeoutError:
             execution.final_status = "timeout"
@@ -1402,7 +1497,9 @@ class _RunRequest:
             ),
             name=f"proto-run-{run.id}",
         )
-        manager._tasks[run.id] = task
+        run_id = run.id
+        manager._tasks[run_id] = task
+        task.add_done_callback(lambda done: manager._on_task_done(run_id, done))
 
 
 @dataclass(kw_only=True, repr=False)
@@ -1457,6 +1554,7 @@ class _RunExecution:
     error_code: Optional[str] = field(init=False, default=None)
     error_safe: Optional[str] = field(init=False, default=None)
     error_detail: Optional[str] = field(init=False, default=None)
+    committed_version_id: str = field(init=False)
     new_version_num: Optional[int] = field(init=False, default=None)
     new_session_id: Optional[str] = field(init=False, default=None)
     workdir: Optional[Path] = field(init=False, default=None)
@@ -1856,7 +1954,7 @@ class _RunExecution:
                 )
                 db.add(ver_row)
             await db.flush()
-            committed_version_id = ver_row.id
+            self.committed_version_id = ver_row.id
             # Phase 5 (US-505): Explicitly reset session_id=None after MasterGo V1 commit
             # so V2+ edits start fresh from committed HTML and never revert to V1 design facts.
             persisted_session_id = None if self.mastergo_bundle_id else self.new_session_id
@@ -1893,8 +1991,9 @@ class _RunExecution:
             await db.commit()
             self.new_version_num = next_ver
 
+    async def announce_version(self) -> None:
         schedule_ai_commit_suggestion(
-            version_id=committed_version_id,
+            version_id=self.committed_version_id,
             run_id=self.run_id,
             prompt=self.prompt,
             assistant_summary=self.last_assistant_summary,
@@ -1903,8 +2002,6 @@ class _RunExecution:
             model_name=self.model_name,
             api_key=self.api_key,
         )
-
-    async def announce_version(self) -> None:
         bundle_note = (
             f"已自动内联打包 {', '.join(self.bundled_files)} 为单文件离线 HTML；" if self.bundled_files else ""
         )
@@ -1947,71 +2044,12 @@ class _RunExecution:
                 self.final_status,
                 self.error_safe,
             )
-        async with self.manager._slot_lock:
-            self.manager._active_slots = max(0, self.manager._active_slots - 1)
-        # Always release project mutex lock & persist run terminal status
-        now = utcnow()
-        async with async_session_factory() as db:
-            await db.execute(
-                update(Run)
-                .where(Run.id == self.run_id)
-                .values(
-                    status=self.final_status,
-                    result_version=self.new_version_num,
-                    error_code=self.error_code,
-                    error_message_safe=self.error_safe,
-                    error_detail_safe=self.error_detail,
-                    finished_at=now,
-                )
-            )
-            if self.page_id:
-                await db.execute(
-                    update(ProjectPage)
-                    .where(ProjectPage.id == self.page_id)
-                    .values(
-                        is_running=False,
-                        active_run_id=None,
-                        updated_at=now,
-                    )
-                )
-            if self.is_primary_screen or not self.page_id:
-                await db.execute(
-                    update(Project)
-                    .where(Project.id == self.project_id)
-                    .values(
-                        is_running=False,
-                        active_run_id=None,
-                        updated_at=now,
-                    )
-                )
-            if self.mastergo_bundle_id and self.final_status != "success":
-                await db.execute(
-                    update(MasterGoBundle)
-                    .where(
-                        MasterGoBundle.id == self.mastergo_bundle_id,
-                        MasterGoBundle.state == "GENERATING",
-                    )
-                    .values(state="READY", updated_at=now)
-                )
-            await db.commit()
-
-        # Notify all connected SSE tabs of terminal run state
-        self.manager.bus.publish(
-            self.run_id,
-            {
-                "event": "done",
-                "data": {
-                    "run_id": self.run_id,
-                    "status": self.final_status,
-                    "result_version": self.new_version_num,
-                    "error_message_safe": self.error_safe,
-                },
-            },
-        )
-        self.manager.bus.publish(self.run_id, None)
-        self.manager._tasks.pop(self.run_id, None)
-        self.manager._seq_counters.pop(self.run_id, None)
-        self.manager._seq_locks.pop(self.run_id, None)
+        if self.run_id in self.manager._active_slots:
+            # Keep terminal writes alive even if the worker is cancelled again.
+            await asyncio.shield(self.manager._schedule_finish(
+                self.run_id, self.final_status, self.error_code, self.error_safe,
+                self.error_detail, self.new_version_num,
+            ))
 
 
 @dataclass(repr=False)
