@@ -606,33 +606,34 @@ class ConcurrentRunManager:
         try:
             async with async_session_factory() as db:
                 run = await db.get(Run, run_id)
-                if not run:
-                    yield {"event": "error", "data": json.dumps({"detail": "任务不存在"}, ensure_ascii=False)}
-                    return
+                if run:
+                    rows = await db.execute(
+                        select(RunEvent.seq, RunEvent.payload_json)
+                        .where(RunEvent.run_id == run_id, RunEvent.seq > after_seq)
+                        .order_by(RunEvent.seq.asc())
+                    )
 
-                rows = await db.execute(
-                    select(RunEvent)
-                    .where(RunEvent.run_id == run_id, RunEvent.seq > after_seq)
-                    .order_by(RunEvent.seq.asc())
-                )
-                for row in rows.scalars().all():
-                    last_sent_seq = max(last_sent_seq, row.seq)
-                    yield {"event": "trace", "data": row.payload_json}
+            if not run:
+                yield {"event": "error", "data": json.dumps({"detail": "任务不存在"}, ensure_ascii=False)}
+                return
+            for row in rows:
+                last_sent_seq = max(last_sent_seq, row.seq)
+                yield {"event": "trace", "data": row.payload_json}
 
-                if run.status != "running":
-                    yield {
-                        "event": "done",
-                        "data": json.dumps(
-                            {
-                                "run_id": run.id,
-                                "status": run.status,
-                                "result_version": run.result_version,
-                                "error_message_safe": run.error_message_safe,
-                            },
-                            ensure_ascii=False,
-                        ),
-                    }
-                    return
+            if run.status != "running":
+                yield {
+                    "event": "done",
+                    "data": json.dumps(
+                        {
+                            "run_id": run.id,
+                            "status": run.status,
+                            "result_version": run.result_version,
+                            "error_message_safe": run.error_message_safe,
+                        },
+                        ensure_ascii=False,
+                    ),
+                }
+                return
 
             # Stream live updates with periodic heartbeat to keep proxies/browsers alive
             while True:

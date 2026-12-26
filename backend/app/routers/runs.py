@@ -17,7 +17,7 @@ from sqlalchemy.orm import selectinload
 from sse_starlette.sse import EventSourceResponse
 
 from app.auth import get_current_user
-from app.database import get_db
+from app.database import async_session_factory, get_db
 from app.models import (
     DesignAssetVersion,
     Project,
@@ -294,11 +294,11 @@ async def stream_run(
     run_id: str,
     afterSeq: int = Query(default=0, ge=0),
     user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
 ):
-    run = await db.get(Run, run_id)
-    if not run or run.user_ldap != user.ldap_username:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="任务不存在或无权限订阅")
+    async with async_session_factory() as db:
+        run = await db.get(Run, run_id)
+        if not run or run.user_ldap != user.ldap_username:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="任务不存在或无权限订阅")
 
     return EventSourceResponse(
         run_manager.stream_events(run_id, after_seq=afterSeq),

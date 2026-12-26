@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
 from app.auth import get_current_user
-from app.database import get_db
+from app.database import async_session_factory, get_db
 from app.models import (
     ProjectPage,
 )
@@ -137,9 +137,9 @@ async def stream_sfs_run(
     run_id: str,
     afterSeq: int = Query(default=0, ge=0),
     user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
 ):
-    await sfs_manager.get_run(db, user.ldap_username, run_id)
+    async with async_session_factory() as db:
+        await sfs_manager.get_run(db, user.ldap_username, run_id)
     return EventSourceResponse(
         sfs_manager.stream(run_id, after_seq=afterSeq),
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

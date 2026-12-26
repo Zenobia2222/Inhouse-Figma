@@ -16,7 +16,7 @@ from fastapi import (
     status,
 )
 from fastapi.responses import FileResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
@@ -84,27 +84,21 @@ async def finalize_deconstruct_element_kinds(
     await require_owned_project(db, project_id, user)
     overrides: dict[str, str] = {}
     finalized_ids: list[str] = []
-    if body.items:
-        ids = [it.element_id for it in body.items]
+    for item in body.items:
+        overrides[item.element_id] = item.element_kind
         res = await db.execute(
-            select(SharedElement).where(
-                SharedElement.id.in_(ids),
-                SharedElement.is_deleted == False,  # noqa: E712
+            update(SharedElement)
+            .where(
+                SharedElement.id == item.element_id,
+                SharedElement.element_kind.is_(None),
+                SharedElement.is_deleted.is_(False),
             )
+            .values(element_kind=item.element_kind, updated_at=utcnow())
         )
-        by_id = {e.id: e for e in res.scalars().all()}
-        dirty = False
-        for it in body.items:
-            kind = "texture" if it.element_kind == "texture" else "control"
-            overrides[it.element_id] = kind
-            el = by_id.get(it.element_id)
-            if el is not None and el.element_kind is None:
-                el.element_kind = kind
-                el.updated_at = utcnow()
-                finalized_ids.append(el.id)
-                dirty = True
-        if dirty:
-            await db.commit()
+        if (res.rowcount or 0) > 0:
+            finalized_ids.append(item.element_id)
+    if body.items:
+        await db.commit()
 
     # Persist per-project kind overrides alongside project-private deconstruct crops
     crops_dir = get_nas_deconstruct_asset_path(user.ldap_username, project_id, "crops", "0" * 64).parent

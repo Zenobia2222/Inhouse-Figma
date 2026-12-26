@@ -529,16 +529,22 @@ class SfsManager:
         try:
             async with async_session_factory() as db:
                 run = await db.get(SfsRun, run_id)
-                if not run:
-                    yield {"event": "error", "data": json.dumps({"detail": "任务不存在"}, ensure_ascii=False)}
-                    return
-                rows = await db.execute(select(SfsRunEvent).where(SfsRunEvent.run_id == run_id, SfsRunEvent.seq > after_seq).order_by(SfsRunEvent.seq.asc()))
-                for row in rows.scalars().all():
-                    last = max(last, row.seq)
-                    yield {"event": "trace", "data": row.payload_json}
-                if run.status != "running":
-                    yield {"event": "done", "data": json.dumps({"run_id": run.id, "source": run.source, "status": run.status, "markdown": run.markdown, "warnings": json.loads(run.warnings_json or "[]"), "error_message_safe": run.error_message_safe}, ensure_ascii=False)}
-                    return
+                if run:
+                    rows = await db.execute(
+                        select(SfsRunEvent.seq, SfsRunEvent.payload_json)
+                        .where(SfsRunEvent.run_id == run_id, SfsRunEvent.seq > after_seq)
+                        .order_by(SfsRunEvent.seq.asc())
+                    )
+
+            if not run:
+                yield {"event": "error", "data": json.dumps({"detail": "任务不存在"}, ensure_ascii=False)}
+                return
+            for row in rows:
+                last = max(last, row.seq)
+                yield {"event": "trace", "data": row.payload_json}
+            if run.status != "running":
+                yield {"event": "done", "data": json.dumps({"run_id": run.id, "source": run.source, "status": run.status, "markdown": run.markdown, "warnings": json.loads(run.warnings_json or "[]"), "error_message_safe": run.error_message_safe}, ensure_ascii=False)}
+                return
             while True:
                 try:
                     message = await asyncio.wait_for(queue.get(), timeout=10)
@@ -547,10 +553,10 @@ class SfsManager:
                     if not task or task.done():
                         async with async_session_factory() as db:
                             saved = await db.get(SfsRun, run_id)
-                            if saved and saved.status != "running":
-                                yield {"event": "done", "data": json.dumps({"run_id": run_id, "source": saved.source, "status": saved.status, "markdown": saved.markdown, "warnings": json.loads(saved.warnings_json or "[]"), "error_message_safe": saved.error_message_safe}, ensure_ascii=False)}
-                            else:
-                                yield {"event": "done", "data": json.dumps({"run_id": run_id, "status": "failed", "error_message_safe": "未找到运行中的文档任务，请重新生成。"}, ensure_ascii=False)}
+                        if saved and saved.status != "running":
+                            yield {"event": "done", "data": json.dumps({"run_id": run_id, "source": saved.source, "status": saved.status, "markdown": saved.markdown, "warnings": json.loads(saved.warnings_json or "[]"), "error_message_safe": saved.error_message_safe}, ensure_ascii=False)}
+                        else:
+                            yield {"event": "done", "data": json.dumps({"run_id": run_id, "status": "failed", "error_message_safe": "未找到运行中的文档任务，请重新生成。"}, ensure_ascii=False)}
                         return
                     yield {"event": "ping", "data": json.dumps({"ts": datetime.now(timezone.utc).isoformat()})}
                     continue
