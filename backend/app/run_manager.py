@@ -30,8 +30,9 @@ from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
 from app.services.design_library_service import get_library_version
 from app.services.version_write_service import (
+    is_primary_screen as page_is_primary,
     page_version_write_lock,
-    project_lifecycle_lock,
+    project_rw_lock,
     require_live_project,
     version_write,
 )
@@ -263,16 +264,21 @@ class ConcurrentRunManager:
         """Called during FastAPI lifespan startup to clear stale locks after unclean shutdown."""
         async with async_session_factory() as db:
             now = utcnow()
-            await db.execute(
-                update(Run)
+            rows = await db.execute(
+                select(Run, ProjectVersion.version_num)
+                .outerjoin(ProjectVersion, ProjectVersion.run_id == Run.id)
                 .where(Run.status == "running")
-                .values(
-                    status="failed",
-                    error_code="SERVER_RESTARTED",
-                    error_message_safe="服务重启，进行中的任务已安全终止并自动保留上一版本。",
-                    finished_at=now,
-                )
             )
+            for run, version in rows:
+                run.finished_at = now
+                if version is not None:
+                    run.status = "success"
+                    run.result_version = version
+                    run.error_code = run.error_message_safe = run.error_detail_safe = None
+                else:
+                    run.status = "failed"
+                    run.error_code = "SERVER_RESTART"
+                    run.error_message_safe = "服务重启，进行中的任务已安全终止并自动保留上一版本。"
             await db.execute(
                 update(ProjectPage)
                 .where(ProjectPage.is_running == True)  # noqa: E712
@@ -425,7 +431,7 @@ class ConcurrentRunManager:
             status="running",
         )
         slot = _RunSlot(project_id, target_page.id, is_primary_screen, clean_mg_bundle_id)
-        async with project_lifecycle_lock(project_id), page_version_write_lock(target_page.id):
+        async with project_rw_lock(project_id).shared(), page_version_write_lock(target_page.id):
             try:
                 await require_live_project(db, project_id)
                 await request.claim_page(db, run, target_page, clean_mg_bundle_id, is_primary_screen)
@@ -490,59 +496,24 @@ class ConcurrentRunManager:
             )
         return slot.cleanup
 
+    FINISH_BACKOFF = (0.05, 0.15)
+
     async def _finish_run(
         self, slot: _RunSlot, run_id: str, final_status: str, error_code: Optional[str],
         error_safe: Optional[str], error_detail: Optional[str], new_version_num: Optional[int],
     ) -> None:
         try:
-            now = utcnow()
-            async with async_session_factory() as db:
-                await db.execute(
-                    update(Run)
-                    .where(Run.id == run_id)
-                    .values(
-                        status=final_status,
-                        result_version=new_version_num,
-                        error_code=error_code,
-                        error_message_safe=error_safe,
-                        error_detail_safe=error_detail,
-                        finished_at=now,
+            for attempt in range(len(self.FINISH_BACKOFF) + 1):
+                try:
+                    await self._persist_finish(
+                        slot, run_id, final_status, error_code, error_safe, error_detail, new_version_num
                     )
-                )
-                await db.execute(
-                    update(ProjectPage)
-                    .where(ProjectPage.id == slot.page_id, ProjectPage.active_run_id == run_id)
-                    .values(
-                        is_running=False,
-                        active_run_id=None,
-                        updated_at=now,
-                    )
-                )
-                if slot.is_primary_screen:
-                    await db.execute(
-                        update(Project)
-                        .where(Project.id == slot.project_id, Project.active_run_id == run_id)
-                        .values(
-                            is_running=False,
-                            active_run_id=None,
-                            updated_at=now,
-                        )
-                    )
-                if slot.mastergo_bundle_id and final_status != "success":
-                    await db.execute(
-                        update(MasterGoBundle)
-                        .where(
-                            MasterGoBundle.id == slot.mastergo_bundle_id,
-                            MasterGoBundle.state == "GENERATING",
-                        )
-                        .values(state="READY", updated_at=now)
-                    )
-                await db.commit()
-        finally:
-            self._active_slots.pop(run_id, None)
-            self._tasks.pop(run_id, None)
-            self._seq_counters.pop(run_id, None)
-            self._seq_locks.pop(run_id, None)
+                    break
+                except Exception:
+                    if attempt == len(self.FINISH_BACKOFF):
+                        logger.exception("Run %s pending restart recovery", run_id)
+                        raise
+                    await asyncio.sleep(self.FINISH_BACKOFF[attempt])
             self.bus.publish(run_id, {
                 "event": "done",
                 "data": {
@@ -550,7 +521,60 @@ class ConcurrentRunManager:
                     "result_version": new_version_num, "error_message_safe": error_safe,
                 },
             })
+        finally:
+            self._active_slots.pop(run_id, None)
+            self._tasks.pop(run_id, None)
+            self._seq_counters.pop(run_id, None)
+            self._seq_locks.pop(run_id, None)
             self.bus.publish(run_id, None)
+
+    async def _persist_finish(
+        self, slot: _RunSlot, run_id: str, final_status: str, error_code: Optional[str],
+        error_safe: Optional[str], error_detail: Optional[str], new_version_num: Optional[int],
+    ) -> None:
+        now = utcnow()
+        async with async_session_factory() as db:
+            await db.execute(
+                update(Run)
+                .where(Run.id == run_id)
+                .values(
+                    status=final_status,
+                    result_version=new_version_num,
+                    error_code=error_code,
+                    error_message_safe=error_safe,
+                    error_detail_safe=error_detail,
+                    finished_at=now,
+                )
+            )
+            await db.execute(
+                update(ProjectPage)
+                .where(ProjectPage.id == slot.page_id, ProjectPage.active_run_id == run_id)
+                .values(
+                    is_running=False,
+                    active_run_id=None,
+                    updated_at=now,
+                )
+            )
+            if slot.is_primary_screen:
+                await db.execute(
+                    update(Project)
+                    .where(Project.id == slot.project_id, Project.active_run_id == run_id)
+                    .values(
+                        is_running=False,
+                        active_run_id=None,
+                        updated_at=now,
+                    )
+                )
+            if slot.mastergo_bundle_id and final_status != "success":
+                await db.execute(
+                    update(MasterGoBundle)
+                    .where(
+                        MasterGoBundle.id == slot.mastergo_bundle_id,
+                        MasterGoBundle.state == "GENERATING",
+                    )
+                    .values(state="READY", updated_at=now)
+                )
+            await db.commit()
 
     async def cancel_run(self, db: AsyncSession, user_ldap: str, run_id: str) -> bool:
         run = await db.get(Run, run_id)
@@ -1945,7 +1969,7 @@ class _RunExecution:
             db, self.user_ldap, self.project_id, self.page_id,
             on_commit=mark_published,
             archive_existing=archive_v1 if self.mode == "redesign" else None,
-        ) as (ver_row, _, _undo):
+        ) as (ver_row, current_page, _undo):
             version_id, next_ver = ver_row.id, ver_row.version_num
             ver_row.parent_version = 0 if self.mode == "redesign" else self.baseline_version
             ver_row.referenced_hashes = json.dumps(self.validation.referenced_hashes)
@@ -1980,7 +2004,7 @@ class _RunExecution:
                         updated_at=utcnow(),
                     )
                 )
-            if self.is_primary_screen or not self.page_id:
+            if current_page is None or await page_is_primary(db, current_page):
                 await db.execute(
                     update(Project)
                     .where(Project.id == self.project_id)

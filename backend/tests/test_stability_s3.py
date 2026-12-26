@@ -455,7 +455,7 @@ async def snapshot(page, num):
 async def test_baseline_vs_run(screen, monkeypatch, project_scope):
     from app.config import settings
     from app.run_manager import ConcurrentRunManager
-    from app.services.version_write_service import page_version_write_lock, project_lifecycle_lock
+    from app.services.version_write_service import page_version_write_lock, project_rw_lock
 
     client, pid, page = screen
     url = f"/api/pages/{page}"
@@ -474,9 +474,9 @@ async def test_baseline_vs_run(screen, monkeypatch, project_scope):
     blocked = []
 
     def claim(project_id):
-        blocked.append((project_lifecycle_lock(project_id).locked(), page_version_write_lock(page).locked()))
+        blocked.append((project_rw_lock(project_id).locked(), page_version_write_lock(page).locked()))
         attempted.set()
-        return project_lifecycle_lock(project_id)
+        return project_rw_lock(project_id)
 
     class Runner:
         async def run(self, ctx, emit):
@@ -489,7 +489,7 @@ async def test_baseline_vs_run(screen, monkeypatch, project_scope):
 
     monkeypatch.setattr(settings, "require_byok", False)
     monkeypatch.setattr(AsyncSession, "execute", pause_lookup)
-    monkeypatch.setattr("app.run_manager.project_lifecycle_lock", claim)
+    monkeypatch.setattr("app.run_manager.project_rw_lock", claim)
     monkeypatch.setattr("app.run_manager.get_agent_runner", lambda engine: Runner())
     manager = ConcurrentRunManager()
     async with asyncio.timeout(10), async_session_factory() as db:
@@ -598,3 +598,83 @@ async def test_legacy_studio_nested_entry_and_archive(screen):
     archive = archive_nas_version_snapshot(USER, pid, 1, "legacy", page, nas_path=str(entry))
     assert (archive / "index.html").is_file()
     assert (archive / "html_src" / "folder" / "entry.html").read_bytes() == entry.read_bytes()
+
+
+async def test_deleted_project_during_import(screen, monkeypatch):
+    from app.services.version_write_service import project_rw_lock
+
+    client, pid, page = screen
+    deleting, waiting = asyncio.Event(), asyncio.Event()
+    delete = AsyncSession.delete
+    lock = project_rw_lock(pid)
+    shared = lock.shared
+
+    async def pause_delete(db, row):
+        if isinstance(row, Project) and row.id == pid:
+            deleting.set()
+            await waiting.wait()
+        await delete(db, row)
+
+    def observe_reader():
+        waiting.set()
+        return shared()
+
+    monkeypatch.setattr(AsyncSession, "delete", pause_delete)
+    monkeypatch.setattr(lock, "shared", observe_reader)
+    async with asyncio.timeout(5):
+        removal = asyncio.create_task(client.delete(f"/api/projects/{pid}"))
+        await deleting.wait()
+        request = asyncio.create_task(client.post(f"/api/pages/{page}/import-html", json=body("race")))
+        await waiting.wait()
+        assert lock.locked() and not request.done()
+        assert (await removal).status_code == 200
+        assert (await request).status_code == 404
+
+
+async def test_parallel_version_writes_in_one_project(screen, monkeypatch):
+    from app.services import version_write_service as service
+
+    client, pid, first = screen
+    second = (await client.post(f"/api/projects/{pid}/pages", json={"name": "B"})).json()["id"]
+    reserve = service._reserve_version
+    barrier = asyncio.Barrier(2)
+
+    async def overlap(*args):
+        # Meet inside both locks before SQLite serializes the INSERTs.
+        await barrier.wait()
+        return await reserve(*args)
+
+    monkeypatch.setattr(service, "_reserve_version", overlap)
+    async with asyncio.timeout(5):
+        responses = await asyncio.gather(*(
+            client.post(f"/api/pages/{page}/import-html", json=body(page)) for page in (first, second)
+        ))
+    assert [r.status_code for r in responses] == [201, 201]
+
+
+async def test_writer_priority_and_cancelled_writer():
+    from app.services.version_write_service import project_rw_lock
+
+    lock = project_rw_lock("priority")
+    order = []
+
+    async def enter(context, label):
+        async with context:
+            order.append(label)
+
+    async with asyncio.timeout(3):
+        async with lock.shared():
+            writer = asyncio.create_task(enter(lock.exclusive(), "writer"))
+            reader = asyncio.create_task(enter(lock.shared(), "reader"))
+            await asyncio.sleep(0)
+            assert not order
+        await asyncio.gather(writer, reader)
+        assert order == ["writer", "reader"]
+        async with lock.shared():
+            writer = asyncio.create_task(enter(lock.exclusive(), "cancel"))
+            reader = asyncio.create_task(enter(lock.shared(), "next"))
+            await asyncio.sleep(0)
+            writer.cancel()
+            await asyncio.gather(writer, return_exceptions=True)
+            await reader
+        assert order[-1] == "next"

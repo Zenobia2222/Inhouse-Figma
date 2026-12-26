@@ -23,7 +23,7 @@ from app.runners import AgentRunContext, get_agent_runner
 from app.runners.base import CardStatus, CardType
 from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
-from app.services.version_write_service import project_lifecycle_lock, require_live_project
+from app.services.version_write_service import page_version_write_lock, project_rw_lock, require_live_project
 from app.storage import atomic_write_text, get_nas_version_html_path, get_project_sfs_dir, get_user_sfs_skill_path
 
 logger = logging.getLogger(__name__)
@@ -356,18 +356,67 @@ class SfsManager:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="API_KEY_REQUIRED: 请先配置个人 API Key")
         else:
             api_key = settings.llm_api_key
-        async with project_lifecycle_lock(project_id):
+        async with project_rw_lock(project_id).shared(), page_version_write_lock(page.id):
             await require_live_project(db, project_id)
+            if not await db.scalar(select(ProjectPage.id).where(
+                ProjectPage.id == page.id, ProjectPage.project_id == project_id
+            )):
+                raise HTTPException(status_code=404, detail="页面不存在")
             run = SfsRun(project_id=project_id, page_id=page.id, user_ldap=user_ldap, source=source, version_num=selected_version, include_session=include_session and source != "selection", instruction=instruction.strip())
             db.add(run)
             await db.commit()
-        run = await self.get_run(db, user_ldap, run.id)
-        task = asyncio.create_task(
-            self._execute(run, page.page_type, html_path, files or [], api_key, setting, targets or [], skill_override),
-            name=f"sfs-run-{run.id}",
-        )
-        self.tasks[run.id] = task
+        run_id = run.id
+        try:
+            run = await self.get_run(db, user_ldap, run_id)
+            work = self._execute(
+                run, page.page_type, html_path, files or [], api_key, setting, targets or [], skill_override
+            )
+            try:
+                task = asyncio.create_task(work, name=f"sfs-run-{run_id}")
+            except BaseException:
+                work.close()
+                raise
+        except (Exception, asyncio.CancelledError):
+            await asyncio.shield(self._start_failed(run_id))
+            raise
+        self.tasks[run_id] = task
+        task.add_done_callback(lambda done: self._on_done(run_id, done))
         return run
+
+    def _on_done(self, run_id, task):
+        # Cancellation before the coroutine's first step skips its finally block.
+        if task.cancelled() and self.tasks.get(run_id) is task:
+            self.tasks[run_id] = asyncio.get_running_loop().create_task(self._start_failed(run_id))
+
+    async def _start_failed(self, run_id):
+        await self._finish(run_id, "failed", "SFS 任务启动失败，请稍后重试。")
+
+    FINISH_BACKOFF = (0.05, 0.15)
+
+    async def _finish(self, run_id, status, error, source=None, markdown=None, warnings=None):
+        try:
+            values = dict(status=status, error_message_safe=error, finished_at=utcnow(),
+                          markdown=markdown, warnings_json=json.dumps(warnings or [], ensure_ascii=False))
+            for attempt in range(len(self.FINISH_BACKOFF) + 1):
+                try:
+                    async with async_session_factory() as db:
+                        await db.execute(update(SfsRun).where(SfsRun.id == run_id).values(**values))
+                        await db.commit()
+                    break
+                except Exception:
+                    if attempt == len(self.FINISH_BACKOFF):
+                        logger.exception("SFS run %s pending restart recovery", run_id)
+                        return
+                    await asyncio.sleep(self.FINISH_BACKOFF[attempt])
+            self.bus.publish(run_id, {"event": "done", "data": {
+                "run_id": run_id, "source": source, "status": status, "markdown": markdown,
+                "warnings": warnings or [], "error_message_safe": error,
+            }})
+        finally:
+            self.bus.publish(run_id, None)
+            self.tasks.pop(run_id, None)
+            self._seq.pop(run_id, None)
+            self._locks.pop(run_id, None)
 
     async def _execute(
         self, run: SfsRun, page_type: str, html_path: Optional[Path], files: list[tuple[str, bytes]],
@@ -469,14 +518,13 @@ class SfsManager:
             logger.exception("SFS run failed: run_id=%s page_id=%s error=%s", run_id, run.page_id, error)
             await self._emit(run_id, "validate", "error", f"{document}生成失败", error)
         finally:
-            async with async_session_factory() as db:
-                await db.execute(update(SfsRun).where(SfsRun.id == run_id).values(status=final_status, error_message_safe=error, finished_at=utcnow(), markdown=markdown, warnings_json=json.dumps(warnings, ensure_ascii=False)))
-                await db.commit()
-            self.bus.publish(run_id, {"event": "done", "data": {"run_id": run_id, "source": source, "status": final_status, "markdown": markdown, "warnings": warnings, "error_message_safe": error}})
-            self.bus.publish(run_id, None)
-            self.tasks.pop(run_id, None)
-            self._seq.pop(run_id, None)
-            self._locks.pop(run_id, None)
+            # Keep a strong reference and transfer ownership before cancellation can
+            # make the done callback mistake finalization for a failed launch.
+            cleanup = asyncio.get_running_loop().create_task(
+                self._finish(run_id, final_status, error, source, markdown, warnings)
+            )
+            self.tasks[run_id] = cleanup
+            await asyncio.shield(cleanup)
 
     @staticmethod
     def _read_sfs(root: Path, source_skill: str, facts: dict, warnings: list[str]) -> tuple[str, str]:

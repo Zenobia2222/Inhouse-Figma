@@ -454,3 +454,187 @@ async def test_deleted_project_rejects_stale_sfs_start(screens, monkeypatch):
         assert error.value.status_code == 404
         assert not manager.tasks
         assert await db.scalar(select(SfsRun.id).where(SfsRun.project_id == pid)) is None
+
+
+async def test_delete_primary_mirrors_next_screen(screens):
+    client, pid, first, second = screens
+    assert (await client.post(f"/api/pages/{first}/import-html", json=html_body("V1"))).status_code == 201
+    async with async_session_factory() as db:
+        page = await db.get(ProjectPage, second)
+        page.session_id, page.pending_revert_note = "second", "note"
+        await db.commit()
+    assert (await client.delete(f"/api/pages/{first}")).status_code == 200
+    async with async_session_factory() as db:
+        project = await db.get(Project, pid)
+        assert project.current_version == project.baseline_version == 0
+        assert (project.session_id, project.pending_revert_note) == ("second", "note")
+
+
+@pytest.mark.parametrize("signal", ["page", "run", "sfs"])
+async def test_delete_page_rechecks_running_under_lock(screens, monkeypatch, signal):
+    from app.services.version_write_service import page_version_write_lock
+
+    client, pid, first, _ = screens
+    lock = page_version_write_lock(first)
+    waiting = asyncio.Event()
+    acquire = lock.acquire
+
+    async def observe():
+        waiting.set()
+        return await acquire()
+
+    async with lock:
+        monkeypatch.setattr(lock, "acquire", observe)
+        request = asyncio.create_task(client.delete(f"/api/pages/{first}"))
+        request.add_done_callback(lambda _: waiting.set())
+        await asyncio.wait_for(waiting.wait(), 3)
+        assert not request.done()
+        async with async_session_factory() as db:
+            if signal == "page":
+                (await db.get(ProjectPage, first)).is_running = True
+            elif signal == "run":
+                db.add(Run(project_id=pid, page_id=first, user_ldap=USER, prompt="x", status="running"))
+            else:
+                db.add(SfsRun(project_id=pid, page_id=first, user_ldap=USER, source="html", status="running"))
+            await db.commit()
+    assert (await request).status_code == 409
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+async def test_terminal_retry_and_restart(screens, manager, monkeypatch, persistent):
+    from app.run_manager import _RunSlot
+
+    _, pid, first, _ = screens
+    async with async_session_factory() as db:
+        run = Run(project_id=pid, page_id=first, user_ldap=USER, prompt="x", status="running")
+        db.add(run)
+        await db.flush()
+        rid = run.id
+        db.add(ProjectVersion(project_id=pid, page_id=first, version_num=1, nas_path="v1", run_id=rid))
+        for owner in (await db.get(Project, pid), await db.get(ProjectPage, first)):
+            owner.is_running, owner.active_run_id = True, rid
+        await db.commit()
+    queue = manager.bus.subscribe(rid)
+    manager._active_slots[rid] = _RunSlot(pid, first, True, None)
+    attempts = 0
+
+    def flaky():
+        nonlocal attempts
+        attempts += 1
+        if persistent or attempts == 1:
+            raise RuntimeError("offline")
+        return async_session_factory()
+
+    with monkeypatch.context() as patch:
+        patch.setattr("app.run_manager.async_session_factory", flaky)
+        task = manager._schedule_finish(rid, "success", None, None, new_version_num=1)
+        if persistent:
+            with pytest.raises(RuntimeError, match="offline"):
+                await task
+            assert queue.get_nowait() is None
+            assert manager.active_slot_count == 0
+            assert attempts == 3
+        else:
+            await task
+            assert attempts == 2
+            assert queue.get_nowait()["event"] == "done"
+            assert queue.get_nowait() is None
+    if persistent:
+        await manager.recover_orphaned_runs()
+    run, _ = await assert_released(manager, pid, first, "success")
+    assert run.result_version == 1 and run.error_code is run.error_message_safe is None
+
+
+async def test_restart_distinguishes_committed_run(screens, manager):
+    _, pid, first, second = screens
+    async with async_session_factory() as db:
+        runs = [Run(project_id=pid, page_id=p, user_ldap=USER, prompt="x", status="running")
+                for p in (first, second)]
+        db.add_all(runs)
+        await db.flush()
+        db.add(ProjectVersion(project_id=pid, page_id=first, version_num=1, nas_path="v1", run_id=runs[0].id))
+        await db.commit()
+    await manager.recover_orphaned_runs()
+    async with async_session_factory() as db:
+        saved, interrupted = [await db.get(Run, r.id) for r in runs]
+        assert (saved.status, saved.result_version) == ("success", 1)
+        assert saved.error_code is saved.error_message_safe is None
+        assert interrupted.status == "failed" and interrupted.error_code == "SERVER_RESTART"
+
+
+@pytest.mark.parametrize("fault", ["get", "dispatch", "cancel"])
+async def test_sfs_start_compensation(screens, monkeypatch, fault):
+    from app.sfs_manager import SfsManager
+
+    client, pid, first, _ = screens
+    manager = SfsManager()
+    monkeypatch.setattr(settings, "require_byok", False)
+
+    async def fail_get(*args):
+        raise RuntimeError("secret")
+
+    def dispatch(coro, **kwargs):
+        if kwargs.get("name", "").startswith("sfs-run-"):
+            raise RuntimeError("secret")
+        return asyncio.get_running_loop().create_task(coro, **kwargs)
+
+    async with async_session_factory() as db:
+        page = await db.get(ProjectPage, first)
+        start = manager.start_run(db, USER, page, "upload", None, False, "", [("index.html", b"test")])
+        if fault == "cancel":
+            run = await start
+            task = manager.tasks[run.id]
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            async with asyncio.timeout(2):
+                while manager.tasks:
+                    await asyncio.sleep(0.01)
+        else:
+            with monkeypatch.context() as patch:
+                if fault == "get":
+                    patch.setattr(manager, "get_run", fail_get)
+                else:
+                    patch.setattr(asyncio, "create_task", dispatch)
+                with pytest.raises(RuntimeError, match="secret"):
+                    await start
+    async with async_session_factory() as db:
+        run = (await db.scalars(select(SfsRun).where(SfsRun.project_id == pid))).one()
+        assert run.status == "failed" and run.finished_at
+        assert run.error_message_safe and "secret" not in run.error_message_safe
+    assert not manager.tasks
+    assert (await client.delete(f"/api/projects/{pid}")).status_code == 200
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+async def test_sfs_terminal_retry(screens, monkeypatch, persistent):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.sfs_manager import SfsManager
+
+    _, pid, first, _ = screens
+    manager = SfsManager()
+    async with async_session_factory() as db:
+        run = SfsRun(project_id=pid, page_id=first, user_ldap=USER, source="upload", status="running")
+        db.add(run)
+        await db.commit()
+    queue = manager.bus.subscribe(run.id)
+    commit = AsyncSession.commit
+    attempts = 0
+
+    async def flaky(db):
+        nonlocal attempts
+        attempts += 1
+        if persistent or attempts == 1:
+            raise RuntimeError("offline")
+        await commit(db)
+
+    monkeypatch.setattr(AsyncSession, "commit", flaky)
+    await manager._finish(run.id, "success", None, "upload", "document", [])
+    async with async_session_factory() as db:
+        saved = await db.get(SfsRun, run.id)
+        if persistent:
+            assert attempts == 3 and saved.status == "running"
+        else:
+            assert attempts == 2 and saved.status == "success" and saved.markdown == "document"
+            assert queue.get_nowait()["event"] == "done"
+        assert queue.get_nowait() is None

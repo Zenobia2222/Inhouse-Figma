@@ -34,7 +34,7 @@ from app.schemas import (
     UserInfo,
 )
 from app.services.version_write_service import (
-    is_primary_screen, page_version_write_lock, project_lifecycle_lock, version_write,
+    is_primary_screen, page_version_write_lock, project_rw_lock, version_write,
 )
 from app.storage import (
     copy_tree_filtered,
@@ -307,7 +307,7 @@ async def apply_version_visual_patch(
 
 
 async def _set_baseline(db, user, project_id, page_id, number, *, project_scope):
-    async with project_lifecycle_lock(project_id), page_version_write_lock(page_id):
+    async with project_rw_lock(project_id).shared(), page_version_write_lock(page_id):
         proj = await db.get(Project, project_id, populate_existing=True)
         pg = await db.get(ProjectPage, page_id, populate_existing=True, with_for_update=True)
         if not proj or proj.owner_ldap != user or not pg or pg.project_id != project_id:

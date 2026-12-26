@@ -16,7 +16,7 @@ from app.schemas import (
     ProjectRename,
     UserInfo,
 )
-from app.services.version_write_service import project_lifecycle_lock
+from app.services.version_write_service import project_rw_lock
 from app.storage import (
     delete_project_storage,
     get_project_workdir,
@@ -163,7 +163,7 @@ async def delete_project(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    async with project_lifecycle_lock(project_id):
+    async with project_rw_lock(project_id).exclusive():
         proj = await db.get(Project, project_id, populate_existing=True)
         if not proj or proj.owner_ldap != user.ldap_username:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")

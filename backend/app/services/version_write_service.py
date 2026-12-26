@@ -19,12 +19,73 @@ from app.storage import get_nas_project_versions_dir
 logger = logging.getLogger(__name__)
 
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-_project_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 
-def project_lifecycle_lock(project_id: str) -> asyncio.Lock:
-    """Acquire before the page lock when both are needed."""
-    return _project_locks.setdefault(project_id, asyncio.Lock())
+class ProjectRWLock:
+    """Writer-preferring lock. State changes never yield on the event loop."""
+
+    def __init__(self):
+        self._changed = asyncio.Event()
+        self._readers = self._waiting = 0
+        self._writing = False
+
+    def locked(self) -> bool:
+        return self._writing or self._readers > 0
+
+    def _notify(self):
+        self._changed.set()
+        self._changed.clear()
+
+    @asynccontextmanager
+    async def shared(self):
+        while self._writing or self._waiting:
+            await self._changed.wait()
+        self._readers += 1
+        try:
+            yield
+        finally:
+            self._readers -= 1
+            if not self._readers:
+                self._notify()
+
+    def exclusive(self):
+        return self
+
+    async def acquire(self):
+        self._waiting += 1
+        try:
+            while self.locked():
+                await self._changed.wait()
+            self._writing = True
+            return True
+        finally:
+            self._waiting -= 1
+            if not self._writing:  # cancelled writer may have blocked readers
+                self._notify()
+
+    def release(self):
+        if not self._writing:
+            raise RuntimeError("Project write lock is not acquired")
+        self._writing = False
+        self._notify()
+
+    async def __aenter__(self):
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, *exc):
+        self.release()
+
+
+_project_locks: WeakValueDictionary[str, ProjectRWLock] = WeakValueDictionary()
+
+
+def project_rw_lock(project_id: str) -> ProjectRWLock:
+    return _project_locks.setdefault(project_id, ProjectRWLock())
+
+
+def project_lifecycle_lock(project_id: str) -> ProjectRWLock:
+    return project_rw_lock(project_id).exclusive()
 
 
 async def require_live_project(db: AsyncSession, project_id: str) -> None:
@@ -53,6 +114,7 @@ def page_version_write_lock(page_id: str) -> asyncio.Lock:
 async def _reserve_version(
     db: AsyncSession, project_id: str, page_id: str | None, redesign: bool
 ) -> tuple[ProjectVersion, ProjectPage | None]:
+    await require_live_project(db, project_id)
     page = None
     if page_id:
         # Refresh ORM state loaded by ownership checks before waiting.
@@ -62,7 +124,9 @@ async def _reserve_version(
             .execution_options(populate_existing=True)
             .with_for_update()
         )
-        page = result.scalar_one()
+        page = result.scalar_one_or_none()
+        if page is None:
+            raise HTTPException(status_code=404, detail="页面不存在")
     scope = (
         ProjectVersion.page_id == page_id
         if page_id
@@ -166,7 +230,7 @@ async def version_write(
     Callers publish via atomic temporary files/trees inside the exclusively
     created directory. Rollback callbacks run before releasing the page lock.
     """
-    async with page_version_write_lock(page_id or project_id):
+    async with project_rw_lock(project_id).shared(), page_version_write_lock(page_id or project_id):
         try:
             row, page = await _reserve_version(
                 db, project_id, page_id, archive_existing is not None
