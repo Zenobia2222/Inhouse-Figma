@@ -36,6 +36,7 @@ assets/local_assets/*
 
 #Design documents
 docs/*
+!docs/MODERNIZATION_PLAN.md
 
 # Runtime logs (including daily rotated & error logs)
 *.log
