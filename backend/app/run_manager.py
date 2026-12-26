@@ -397,6 +397,7 @@ class ConcurrentRunManager:
                 select(ProjectVersion).where(
                     ProjectVersion.page_id == target_page.id,
                     ProjectVersion.version_num == effective_baseline,
+                    ProjectVersion.is_deleted.is_(False),
                 )
             )
             if not ver_check.scalar_one_or_none():

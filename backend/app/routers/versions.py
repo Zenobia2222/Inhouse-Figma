@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import get_current_user
 from app.commit_suggester import suggest_for_html_import, suggest_for_visual_patch
 from app.database import get_db
-from app.models import Project, ProjectPage, ProjectVersion, utcnow
+from app.models import Project, ProjectPage, ProjectVersion, Run, utcnow
 from app.routers.deps import require_owned_page, require_owned_project
 from app.routers.projects import ensure_project_pages, get_default_screen_page
 from app.routers.serializers import (
@@ -25,6 +25,7 @@ from app.routers.serializers import (
 )
 from app.schemas import (
     CommitMessageUpdate,
+    DeletePageVersionOut,
     ImportHtmlOut,
     ImportHtmlRequest,
     PageOut,
@@ -72,6 +73,7 @@ async def _require_version(db: AsyncSession, page: ProjectPage, version_num: int
         select(ProjectVersion).execution_options(populate_existing=True).where(
             ProjectVersion.project_id == page.project_id,
             ProjectVersion.page_id == page.id,
+            ProjectVersion.is_deleted.is_(False),
             ProjectVersion.version_num == version_num,
         )
     )
@@ -79,6 +81,15 @@ async def _require_version(db: AsyncSession, page: ProjectPage, version_num: int
     if not ver:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
     return ver
+
+
+async def _list_alive_versions(db: AsyncSession, page_id: str) -> list[ProjectVersionOut]:
+    res = await db.execute(
+        select(ProjectVersion)
+        .where(ProjectVersion.page_id == page_id, ProjectVersion.is_deleted.is_(False))
+        .order_by(ProjectVersion.version_num.desc())
+    )
+    return [serialize_version(v) for v in res.scalars().all()]
 
 
 def _sync_project_version(proj: Project, default_page: ProjectPage) -> None:
@@ -214,13 +225,7 @@ async def list_versions(
 ):
     proj = await require_owned_project(db, project_id, user)
     default_page = await get_default_screen_page(db, proj)
-
-    res = await db.execute(
-        select(ProjectVersion)
-        .where(ProjectVersion.project_id == project_id, ProjectVersion.page_id == default_page.id)
-        .order_by(ProjectVersion.version_num.desc())
-    )
-    return [serialize_version(v) for v in res.scalars().all()]
+    return await _list_alive_versions(db, default_page.id)
 
 
 @project_router.patch("/api/projects/{project_id}/versions/{version_num}/commit-message", response_model=ProjectVersionOut)
@@ -438,12 +443,57 @@ async def list_page_versions(
     db: AsyncSession = Depends(get_db),
 ):
     _, pg = await require_owned_page(db, page_id, user)
-    res = await db.execute(
-        select(ProjectVersion)
-        .where(ProjectVersion.page_id == pg.id)
-        .order_by(ProjectVersion.version_num.desc())
-    )
-    return [serialize_version(v) for v in res.scalars().all()]
+    return await _list_alive_versions(db, pg.id)
+
+
+@page_router.delete("/api/pages/{page_id}/versions/{version_num}", response_model=DeletePageVersionOut)
+async def delete_page_version(
+    page_id: str,
+    version_num: int,
+    user: UserInfo = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj, pg = await require_owned_page(db, page_id, user)
+    async with project_rw_lock(proj.id).shared(), page_version_write_lock(pg.id):
+        proj = await db.get(Project, proj.id, populate_existing=True)
+        pg = await db.get(ProjectPage, pg.id, populate_existing=True, with_for_update=True)
+        if not proj or proj.owner_ldap != user.ldap_username or not pg or pg.project_id != proj.id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="页面不存在或无访问权限")
+        if pg.is_running or await db.scalar(
+            select(Run.id).where(Run.page_id == pg.id, Run.status == "running").limit(1)
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="当前页面有任务正在运行，请等待结束后再删除版本")
+
+        ver = await db.scalar(
+            select(ProjectVersion).execution_options(populate_existing=True).where(
+                ProjectVersion.page_id == pg.id,
+                ProjectVersion.version_num == version_num,
+                ProjectVersion.is_deleted.is_(False),
+            )
+        )
+        if ver is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在或已删除")
+
+        primary = await is_primary_screen(db, pg)
+        # Keep the row so MAX(version_num) still reserves its number for future writes.
+        ver.is_deleted = True
+        await db.flush()
+        versions = await _list_alive_versions(db, pg.id)
+        latest_alive = versions[0].version_num if versions else 0
+        pg.current_version = latest_alive
+        if pg.baseline_version == version_num:
+            pg.baseline_version = latest_alive
+        if not latest_alive:
+            pg.pending_revert_note = None
+        if primary:
+            _sync_project_version(proj, pg)
+        else:
+            pg.updated_at = proj.updated_at = utcnow()
+        await db.commit()
+        await db.refresh(pg)
+        return DeletePageVersionOut(
+            deleted_version_num=version_num, page=serialize_page(pg), versions=versions
+        )
 
 
 @page_router.patch("/api/pages/{page_id}/versions/{version_num}/commit-message", response_model=ProjectVersionOut)
@@ -455,15 +505,7 @@ async def update_page_version_commit_message(
     db: AsyncSession = Depends(get_db),
 ):
     _, pg = await require_owned_page(db, page_id, user)
-    res = await db.execute(
-        select(ProjectVersion).where(
-            ProjectVersion.page_id == pg.id,
-            ProjectVersion.version_num == version_num,
-        )
-    )
-    ver = res.scalar_one_or_none()
-    if not ver:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+    ver = await _require_version(db, pg, version_num)
     ver.commit_message = body.commit_message
     await db.commit()
     await db.refresh(ver)
@@ -478,15 +520,7 @@ async def preview_page_version(
     db: AsyncSession = Depends(get_db),
 ):
     proj, pg = await require_owned_page(db, page_id, user)
-    res = await db.execute(
-        select(ProjectVersion).where(
-            ProjectVersion.page_id == pg.id,
-            ProjectVersion.version_num == version_num,
-        )
-    )
-    ver = res.scalar_one_or_none()
-    if not ver:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+    ver = await _require_version(db, pg, version_num)
     try:
         html = read_nas_version_html(user.ldap_username, proj.id, version_num, page_id=pg.id, nas_path=ver.nas_path)
     except FileNotFoundError:
@@ -516,15 +550,7 @@ async def apply_page_version_visual_patch(
             status_code=status.HTTP_409_CONFLICT,
             detail="AI 任务运行中禁止保存可视化微调，请等待任务完成或先停止任务",
         )
-    res = await db.execute(
-        select(ProjectVersion).where(
-            ProjectVersion.page_id == pg.id,
-            ProjectVersion.version_num == version_num,
-        )
-    )
-    ver = res.scalar_one_or_none()
-    if not ver:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+    await _require_version(db, pg, version_num)
 
     ver_row, validation = await _save_version(
         db, user.ldap_username, proj, pg, body, project_scope=False, version_num=version_num
@@ -560,15 +586,7 @@ async def export_page_version_offline(
     db: AsyncSession = Depends(get_db),
 ):
     proj, pg = await require_owned_page(db, page_id, user)
-    res = await db.execute(
-        select(ProjectVersion).where(
-            ProjectVersion.page_id == pg.id,
-            ProjectVersion.version_num == version_num,
-        )
-    )
-    ver = res.scalar_one_or_none()
-    if not ver:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
+    ver = await _require_version(db, pg, version_num)
     html = read_nas_version_html(user.ldap_username, proj.id, version_num, page_id=pg.id, nas_path=ver.nas_path)
     hashes = json.loads(ver.referenced_hashes or "[]")
     export_title = f"{proj.name}_{pg.name}" if pg.page_type == "screen" else f"{proj.name}_联调原型"

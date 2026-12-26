@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, History, Loader2, MessageSquarePlus, Pencil, X } from 'lucide-react'
+import { Check, ChevronDown, History, Loader2, MessageSquarePlus, Pencil, Trash2, X } from 'lucide-react'
 import type { ProjectVersion, ShellLayout } from '../types'
 
 interface VersionDropdownPopoverProps {
@@ -9,8 +9,10 @@ interface VersionDropdownPopoverProps {
   latestVersion: number
   shellLayout: ShellLayout
   closeSignal: number
+  disabledDelete?: boolean
   onSelectVersion: (versionNum: number) => void
   onUpdateCommitMessage?: (versionNum: number, commitMessage: string) => Promise<void>
+  onDeleteVersion?: (versionNum: number) => Promise<void>
 }
 
 function formatLocalTime(iso: string): string {
@@ -33,11 +35,14 @@ export const VersionDropdownPopover: React.FC<VersionDropdownPopoverProps> = ({
   latestVersion,
   shellLayout,
   closeSignal,
+  disabledDelete = false,
   onSelectVersion,
   onUpdateCommitMessage,
+  onDeleteVersion,
 }) => {
   const [open, setOpen] = useState(false)
   const [editingVersionNum, setEditingVersionNum] = useState<number | null>(null)
+  const [deletingVersionNum, setDeletingVersionNum] = useState<number | null>(null)
   const [draft, setDraft] = useState('')
   const [isComposing, setIsComposing] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -164,6 +169,22 @@ export const VersionDropdownPopover: React.FC<VersionDropdownPopoverProps> = ({
     }
   }
 
+  const handleDelete = async (e: React.MouseEvent, versionNum: number) => {
+    e.stopPropagation()
+    if (!onDeleteVersion || disabledDelete || deletingVersionNum !== null) return
+    if (!window.confirm(`删除 V${versionNum}？其他版本编号保持不变。`)) return
+    setDeletingVersionNum(versionNum)
+    try {
+      await onDeleteVersion(versionNum)
+      if (editingVersionNum === versionNum) {
+        setEditingVersionNum(null)
+        setDraft('')
+      }
+    } finally {
+      setDeletingVersionNum(null)
+    }
+  }
+
   const triggerLabel = currentVer
     ? `V${currentVer.version_num}${currentVer.parent_version > 0 ? ` (基于 V${currentVer.parent_version})` : ' (首版)'}${
         currentVer.version_num === latestVersion ? ' · 最新' : ''
@@ -250,7 +271,7 @@ export const VersionDropdownPopover: React.FC<VersionDropdownPopoverProps> = ({
                     onSelectVersion(v.version_num)
                     closeAll()
                   }}
-                  className={`rounded-lg px-2 py-1.5 transition border ${
+                  className={`group rounded-lg px-2 py-1.5 transition border ${
                     isEditing ? 'cursor-default' : 'cursor-pointer'
                   }`}
                   style={{
@@ -297,9 +318,26 @@ export const VersionDropdownPopover: React.FC<VersionDropdownPopoverProps> = ({
                             </span>
                           )}
                         </div>
-                        <span className="text-[10px] font-mono shrink-0" style={{ color: 'var(--pf-text-muted)' }}>
-                          {formatLocalTime(v.created_at)}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[10px] font-mono" style={{ color: 'var(--pf-text-muted)' }}>
+                            {formatLocalTime(v.created_at)}
+                          </span>
+                          {onDeleteVersion && !isEditing && (
+                            <button
+                              type="button"
+                              disabled={disabledDelete || deletingVersionNum !== null}
+                              onClick={(e) => void handleDelete(e, v.version_num)}
+                              title={disabledDelete ? '任务运行中，暂不可删除版本' : `删除 V${v.version_num}`}
+                              className="p-0.5 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-red-500/15 text-red-400 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed transition"
+                            >
+                              {deletingVersionNum === v.version_num ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3 h-3" />
+                              )}
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {!isEditing ? (
