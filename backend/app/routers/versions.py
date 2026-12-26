@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi import Path as ApiPath
 from fastapi.responses import HTMLResponse
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
@@ -31,11 +32,13 @@ from app.schemas import (
     SetBaselineRequest,
     UserInfo,
 )
+from app.services.version_write_service import version_write
 from app.storage import (
+    _copy_tree_filtered,
+    _version_source_dir,
+    atomic_write_bytes,
     atomic_write_text,
     commit_html_to_nas_version,
-    copy_nas_version_src,
-    get_nas_version_src_dir,
     get_project_workdir,
     read_nas_version_html,
     resolve_project_asset_image_path,
@@ -75,21 +78,87 @@ async def _require_version(db: AsyncSession, page: ProjectPage, version_num: int
     return ver
 
 
-async def _next_version_num(db: AsyncSession, page: ProjectPage) -> int:
-    latest = await db.scalar(
-        select(func.max(ProjectVersion.version_num)).where(
-            ProjectVersion.project_id == page.project_id,
-            ProjectVersion.page_id == page.id,
-        )
-    )
-    return (latest or 0) + 1
-
-
 def _sync_project_version(proj: Project, default_page: ProjectPage) -> None:
     proj.current_version = default_page.current_version
     proj.baseline_version = default_page.baseline_version
     proj.pending_revert_note = default_page.pending_revert_note
     proj.updated_at = default_page.updated_at = utcnow()
+
+
+def _prepare_visual_patch(user, project_id, page_id, version_num, body, staging):
+    source = _version_source_dir(user, project_id, version_num, page_id)
+    if (source / "index.html").is_file():
+        next_src_dir = staging / "src"
+        _copy_tree_filtered(source, next_src_dir)
+        overrides_path = next_src_dir / "visual_overrides.js"
+        existing_js = overrides_path.read_text(encoding="utf-8", errors="replace") if overrides_path.exists() else ""
+        atomic_write_text(overrides_path, build_visual_overrides_script(body.patches, existing_js))
+        src_index_path = next_src_dir / "index.html"
+        src_index_html = ensure_visual_overrides_script_tag(src_index_path.read_text(encoding="utf-8", errors="replace"))
+        atomic_write_text(src_index_path, src_index_html)
+        bundled_html, _ = bundle_local_workspace_html(src_index_html, next_src_dir)
+    else:
+        try:
+            raw = read_nas_version_html(user, project_id, version_num, page_id=page_id)
+        except FileNotFoundError:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
+        bundled_html = apply_visual_patches(raw, body.patches)
+    validation = validate_html_artifact(
+        bundled_html, asset_resolver=lambda h: resolve_project_asset_image_path(user, project_id, h),
+    )
+    if not validation.ok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="可视化微调回写校验未通过：" + "；".join(validation.errors),
+        )
+    return validation
+
+
+async def _save_version(db, user, proj, pg, body, *, project_scope, validation=None, version_num=None):
+    async with version_write(db, user, proj.id, pg.id) as (row, page, undo):
+        if page.is_running:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="当前页面 AI 任务运行中")
+        next_ver = row.version_num
+        target = Path(row.nas_path).parent
+        if version_num is not None:
+            with TemporaryDirectory(dir=target.parent) as tmp:
+                staging = Path(tmp)
+                validation = _prepare_visual_patch(user, proj.id, pg.id, version_num, body, staging)
+                if (staging / "src").is_dir():
+                    (staging / "src").rename(target / "src")
+            summary_txt = body.summary.strip() or f"可视化拖拽微调（基于 V{version_num}，修改 {len(body.patches)} 处控件）"
+            row.parent_version = version_num
+            row.prompt_summary = summary_txt[:240]
+            row.suggested_commit_message = suggest_for_visual_patch(body.patches)
+            pg.pending_revert_note = (
+                f"用户在画布中对 V{version_num} 进行了可视化微调（{summary_txt}），"
+                f"已保存为最新基准 V{next_ver}（见 <style id=\"pf-visual-overrides\"> 与 DOM 更新），"
+                f"请保留这些位置/尺寸/文案调整并继续后续迭代。"
+            )
+        else:
+            fname = body.filename if project_scope else Path(body.filename or "imported.html").name[:80]
+            row.parent_version = pg.current_version if project_scope else pg.baseline_version
+            row.prompt_summary = f"导入已有 HTML：{fname}" if project_scope else f"手动导入 HTML：{fname}"
+            row.suggested_commit_message = suggest_for_html_import(fname)
+            pg.pending_revert_note = None
+        row.referenced_hashes = json.dumps(validation.referenced_hashes)
+        commit_html_to_nas_version(user, proj.id, next_ver, validation.normalized_html, page_id=pg.id)
+        if (target / "src").is_dir():
+            undo.callback(sync_baseline_to_workdir, user, proj.id, pg.baseline_version, page_id=pg.id)
+            sync_baseline_to_workdir(user, proj.id, next_ver, page_id=pg.id)
+        else:
+            index = get_project_workdir(user, proj.id, page_id=pg.id) / "index.html"
+            if index.exists():
+                undo.callback(atomic_write_bytes, index, index.read_bytes())
+            else:
+                undo.callback(index.unlink, missing_ok=True)
+            atomic_write_text(index, validation.normalized_html)
+        pg.current_version = pg.baseline_version = next_ver
+        if project_scope:
+            _sync_project_version(proj, pg)
+        else:
+            pg.updated_at = proj.updated_at = utcnow()
+    return row, validation
 
 
 @project_import_router.post("/api/projects/{project_id}/import-html", response_model=ImportHtmlOut)
@@ -115,31 +184,9 @@ async def import_existing_html(
             detail="导入校验未通过：" + "；".join(validation.errors),
         )
 
-    next_ver = await _next_version_num(db, default_page)
-
-    nas_path = commit_html_to_nas_version(
-        user.ldap_username, project_id, next_ver, validation.normalized_html, page_id=default_page.id
+    ver_row, validation = await _save_version(
+        db, user.ldap_username, proj, default_page, body, project_scope=True, validation=validation
     )
-    workdir = get_project_workdir(user.ldap_username, project_id, page_id=default_page.id)
-    atomic_write_text(workdir / "index.html", validation.normalized_html)
-
-    ver_row = ProjectVersion(
-        project_id=project_id,
-        page_id=default_page.id,
-        version_num=next_ver,
-        parent_version=default_page.current_version,
-        nas_path=str(nas_path),
-        referenced_hashes=json.dumps(validation.referenced_hashes),
-        run_id=None,
-        prompt_summary=f"导入已有 HTML：{body.filename}",
-        suggested_commit_message=suggest_for_html_import(body.filename),
-    )
-    db.add(ver_row)
-    default_page.current_version = next_ver
-    default_page.baseline_version = next_ver
-    default_page.pending_revert_note = None
-    _sync_project_version(proj, default_page)
-    await db.commit()
     await db.refresh(proj)
     await db.refresh(ver_row)
 
@@ -240,80 +287,9 @@ async def apply_version_visual_patch(
 
     await _require_version(db, default_page, version_num)
 
-    next_ver = await _next_version_num(db, default_page)
-
-    prev_src_dir = get_nas_version_src_dir(user.ldap_username, project_id, version_num, page_id=default_page.id)
-    if prev_src_dir.is_dir() and (prev_src_dir / "index.html").is_file():
-        # Phase 4 Multi-Screen Mode: preserve modular src/ isolation via src/visual_overrides.js
-        next_src_dir = copy_nas_version_src(user.ldap_username, project_id, version_num, next_ver, page_id=default_page.id)
-        assert next_src_dir is not None
-        overrides_path = next_src_dir / "visual_overrides.js"
-        existing_js = overrides_path.read_text(encoding="utf-8", errors="replace") if overrides_path.exists() else ""
-        atomic_write_text(overrides_path, build_visual_overrides_script(body.patches, existing_js))
-        src_index_path = next_src_dir / "index.html"
-        src_index_html = ensure_visual_overrides_script_tag(src_index_path.read_text(encoding="utf-8", errors="replace"))
-        atomic_write_text(src_index_path, src_index_html)
-        bundled_html, _ = bundle_local_workspace_html(src_index_html, next_src_dir)
-        validation = validate_html_artifact(
-            bundled_html,
-            asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, project_id, h),
-        )
-        if not validation.ok:
-            import shutil as _shutil
-            _shutil.rmtree(next_src_dir, ignore_errors=True)
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="可视化微调回写校验未通过：" + "；".join(validation.errors),
-            )
-        nas_path = commit_html_to_nas_version(
-            user.ldap_username, project_id, next_ver, validation.normalized_html, page_id=default_page.id
-        )
-        sync_baseline_to_workdir(user.ldap_username, project_id, next_ver, page_id=default_page.id)
-    else:
-        try:
-            raw_html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=default_page.id)
-        except FileNotFoundError:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
-
-        patched_html = apply_visual_patches(raw_html, body.patches)
-        validation = validate_html_artifact(
-            patched_html,
-            asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, project_id, h),
-        )
-        if not validation.ok:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="可视化微调回写校验未通过：" + "；".join(validation.errors),
-            )
-
-        nas_path = commit_html_to_nas_version(
-            user.ldap_username, project_id, next_ver, validation.normalized_html, page_id=default_page.id
-        )
-        workdir = get_project_workdir(user.ldap_username, project_id, page_id=default_page.id)
-        atomic_write_text(workdir / "index.html", validation.normalized_html)
-
-    summary_txt = body.summary.strip() or f"可视化拖拽微调（基于 V{version_num}，修改 {len(body.patches)} 处控件）"
-    ver_row = ProjectVersion(
-        project_id=project_id,
-        page_id=default_page.id,
-        version_num=next_ver,
-        parent_version=version_num,
-        nas_path=str(nas_path),
-        referenced_hashes=json.dumps(validation.referenced_hashes),
-        run_id=None,
-        prompt_summary=summary_txt[:240],
-        suggested_commit_message=suggest_for_visual_patch(body.patches),
+    ver_row, validation = await _save_version(
+        db, user.ldap_username, proj, default_page, body, project_scope=True, version_num=version_num
     )
-    db.add(ver_row)
-    default_page.current_version = next_ver
-    default_page.baseline_version = next_ver
-    default_page.pending_revert_note = (
-        f"用户在画布中对 V{version_num} 进行了可视化微调（{summary_txt}），"
-        f"已保存为最新基准 V{next_ver}（见 <style id=\"pf-visual-overrides\"> 与 DOM 更新），"
-        f"请保留这些位置/尺寸/文案调整并继续后续迭代。"
-    )
-    _sync_project_version(proj, default_page)
-    await db.commit()
     await db.refresh(proj)
     await db.refresh(ver_row)
 
@@ -413,37 +389,9 @@ async def import_page_html(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="导入的 HTML 校验未通过：" + "；".join(validation.errors),
         )
-    max_ver_res = await db.execute(
-        select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
-            ProjectVersion.page_id == pg.id
-        )
+    ver_row, validation = await _save_version(
+        db, user.ldap_username, proj, pg, body, project_scope=False, validation=validation
     )
-    next_ver = int(max_ver_res.scalar_one()) + 1
-    nas_path = commit_html_to_nas_version(
-        user.ldap_username, proj.id, next_ver, validation.normalized_html, page_id=pg.id
-    )
-    workdir = get_project_workdir(user.ldap_username, proj.id, page_id=pg.id)
-    atomic_write_text(workdir / "index.html", validation.normalized_html)
-
-    fname = Path(body.filename or "imported.html").name[:80]
-    ver_row = ProjectVersion(
-        project_id=proj.id,
-        page_id=pg.id,
-        version_num=next_ver,
-        parent_version=pg.baseline_version,
-        nas_path=str(nas_path),
-        referenced_hashes=json.dumps(validation.referenced_hashes),
-        run_id=None,
-        prompt_summary=f"手动导入 HTML：{fname}",
-        suggested_commit_message=suggest_for_html_import(fname),
-    )
-    db.add(ver_row)
-    pg.current_version = next_ver
-    pg.baseline_version = next_ver
-    pg.pending_revert_note = None
-    pg.updated_at = utcnow()
-    proj.updated_at = utcnow()
-    await db.commit()
     await db.refresh(pg)
     await db.refresh(proj)
     await db.refresh(ver_row)
@@ -551,81 +499,9 @@ async def apply_page_version_visual_patch(
     if not ver:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"版本 V{version_num} 不存在")
 
-    max_ver_res = await db.execute(
-        select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
-            ProjectVersion.page_id == pg.id
-        )
+    ver_row, validation = await _save_version(
+        db, user.ldap_username, proj, pg, body, project_scope=False, version_num=version_num
     )
-    next_ver = int(max_ver_res.scalar_one()) + 1
-
-    next_src_dir = copy_nas_version_src(user.ldap_username, proj.id, version_num, next_ver, page_id=pg.id)
-    if next_src_dir is not None:
-        overrides_path = next_src_dir / "visual_overrides.js"
-        existing_js = overrides_path.read_text(encoding="utf-8", errors="replace") if overrides_path.exists() else ""
-        atomic_write_text(overrides_path, build_visual_overrides_script(body.patches, existing_js))
-        src_index_path = next_src_dir / "index.html"
-        src_index_html = ensure_visual_overrides_script_tag(src_index_path.read_text(encoding="utf-8", errors="replace"))
-        atomic_write_text(src_index_path, src_index_html)
-        bundled_html, _ = bundle_local_workspace_html(src_index_html, next_src_dir)
-        validation = validate_html_artifact(
-            bundled_html,
-            asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, proj.id, h),
-        )
-        if not validation.ok:
-            import shutil as _shutil
-            _shutil.rmtree(next_src_dir, ignore_errors=True)
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="可视化微调回写校验未通过：" + "；".join(validation.errors),
-            )
-        nas_path = commit_html_to_nas_version(
-            user.ldap_username, proj.id, next_ver, validation.normalized_html, page_id=pg.id
-        )
-        sync_baseline_to_workdir(user.ldap_username, proj.id, next_ver, page_id=pg.id)
-    else:
-        try:
-            raw_html = read_nas_version_html(user.ldap_username, proj.id, version_num, page_id=pg.id)
-        except FileNotFoundError:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
-        patched_html = apply_visual_patches(raw_html, body.patches)
-        validation = validate_html_artifact(
-            patched_html,
-            asset_resolver=lambda h: resolve_project_asset_image_path(user.ldap_username, proj.id, h),
-        )
-        if not validation.ok:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="可视化微调回写校验未通过：" + "；".join(validation.errors),
-            )
-        nas_path = commit_html_to_nas_version(
-            user.ldap_username, proj.id, next_ver, validation.normalized_html, page_id=pg.id
-        )
-        workdir = get_project_workdir(user.ldap_username, proj.id, page_id=pg.id)
-        atomic_write_text(workdir / "index.html", validation.normalized_html)
-
-    summary_txt = body.summary.strip() or f"可视化拖拽微调（基于 V{version_num}，修改 {len(body.patches)} 处控件）"
-    ver_row = ProjectVersion(
-        project_id=proj.id,
-        page_id=pg.id,
-        version_num=next_ver,
-        parent_version=version_num,
-        nas_path=str(nas_path),
-        referenced_hashes=json.dumps(validation.referenced_hashes),
-        run_id=None,
-        prompt_summary=summary_txt[:240],
-        suggested_commit_message=suggest_for_visual_patch(body.patches),
-    )
-    db.add(ver_row)
-    pg.current_version = next_ver
-    pg.baseline_version = next_ver
-    pg.pending_revert_note = (
-        f"用户在画布中对 V{version_num} 进行了可视化微调（{summary_txt}），"
-        f"已保存为最新基准 V{next_ver}（见 <style id=\"pf-visual-overrides\"> 与 DOM 更新），"
-        f"请保留这些位置/尺寸/文案调整并继续后续迭代。"
-    )
-    pg.updated_at = utcnow()
-    proj.updated_at = utcnow()
-    await db.commit()
     await db.refresh(pg)
     await db.refresh(proj)
     await db.refresh(ver_row)

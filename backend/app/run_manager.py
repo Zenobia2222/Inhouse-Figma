@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, AsyncIterator, Callable, Literal, Optional
 
 import httpx
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -29,6 +29,7 @@ from app.runners.base import BaseAgentRunner, CardStatus, CardType
 from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
 from app.services.design_library_service import get_library_version
+from app.services.version_write_service import version_write
 from app.storage import (
     atomic_write_text,
     clean_flow_entry,
@@ -37,7 +38,7 @@ from app.storage import (
     commit_workspace_src_to_nas_version,
     archive_nas_version_snapshot,
     get_nas_deconstruct_asset_path,
-    get_nas_version_src_dir,
+    get_nas_version_src_dir as get_nas_version_src_dir,  # Preserve the existing patch point.
     has_modular_workspace_sources,
     prepare_flow_source_snapshot,
     prepare_run_element_snapshot,
@@ -1885,76 +1886,32 @@ class _RunExecution:
                 pass
 
     async def commit_version(self) -> None:
-        # Commit a new monotonic version, or replace the only active V1 for redesign.
-        async with async_session_factory() as db:
-            if self.mode == "redesign":
-                next_ver = 1
-            elif self.page_id:
-                max_ver_res = await db.execute(
-                    select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
-                        ProjectVersion.page_id == self.page_id
-                    )
-                )
-                next_ver = int(max_ver_res.scalar_one()) + 1
-            else:
-                max_ver_res = await db.execute(
-                    select(func.coalesce(func.max(ProjectVersion.version_num), 0)).where(
-                        ProjectVersion.project_id == self.project_id
-                    )
-                )
-                next_ver = int(max_ver_res.scalar_one()) + 1
+        def archive_v1():
+            archive_nas_version_snapshot(
+                self.user_ldap, self.project_id, 1, f"redesign_{self.run_id}", page_id=self.page_id
+            )
 
-            if self.mode == "redesign":
-                archive_nas_version_snapshot(
-                    self.user_ldap, self.project_id, 1, f"redesign_{self.run_id}", page_id=self.page_id
-                )
-            nas_path = commit_html_to_nas_version(
+        async with async_session_factory() as db, version_write(
+            db, self.user_ldap, self.project_id, self.page_id,
+            archive_existing=archive_v1 if self.mode == "redesign" else None,
+        ) as (ver_row, _, _undo):
+            next_ver = ver_row.version_num
+            ver_row.parent_version = 0 if self.mode == "redesign" else self.baseline_version
+            ver_row.referenced_hashes = json.dumps(self.validation.referenced_hashes)
+            ver_row.run_id = self.run_id
+            ver_row.prompt_summary = self.prompt[:180]
+            ver_row.commit_message = ""
+            ver_row.suggested_commit_message = fallback_suggest_from_prompt(self.prompt, self.mode)
+            commit_html_to_nas_version(
                 self.user_ldap, self.project_id, next_ver, self.validation.normalized_html, page_id=self.page_id
             )
             if has_modular_workspace_sources(self.workdir):
                 commit_workspace_src_to_nas_version(
                     self.user_ldap, self.project_id, next_ver, self.workdir, page_id=self.page_id
                 )
-            elif self.mode == "redesign":
-                old_src = get_nas_version_src_dir(self.user_ldap, self.project_id, next_ver, page_id=self.page_id)
-                if old_src.exists():
-                    shutil.rmtree(old_src, ignore_errors=True)
-                if not self.bundled_files:
-                    self.index_file.write_text(self.validation.normalized_html, encoding="utf-8")
             elif not self.bundled_files:
                 self.index_file.write_text(self.validation.normalized_html, encoding="utf-8")
 
-            fallback_suggestion = fallback_suggest_from_prompt(self.prompt, self.mode)
-            if self.mode == "redesign":
-                ver_res = await db.execute(
-                    select(ProjectVersion).where(
-                        ProjectVersion.page_id == self.page_id,
-                        ProjectVersion.version_num == 1,
-                    )
-                )
-                ver_row = ver_res.scalar_one()
-                ver_row.parent_version = 0
-                ver_row.nas_path = str(nas_path)
-                ver_row.referenced_hashes = json.dumps(self.validation.referenced_hashes)
-                ver_row.run_id = self.run_id
-                ver_row.prompt_summary = self.prompt[:180]
-                ver_row.commit_message = ""
-                ver_row.suggested_commit_message = fallback_suggestion
-            else:
-                ver_row = ProjectVersion(
-                    project_id=self.project_id,
-                    page_id=self.page_id,
-                    version_num=next_ver,
-                    parent_version=self.baseline_version,
-                    nas_path=str(nas_path),
-                    referenced_hashes=json.dumps(self.validation.referenced_hashes),
-                    run_id=self.run_id,
-                    prompt_summary=self.prompt[:180],
-                    suggested_commit_message=fallback_suggestion,
-                )
-                db.add(ver_row)
-            await db.flush()
-            self.committed_version_id = ver_row.id
             # Phase 5 (US-505): Explicitly reset session_id=None after MasterGo V1 commit
             # so V2+ edits start fresh from committed HTML and never revert to V1 design facts.
             persisted_session_id = None if self.mastergo_bundle_id else self.new_session_id
@@ -1988,8 +1945,8 @@ class _RunExecution:
                     .where(MasterGoBundle.id == self.mastergo_bundle_id)
                     .values(state="CONSUMED", updated_at=utcnow())
                 )
-            await db.commit()
-            self.new_version_num = next_ver
+        self.committed_version_id = ver_row.id
+        self.new_version_num = next_ver
 
     async def announce_version(self) -> None:
         schedule_ai_commit_suggestion(
