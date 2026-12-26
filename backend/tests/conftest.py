@@ -24,7 +24,6 @@ os.environ.update(
     AUTH_LDAP_ENABLED="false",
     LDAP_MODE="mock",
     REQUIRE_BYOK="true",
-    RUN_TIMEOUT_SECONDS="60",
 )
 
 from app.config import settings  # noqa: E402

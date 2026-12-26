@@ -30,9 +30,9 @@ from app.models import (
     UserSetting,
     utcnow,
 )
-from app.routers.deps import _require_owned_page, _require_owned_project
+from app.routers.deps import require_owned_page, require_owned_project
 from app.routers.serializers import (
-    _as_utc,
+    as_utc,
 )
 from app.schemas import (
     MasterGoBundleOut,
@@ -75,7 +75,7 @@ async def list_mastergo_page_layers(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _require_owned_project(db, project_id, user)
+    await require_owned_project(db, project_id, user)
     try:
         parsed = parse_mastergo_url(body.url)
     except MasterGoUrlError as exc:
@@ -121,7 +121,7 @@ async def start_mastergo_import(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await _require_owned_project(db, project_id, user)
+    proj = await require_owned_project(db, project_id, user)
     pg = await db.get(ProjectPage, body.page_id)
     if not pg or pg.project_id != proj.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标页面不存在或无权访问")
@@ -187,14 +187,14 @@ async def get_mastergo_bundle(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _require_owned_project(db, project_id, user)
+    await require_owned_project(db, project_id, user)
     bundle = await db.get(MasterGoBundle, bundle_id)
     if not bundle or bundle.project_id != project_id or bundle.user_ldap != user.ldap_username:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="MasterGo 快照不存在或无权访问")
     if (
         bundle.state == "READY"
         and bundle.expires_at is not None
-        and (_as_utc(bundle.expires_at) or bundle.expires_at) < utcnow()
+        and (as_utc(bundle.expires_at) or bundle.expires_at) < utcnow()
     ):
         bundle.state = "EXPIRED"
         bundle.updated_at = utcnow()
@@ -210,7 +210,7 @@ async def cancel_mastergo_bundle(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _require_owned_project(db, project_id, user)
+    await require_owned_project(db, project_id, user)
     bundle = await db.get(MasterGoBundle, bundle_id)
     if not bundle or bundle.project_id != project_id or bundle.user_ldap != user.ldap_username:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="MasterGo 快照不存在或无权访问")
@@ -226,7 +226,7 @@ async def get_page_latest_mastergo_bundle(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj, pg = await _require_owned_page(db, page_id, user)
+    proj, pg = await require_owned_page(db, page_id, user)
     if pg.page_type != "screen" or pg.current_version != 0 or pg.baseline_version != 0:
         return None
     res = await db.execute(
@@ -243,7 +243,7 @@ async def get_page_latest_mastergo_bundle(
     bundle = res.scalar_one_or_none()
     if not bundle:
         return None
-    if bundle.expires_at is not None and (_as_utc(bundle.expires_at) or bundle.expires_at) < utcnow():
+    if bundle.expires_at is not None and (as_utc(bundle.expires_at) or bundle.expires_at) < utcnow():
         bundle.state = "EXPIRED"
         bundle.updated_at = utcnow()
         await db.commit()

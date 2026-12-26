@@ -6,10 +6,12 @@ from pathlib import Path
 
 import httpx
 import pytest
+from sqlalchemy import select
 
-from app.database import init_db  # noqa: E402
+from app.database import async_session_factory, init_db  # noqa: E402
 from app.main import app  # noqa: E402
-from app.storage import get_nas_project_versions_dir  # noqa: E402
+from app.models import ProjectVersion
+from app.storage import get_nas_version_root  # noqa: E402
 
 
 def _sha(path: Path) -> str:
@@ -351,7 +353,11 @@ async def test_corrupt_persisted_state_graph_returns_409_not_500(source_folder: 
         v = await _import_version(client, pid, source_folder)
         base = f"/api/projects/{pid}/html-versions/{v}"
         await client.post(f"{base}/states", json={"state_id": "s0", "name": "初始"})
-        path = get_nas_project_versions_dir("zhangsan", pid, page_id) / f"v{v}" / "html_states.json"
+        async with async_session_factory() as db:
+            entry = await db.scalar(select(ProjectVersion.nas_path).where(
+                ProjectVersion.page_id == page_id, ProjectVersion.version_num == v
+            ))
+        path = get_nas_version_root("zhangsan", pid, v, page_id, nas_path=entry) / "html_states.json"
         data = json.loads(path.read_text(encoding="utf-8"))
         data["states"].append({**data["states"][0], "state_id": "dup"})
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")

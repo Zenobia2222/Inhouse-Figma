@@ -1,4 +1,5 @@
 import { useRef, useState, type ComponentProps, type Dispatch, type SetStateAction } from 'react'
+import { createPageSessionGuard } from '../utils/pageSession'
 import { api } from '../api'
 import type { DesignDeconstructModal } from '../components/DesignDeconstructModal'
 import type { PickedLibraryDesign } from '../components/DesignLibraryModal'
@@ -39,7 +40,8 @@ export function useReferenceDesigns({
   const [referenceDesigns, setReferenceDesigns] = useState<AttachedReferenceDesign[]>([])
   const [genMode, setGenMode] = useState<'revise' | 'redesign'>('revise')
   const [uploadingTempRefCount, setUploadingTempRefCount] = useState(0)
-  const pageSessionRef = useRef(0)
+  const [pageSession] = useState(createPageSessionGuard)
+  const [uploadSession] = useState(createPageSessionGuard)
   const referenceDesignsRef = useRef<AttachedReferenceDesign[]>([])
   referenceDesignsRef.current = referenceDesigns
 
@@ -72,7 +74,7 @@ export function useReferenceDesigns({
         return false
       }
     }
-    pageSessionRef.current += 1
+    uploadSession.advance()
     setActiveMasterGoBundle(bundle)
     setRecoverableMasterGoBundle(bundle)
     applyAndPersistPageViewport(effectivePageId, bundle.canvas_width, bundle.canvas_height)
@@ -174,12 +176,14 @@ export function useReferenceDesigns({
       toast('当前已绑定 MasterGo 快照，请先解除绑定再上传参考设计稿', 'error')
       return
     }
-    const sessionAtStart = pageSessionRef.current
+    const pageToken = pageSession.current()
+    const uploadToken = uploadSession.current()
+    const canApply = () => pageSession.isCurrent(pageToken) && uploadSession.isCurrent(uploadToken)
     setUploadingTempRefCount((c) => c + 1)
     try {
       const uploaded = await api.uploadTempReference(activeProjectId, file)
       // H5 guard: drop stale response if page switched or MasterGo was bound mid-upload
-      if (pageSessionRef.current !== sessionAtStart || !canAttachDesignRef.current) {
+      if (!canApply() || !canAttachDesignRef.current) {
         return
       }
       const ok = appendReferenceDesignWithGuard({
@@ -195,11 +199,11 @@ export function useReferenceDesigns({
         toast(`已挂载临时设计稿「${uploaded.name || file.name}」`, 'success')
       }
     } catch (err) {
-      if (pageSessionRef.current === sessionAtStart) {
+      if (canApply()) {
         toast(err instanceof Error ? err.message : '上传参考设计稿失败', 'error')
       }
     } finally {
-      setUploadingTempRefCount((c) => Math.max(0, c - 1))
+      pageSession.runIfCurrent(pageToken, () => setUploadingTempRefCount((c) => Math.max(0, c - 1)))
     }
   }
 
@@ -426,7 +430,7 @@ export function useReferenceDesigns({
 
   return {
     referenceDesigns, setReferenceDesigns, genMode, setGenMode, uploadingTempRefCount,
-    setUploadingTempRefCount, pageSessionRef, canAttachDesign, updateSharedSelection,
+    setUploadingTempRefCount, pageSession, canAttachDesign, updateSharedSelection,
     activeMasterGoBundle, setActiveMasterGoBundle, recoverableMasterGoBundle, setRecoverableMasterGoBundle,
     bindMasterGoBundle, handleGenModeChange, handleRemoveReferenceDesign, handleUploadTempReference,
     handlePickFromLibrary, handlePickMultipleFromLibrary, handleSaveTempToLibrary,

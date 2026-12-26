@@ -23,17 +23,25 @@ from app.runners import AgentRunContext, get_agent_runner
 from app.runners.base import CardStatus, CardType
 from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
+from app.services.version_write_service import page_version_write_lock, project_rw_lock, require_live_project
 from app.storage import atomic_write_text, get_nas_version_html_path, get_project_sfs_dir, get_user_sfs_skill_path
 
 logger = logging.getLogger(__name__)
 
 
-_TEMPLATE_PATH = Path(__file__).resolve().parents[2] / ".claude" / "skills" / "reverse-sfs-zh" / "sfs_template.md"
-_SKILLS_ROOT = Path(__file__).resolve().parents[2] / ".claude" / "skills"
-_SKILL_PATHS = {
+def resolve_skills_root() -> Path:
+    parents = Path(__file__).resolve().parents
+    backend = parents[1] / ".claude" / "skills"
+    return backend if backend.is_dir() else parents[2] / ".claude" / "skills"
+
+
+_SKILLS_ROOT = resolve_skills_root()
+_TEMPLATE_PATH = _SKILLS_ROOT / "reverse-sfs-zh" / "sfs_template.md"
+SKILL_PATHS = {
     "zh": _SKILLS_ROOT / "reverse-sfs-zh" / "SKILL.md",
     "v12": _SKILLS_ROOT / "reverse-sfs-v12" / "SKILL.md",
 }
+_SKILL_PATHS = SKILL_PATHS
 _DEFAULT_SKILL = "v12"
 _SKILL_MAX_BYTES = 200_000  # SKILL.md sanity ceiling (~200KB)
 
@@ -328,12 +336,14 @@ class SfsManager:
             ))
             if not stored_path:
                 raise HTTPException(status_code=404, detail="当前页面中不存在指定版本")
-            html_path = get_nas_version_html_path(user_ldap, project_id, selected_version, page_id=page.id)
+            try:
+                html_path = get_nas_version_html_path(
+                    user_ldap, project_id, selected_version, page_id=page.id, nas_path=stored_path
+                )
+            except FileNotFoundError:
+                raise HTTPException(status_code=404, detail="当前页面版本的 HTML 产物不存在")
             if not html_path.is_file():
-                legacy = get_nas_version_html_path(user_ldap, project_id, selected_version)
-                if Path(stored_path).resolve() != legacy or not legacy.is_file():
-                    raise HTTPException(status_code=404, detail="当前页面版本的 HTML 产物不存在")
-                html_path = legacy
+                raise HTTPException(status_code=404, detail="当前页面版本的 HTML 产物不存在")
         elif not files:
             raise HTTPException(status_code=400, detail="请上传 HTML 文件或文件夹")
         setting = await db.get(UserSetting, user_ldap)
@@ -346,16 +356,67 @@ class SfsManager:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="API_KEY_REQUIRED: 请先配置个人 API Key")
         else:
             api_key = settings.llm_api_key
-        run = SfsRun(project_id=project_id, page_id=page.id, user_ldap=user_ldap, source=source, version_num=selected_version, include_session=include_session and source != "selection", instruction=instruction.strip())
-        db.add(run)
-        await db.commit()
-        run = await self.get_run(db, user_ldap, run.id)
-        task = asyncio.create_task(
-            self._execute(run, page.page_type, html_path, files or [], api_key, setting, targets or [], skill_override),
-            name=f"sfs-run-{run.id}",
-        )
-        self.tasks[run.id] = task
+        async with project_rw_lock(project_id).shared(), page_version_write_lock(page.id):
+            await require_live_project(db, project_id)
+            if not await db.scalar(select(ProjectPage.id).where(
+                ProjectPage.id == page.id, ProjectPage.project_id == project_id
+            )):
+                raise HTTPException(status_code=404, detail="页面不存在")
+            run = SfsRun(project_id=project_id, page_id=page.id, user_ldap=user_ldap, source=source, version_num=selected_version, include_session=include_session and source != "selection", instruction=instruction.strip())
+            db.add(run)
+            await db.commit()
+        run_id = run.id
+        try:
+            run = await self.get_run(db, user_ldap, run_id)
+            work = self._execute(
+                run, page.page_type, html_path, files or [], api_key, setting, targets or [], skill_override
+            )
+            try:
+                task = asyncio.create_task(work, name=f"sfs-run-{run_id}")
+            except BaseException:
+                work.close()
+                raise
+        except (Exception, asyncio.CancelledError):
+            await asyncio.shield(self._start_failed(run_id))
+            raise
+        self.tasks[run_id] = task
+        task.add_done_callback(lambda done: self._on_done(run_id, done))
         return run
+
+    def _on_done(self, run_id, task):
+        # Cancellation before the coroutine's first step skips its finally block.
+        if task.cancelled() and self.tasks.get(run_id) is task:
+            self.tasks[run_id] = asyncio.get_running_loop().create_task(self._start_failed(run_id))
+
+    async def _start_failed(self, run_id):
+        await self._finish(run_id, "failed", "SFS 任务启动失败，请稍后重试。")
+
+    FINISH_BACKOFF = (0.05, 0.15)
+
+    async def _finish(self, run_id, status, error, source=None, markdown=None, warnings=None):
+        try:
+            values = dict(status=status, error_message_safe=error, finished_at=utcnow(),
+                          markdown=markdown, warnings_json=json.dumps(warnings or [], ensure_ascii=False))
+            for attempt in range(len(self.FINISH_BACKOFF) + 1):
+                try:
+                    async with async_session_factory() as db:
+                        await db.execute(update(SfsRun).where(SfsRun.id == run_id).values(**values))
+                        await db.commit()
+                    break
+                except Exception:
+                    if attempt == len(self.FINISH_BACKOFF):
+                        logger.exception("SFS run %s pending restart recovery", run_id)
+                        return
+                    await asyncio.sleep(self.FINISH_BACKOFF[attempt])
+            self.bus.publish(run_id, {"event": "done", "data": {
+                "run_id": run_id, "source": source, "status": status, "markdown": markdown,
+                "warnings": warnings or [], "error_message_safe": error,
+            }})
+        finally:
+            self.bus.publish(run_id, None)
+            self.tasks.pop(run_id, None)
+            self._seq.pop(run_id, None)
+            self._locks.pop(run_id, None)
 
     async def _execute(
         self, run: SfsRun, page_type: str, html_path: Optional[Path], files: list[tuple[str, bytes]],
@@ -394,7 +455,7 @@ class SfsManager:
             await self._emit(run_id, "read", "success", "已建立隔离输入快照", f"{scope} · 快照共 {input_manifest['file_count']} 个文件，{input_manifest['total_bytes']} 字节")
             await self._emit(run_id, "read", "running", "正在提取页面结构和交互动作")
             facts_path = root / "static-facts.json"
-            script = Path(__file__).resolve().parents[2] / ".claude" / "skills" / "reverse-sfs-zh" / "scripts" / "extract_html_facts.py"
+            script = _SKILLS_ROOT / "reverse-sfs-zh" / "scripts" / "extract_html_facts.py"
             proc = await asyncio.create_subprocess_exec("python3", "-I", str(script), str(input_root), "--output", str(facts_path), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             _, stderr = await proc.communicate()
             if proc.returncode != 0:
@@ -457,14 +518,13 @@ class SfsManager:
             logger.exception("SFS run failed: run_id=%s page_id=%s error=%s", run_id, run.page_id, error)
             await self._emit(run_id, "validate", "error", f"{document}生成失败", error)
         finally:
-            async with async_session_factory() as db:
-                await db.execute(update(SfsRun).where(SfsRun.id == run_id).values(status=final_status, error_message_safe=error, finished_at=utcnow(), markdown=markdown, warnings_json=json.dumps(warnings, ensure_ascii=False)))
-                await db.commit()
-            self.bus.publish(run_id, {"event": "done", "data": {"run_id": run_id, "source": source, "status": final_status, "markdown": markdown, "warnings": warnings, "error_message_safe": error}})
-            self.bus.publish(run_id, None)
-            self.tasks.pop(run_id, None)
-            self._seq.pop(run_id, None)
-            self._locks.pop(run_id, None)
+            # Keep a strong reference and transfer ownership before cancellation can
+            # make the done callback mistake finalization for a failed launch.
+            cleanup = asyncio.get_running_loop().create_task(
+                self._finish(run_id, final_status, error, source, markdown, warnings)
+            )
+            self.tasks[run_id] = cleanup
+            await asyncio.shield(cleanup)
 
     @staticmethod
     def _read_sfs(root: Path, source_skill: str, facts: dict, warnings: list[str]) -> tuple[str, str]:
@@ -529,16 +589,22 @@ class SfsManager:
         try:
             async with async_session_factory() as db:
                 run = await db.get(SfsRun, run_id)
-                if not run:
-                    yield {"event": "error", "data": json.dumps({"detail": "任务不存在"}, ensure_ascii=False)}
-                    return
-                rows = await db.execute(select(SfsRunEvent).where(SfsRunEvent.run_id == run_id, SfsRunEvent.seq > after_seq).order_by(SfsRunEvent.seq.asc()))
-                for row in rows.scalars().all():
-                    last = max(last, row.seq)
-                    yield {"event": "trace", "data": row.payload_json}
-                if run.status != "running":
-                    yield {"event": "done", "data": json.dumps({"run_id": run.id, "source": run.source, "status": run.status, "markdown": run.markdown, "warnings": json.loads(run.warnings_json or "[]"), "error_message_safe": run.error_message_safe}, ensure_ascii=False)}
-                    return
+                if run:
+                    rows = await db.execute(
+                        select(SfsRunEvent.seq, SfsRunEvent.payload_json)
+                        .where(SfsRunEvent.run_id == run_id, SfsRunEvent.seq > after_seq)
+                        .order_by(SfsRunEvent.seq.asc())
+                    )
+
+            if not run:
+                yield {"event": "error", "data": json.dumps({"detail": "任务不存在"}, ensure_ascii=False)}
+                return
+            for row in rows:
+                last = max(last, row.seq)
+                yield {"event": "trace", "data": row.payload_json}
+            if run.status != "running":
+                yield {"event": "done", "data": json.dumps({"run_id": run.id, "source": run.source, "status": run.status, "markdown": run.markdown, "warnings": json.loads(run.warnings_json or "[]"), "error_message_safe": run.error_message_safe}, ensure_ascii=False)}
+                return
             while True:
                 try:
                     message = await asyncio.wait_for(queue.get(), timeout=10)
@@ -547,10 +613,10 @@ class SfsManager:
                     if not task or task.done():
                         async with async_session_factory() as db:
                             saved = await db.get(SfsRun, run_id)
-                            if saved and saved.status != "running":
-                                yield {"event": "done", "data": json.dumps({"run_id": run_id, "source": saved.source, "status": saved.status, "markdown": saved.markdown, "warnings": json.loads(saved.warnings_json or "[]"), "error_message_safe": saved.error_message_safe}, ensure_ascii=False)}
-                            else:
-                                yield {"event": "done", "data": json.dumps({"run_id": run_id, "status": "failed", "error_message_safe": "未找到运行中的文档任务，请重新生成。"}, ensure_ascii=False)}
+                        if saved and saved.status != "running":
+                            yield {"event": "done", "data": json.dumps({"run_id": run_id, "source": saved.source, "status": saved.status, "markdown": saved.markdown, "warnings": json.loads(saved.warnings_json or "[]"), "error_message_safe": saved.error_message_safe}, ensure_ascii=False)}
+                        else:
+                            yield {"event": "done", "data": json.dumps({"run_id": run_id, "status": "failed", "error_message_safe": "未找到运行中的文档任务，请重新生成。"}, ensure_ascii=False)}
                         return
                     yield {"event": "ping", "data": json.dumps({"ts": datetime.now(timezone.utc).isoformat()})}
                     continue

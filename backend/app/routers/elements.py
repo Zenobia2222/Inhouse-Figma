@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import get_current_user
 from app.database import get_db
 from app.models import SharedElement, utcnow
-from app.routers.serializers import _serialize_element
+from app.routers.serializers import serialize_element
 from app.schemas import ElementCreate, ElementOut, ElementUpdate, ElementUploadOut, UserInfo
 from app.storage import (
     get_nas_element_image_path,
@@ -49,7 +49,7 @@ async def list_elements(
             for e in items
             if kw in e.name.lower() or kw in e.description.lower() or kw in e.category.lower() or kw in e.creator_ldap.lower()
         ]
-    return [_serialize_element(e, user.ldap_username) for e in items]
+    return [serialize_element(e, user.ldap_username) for e in items]
 
 
 @router.post("/api/elements/upload", response_model=ElementUploadOut)
@@ -153,7 +153,7 @@ async def create_element(
     db.add(el)
     await db.commit()
     await db.refresh(el)
-    return _serialize_element(el, user.ldap_username)
+    return serialize_element(el, user.ldap_username)
 
 
 @mutation_router.put("/api/elements/{element_id}", response_model=ElementOut)
@@ -207,7 +207,7 @@ async def update_element(
     el.updated_at = utcnow()
     await db.commit()
     await db.refresh(el)
-    return _serialize_element(el, user.ldap_username)
+    return serialize_element(el, user.ldap_username)
 
 
 @mutation_router.delete("/api/elements/{element_id}")

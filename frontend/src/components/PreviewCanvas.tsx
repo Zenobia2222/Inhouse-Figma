@@ -1,3 +1,4 @@
+import type { createPageSessionGuard } from '../utils/pageSession'
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
@@ -83,7 +84,8 @@ interface PreviewCanvasProps {
   onOpenDesignLibrary?: () => void
   designAttachBlocked?: boolean
   onRepairRuntimeError: (errorMsg: string) => void
-  onVisualPatched?: (res: ImportHtmlOut) => Promise<void> | void
+  pageSession: ReturnType<typeof createPageSessionGuard>
+  onVisualPatched?: (res: ImportHtmlOut, token: symbol) => Promise<void> | void
   onSelectedTargetsChange?: (targets: SelectedCanvasTarget[]) => void
   onPageControlsChange?: (controls: PageControlItem[]) => void
   onDefineFocusControl?: (pfId: string | null) => void
@@ -160,6 +162,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
   onOpenDesignLibrary,
   designAttachBlocked = false,
   onRepairRuntimeError,
+  pageSession,
   onVisualPatched,
   onSelectedTargetsChange,
   onPageControlsChange,
@@ -711,23 +714,28 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
 
   const handleSaveVisualPatches = async (): Promise<boolean> => {
     if (!project || selectedVersion === null || pendingPatches.length === 0 || savingPatches) return false
+    const token = pageSession.current()
     setSavingPatches(true)
     setVisualEditError(null)
     try {
       const res = activePage
         ? await api.applyPageVisualPatch(activePage.id, selectedVersion, pendingPatches)
         : await api.applyVisualPatch(project.id, selectedVersion, pendingPatches)
-      iframeRef.current?.contentWindow?.postMessage({ channel: frameChannel, type: 've_clear_undo' }, '*')
-      setPendingPatches([])
-      setSelectedEl(null)
-      setSelectedList([])
-      await onVisualPatched?.(res)
-      return true
+      const current = pageSession.isCurrent(token) && res.project.id === project.id
+        && (!res.page || res.page.id === activePage?.id)
+      if (current) {
+        iframeRef.current?.contentWindow?.postMessage({ channel: frameChannel, type: 've_clear_undo' }, '*')
+        setPendingPatches([])
+        setSelectedEl(null)
+        setSelectedList([])
+      }
+      await onVisualPatched?.(res, token)
+      return current && pageSession.isCurrent(token)
     } catch (err) {
-      setVisualEditError(err instanceof Error ? err.message : '保存可视化微调失败')
+      if (pageSession.isCurrent(token)) setVisualEditError(err instanceof Error ? err.message : '保存可视化微调失败')
       return false
     } finally {
-      setSavingPatches(false)
+      pageSession.runIfCurrent(token, () => setSavingPatches(false))
     }
   }
 
