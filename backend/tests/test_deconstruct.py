@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import zipfile
+from contextlib import aclosing
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -22,10 +23,10 @@ from app.database import async_session_factory, engine, init_db
 from app.deconstruct import normalize_design_image
 from app.harness import HarnessSettings
 from app.main import app
-from app.models import UserSetting
+from app.models import SharedElement, UserSetting
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
 from app.seed_elements import seed_preset_elements
-from app.storage import resolve_project_asset_image_path
+from app.storage import get_nas_deconstruct_asset_path, resolve_project_asset_image_path
 from app.validator import build_offline_export_package, build_preview_html, validate_html_artifact
 
 
@@ -103,6 +104,44 @@ def test_image_normalization_security_checks():
     assert (w, h) == (200, 400)
     assert raw_sha != norm_sha
     assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+@pytest.mark.asyncio
+async def test_finalize_kinds_requires_owner_and_only_sets_shared_kind_once():
+    async with aclosing(await _login_client("zhangsan")) as owner, aclosing(await _login_client("lisi")) as other:
+        project = await owner.post("/api/projects", json={"name": "Finalize kinds"})
+        assert project.status_code == 201
+        project_id = project.json()["id"]
+        upload = await owner.post(
+            "/api/elements/upload", files={"file": ("element.png", _make_sample_png(), "image/png")}
+        )
+        assert upload.status_code == 200
+        element = await owner.post(
+            "/api/elements", json={"name": "Pending kind", "image_hash": upload.json()["image_hash"]}
+        )
+        assert element.status_code == 201
+        element_id = element.json()["id"]
+        url = f"/api/projects/{project_id}/deconstruct/finalize-kinds"
+        item = {"element_id": element_id, "element_kind": "texture"}
+        payload = {"items": [item]}
+
+        assert (await other.post(url, json=payload)).status_code == 404
+        other.cookies.clear()
+        assert (await other.post(url, json=payload)).status_code == 401
+
+        first = await owner.post(url, json=payload)
+        assert first.status_code == 200
+        assert first.json() == {"ok": True, "finalized_ids": [element_id]}
+        item["element_kind"] = "control"
+        second = await owner.post(url, json=payload)
+        assert second.status_code == 200
+        assert second.json() == {"ok": True, "finalized_ids": []}
+        async with async_session_factory() as db:
+            shared = await db.get(SharedElement, element_id)
+            assert shared.element_kind == "texture"
+        crop = get_nas_deconstruct_asset_path("zhangsan", project_id, "crops", "0" * 64)
+        overrides = crop.parent.parent / "kind_overrides.json"
+        assert json.loads(overrides.read_text(encoding="utf-8")) == {element_id: "control"}
 
 
 @pytest.mark.asyncio

@@ -9,7 +9,6 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Optional
 from urllib.parse import quote
@@ -32,13 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sse_starlette.sse import EventSourceResponse
 
-from app.auth import (
-    authenticate_ldap,
-    clear_session_cookie,
-    create_session_token,
-    get_current_user,
-    set_session_cookie,
-)
+from app.auth import get_current_user
 from app.config import settings
 from app.commit_suggester import suggest_for_html_import, suggest_for_visual_patch
 from app.interaction_doc import OrganizeRequirements, RequirementSection, organize_requirements
@@ -46,17 +39,12 @@ from app.crypto import decrypt_api_key, encrypt_api_key, mask_api_key
 from app.logging_setup import request_id_var, setup_logging, shutdown_logging
 from app.database import async_session_factory, get_db, init_db
 from app.deconstruct import (
-    DEFAULT_DC_GUIDANCE_PROMPT,
-    _DC_CONTRACT_PROMPT,
     crop_design_regions,
     extract_components_via_vision,
     normalize_design_image,
 )
-from app.runners.cc_cli import _GEN_SECURITY_CONTRACT, _default_gen_rules_prompt
-from app.runners.codex_cli import CODEX_FROZEN_PROMPT_CONTRACT
-from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness, resolve_deconstruct
-from app.llm_probe import list_gateway_models, ping_model
-from app.models import DesignAssetVersion, MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, SharedElement, SfsRun, UserSetting, utcnow
+from app.harness import parse_harness, resolve_deconstruct
+from app.models import DesignAssetVersion, MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, SharedElement, UserSetting, utcnow
 from app.mastergo_mcp import MasterGoError, MasterGoMCPClient, MasterGoUrlError, parse_mastergo_url
 from app.mastergo_pipeline import (
     cleanup_expired_and_finished_bundles,
@@ -66,14 +54,24 @@ from app.mastergo_pipeline import (
 from app import design_library_routes, html_routes
 from app.sfs_manager import (
     sfs_manager,
-    SFS_DEFAULT_RULES_PROMPT,
-    SFS_FROZEN_CONTRACT,
     read_skill_markdown,
     write_skill_markdown,
     get_skill_meta,
     _SKILL_PATHS,
 )
-from app.profiles import list_experiment_profiles
+from app.routers import auth, elements, settings as settings_routes, system
+from app.routers.deps import _require_owned_page, _require_owned_project
+from app.routers.serializers import (
+    _as_utc,
+    _serialize_element,
+    _serialize_page,
+    _serialize_project,
+    _serialize_project_design,
+    _serialize_run,
+    _serialize_sfs_run,
+    _serialize_version,
+)
+from app.routers.settings import _decrypt_main_key, _effective_locked_model, _resolve_gateway
 from app.run_manager import run_manager
 from app.visual_editor import (
     VisualPatchRequest,
@@ -84,8 +82,6 @@ from app.visual_editor import (
 )
 from app.sanitizer import sanitize_text
 from app.schemas import (
-    AsrTranscribeOut,
-    AttachedElementSnapshot,
     CommitMessageUpdate,
     CroppedAssetOut,
     DeconstructCropOut,
@@ -96,25 +92,17 @@ from app.schemas import (
     DeconstructImageOut,
     DeconstructItemOut,
     DeconstructPromoteRequest,
-    ElementCreate,
     ElementOut,
-    ElementUpdate,
-    ElementUploadOut,
     ImportHtmlOut,
     ImportHtmlRequest,
-    LoginRequest,
     MasterGoBundleOut,
     MasterGoImportRequest,
     MasterGoLayerItem,
     MasterGoPagesOut,
     MasterGoPagesRequest,
-    ModelProbeOut,
-    ModelProbeRequest,
-    OpsMetricsOut,
     PageCreate,
     PageOut,
     PageRename,
-    ProfileOut,
     ProjectCreate,
     ProjectDesignOut,
     ProjectDesignRename,
@@ -124,15 +112,11 @@ from app.schemas import (
     RunCreate,
     RunOut,
     RunRetryRequest,
-    RuntimeConfigOut,
     SfsRunCreate,
     SfsRunOut,
     SetBaselineRequest,
     StandardTraceEvent,
-    UserApiKeyOut,
-    UserApiKeyUpdate,
     UserInfo,
-    UserOpsStat,
 )
 from app.seed_elements import seed_preset_elements
 from app.storage import (
@@ -146,15 +130,12 @@ from app.storage import (
     slugify_page_name,
     get_nas_deconstruct_asset_path,
     get_nas_element_image_path,
-    get_nas_element_image_variant_path,
-    get_nas_element_svg_path,
     get_nas_version_src_dir,
     get_project_workdir,
     read_nas_version_html,
     resolve_project_asset_image_path,
     resolve_reference_design_path,
     restore_workdir_from_version,
-    save_immutable_element_image,
     sync_baseline_to_workdir,
 )
 from app.validator import build_offline_export_package, build_preview_html, bundle_local_workspace_html, validate_html_artifact
@@ -251,49 +232,6 @@ async def request_tracing_middleware(request: Request, call_next):
         request_id_var.reset(token)
 
 
-def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
-    if dt is None:
-        return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
-
-
-def _serialize_page(pg: ProjectPage) -> PageOut:
-    return PageOut(
-        id=pg.id,
-        project_id=pg.project_id,
-        name=pg.name,
-        slug=pg.slug,
-        page_type="flow" if pg.page_type == "flow" else "screen",
-        sort_order=pg.sort_order,
-        session_id=pg.session_id,
-        current_version=pg.current_version,
-        baseline_version=pg.baseline_version,
-        pending_revert_note=pg.pending_revert_note,
-        is_running=pg.is_running,
-        active_run_id=pg.active_run_id,
-        created_at=_as_utc(pg.created_at) or pg.created_at,
-        updated_at=_as_utc(pg.updated_at) or pg.updated_at,
-    )
-
-
-def _serialize_project(p: Project, pages: Optional[list[ProjectPage]] = None) -> ProjectOut:
-    page_outs = [_serialize_page(pg) for pg in (pages or [])]
-    return ProjectOut(
-        id=p.id,
-        owner_ldap=p.owner_ldap,
-        name=p.name,
-        session_id=p.session_id,
-        current_version=p.current_version,
-        baseline_version=p.baseline_version,
-        pending_revert_note=p.pending_revert_note,
-        is_running=p.is_running,
-        active_run_id=p.active_run_id,
-        pages=page_outs,
-        created_at=_as_utc(p.created_at) or p.created_at,
-        updated_at=_as_utc(p.updated_at) or p.updated_at,
-    )
-
-
 async def _ensure_project_pages(db: AsyncSession, proj: Project) -> list[ProjectPage]:
     res = await db.execute(
         select(ProjectPage)
@@ -349,68 +287,6 @@ async def _get_default_screen_page(db: AsyncSession, proj: Project) -> ProjectPa
     return pages[0]
 
 
-async def _require_owned_page(
-    db: AsyncSession, page_id: str, user: UserInfo
-) -> tuple[Project, ProjectPage]:
-    pg = await db.get(ProjectPage, page_id)
-    if not pg:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="页面不存在")
-    proj = await db.get(Project, pg.project_id)
-    if not proj or proj.owner_ldap != user.ldap_username:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="页面不存在或无访问权限")
-    return proj, pg
-
-
-def _serialize_element(e: SharedElement, current_user_ldap: str) -> ElementOut:
-    file_ext = "svg" if Path(e.nas_image_path or "").suffix.lower() == ".svg" else "png"
-    return ElementOut(
-        id=e.id,
-        name=e.name,
-        category=e.category,
-        purpose=getattr(e, "purpose", "") or e.description,
-        behavior=getattr(e, "behavior", "") or "",
-        appearance_desc=getattr(e, "appearance_desc", None),
-        effect_desc=getattr(e, "effect_desc", None),
-        interaction_desc=getattr(e, "interaction_desc", None),
-        base_width=getattr(e, "base_width", None),
-        base_height=getattr(e, "base_height", None),
-        element_kind=getattr(e, "element_kind", None),
-        description=e.description,
-        image_hash=e.image_hash,
-        image_url=f"/api/elements/assets/{e.image_hash}.{file_ext}",
-        file_ext=file_ext,
-        creator_ldap=e.creator_ldap,
-        can_edit=(e.creator_ldap == current_user_ldap),
-        version=e.version,
-        is_preset=e.is_preset,
-        created_at=_as_utc(e.created_at) or e.created_at,
-        updated_at=_as_utc(e.updated_at) or e.updated_at,
-    )
-
-
-def _serialize_version(v: ProjectVersion, hashes: Optional[list[str]] = None) -> ProjectVersionOut:
-    if hashes is None:
-        try:
-            parsed = json.loads(v.referenced_hashes or "[]")
-            hashes = parsed if isinstance(parsed, list) else []
-        except Exception:
-            hashes = []
-    return ProjectVersionOut(
-        id=v.id,
-        project_id=v.project_id,
-        page_id=v.page_id,
-        version_num=v.version_num,
-        parent_version=getattr(v, "parent_version", 0),
-        referenced_hashes=hashes,
-        run_id=v.run_id,
-        prompt_summary=v.prompt_summary,
-        commit_message=getattr(v, "commit_message", "") or "",
-        suggested_commit_message=getattr(v, "suggested_commit_message", "") or "",
-        has_external_assets=len(hashes) > 0,
-        created_at=_as_utc(v.created_at) or v.created_at,
-    )
-
-
 async def _batch_latest_design_version_map(db: AsyncSession, runs: list[Run]) -> dict[str, int]:
     """Single grouped query to backfill read-only `latest_version_num` on run snapshots (zero N+1)."""
     asset_ids: set[str] = set()
@@ -438,434 +314,12 @@ async def _batch_latest_design_version_map(db: AsyncSession, runs: list[Run]) ->
     return {aid: int(mx or 0) for aid, mx in rows}
 
 
-def _serialize_run(r: Run, latest_version_map: Optional[dict[str, int]] = None) -> RunOut:
-    try:
-        elem_ids = json.loads(r.element_ids or "[]")
-    except Exception:
-        elem_ids = []
-    try:
-        snapshots_raw = json.loads(r.element_snapshots_json or "[]")
-    except Exception:
-        snapshots_raw = []
-    attached: list[AttachedElementSnapshot] = []
-    if isinstance(snapshots_raw, list):
-        for item in snapshots_raw:
-            try:
-                if latest_version_map and isinstance(item, dict) and item.get("design_asset_id"):
-                    item = {**item, "latest_version_num": latest_version_map.get(str(item["design_asset_id"]))}
-                attached.append(AttachedElementSnapshot(**item))
-            except Exception:
-                continue
-
-    events: list[StandardTraceEvent] = []
-    for ev_row in sorted(r.events, key=lambda x: x.seq):
-        try:
-            events.append(StandardTraceEvent.model_validate_json(ev_row.payload_json))
-        except Exception:
-            continue
-
-    try:
-        src_page_ids = json.loads(getattr(r, "source_page_ids_json", "[]") or "[]")
-    except Exception:
-        src_page_ids = []
-    return RunOut(
-        id=r.id,
-        project_id=r.project_id,
-        page_id=getattr(r, "page_id", None),
-        user_ldap=r.user_ldap,
-        prompt=r.prompt,
-        mode=getattr(r, "mode", "auto"),
-        element_ids=elem_ids,
-        attached_elements=attached,
-        source_page_ids=src_page_ids,
-        mastergo_bundle_id=getattr(r, "mastergo_bundle_id", None),
-        baseline_version=r.baseline_version,
-        result_version=r.result_version,
-        status=r.status,  # type: ignore[arg-type]
-        error_code=getattr(r, "error_code", None),
-        error_message_safe=r.error_message_safe,
-        events=events,
-        created_at=_as_utc(r.created_at) or r.created_at,
-        finished_at=_as_utc(r.finished_at),
-    )
-
-
-def _serialize_sfs_run(r: SfsRun) -> SfsRunOut:
-    try:
-        facts = json.loads(r.facts_json or "null")
-    except Exception:
-        facts = None
-    try:
-        manifest = json.loads(r.manifest_json or "null")
-    except Exception:
-        manifest = None
-    try:
-        warnings = json.loads(r.warnings_json or "[]")
-    except Exception:
-        warnings = []
-    events: list[StandardTraceEvent] = []
-    for row in sorted(r.events, key=lambda x: x.seq):
-        try:
-            events.append(StandardTraceEvent.model_validate_json(row.payload_json))
-        except Exception:
-            continue
-    return SfsRunOut(
-        id=r.id,
-        project_id=r.project_id,
-        page_id=r.page_id,
-        source=r.source,
-        version_num=r.version_num,
-        include_session=r.include_session,
-        instruction=r.instruction,
-        status=r.status,
-        markdown=r.markdown,
-        facts=facts,
-        manifest=manifest,
-        warnings=warnings,
-        events=events,
-        error_message_safe=r.error_message_safe,
-        created_at=_as_utc(r.created_at) or r.created_at,
-        finished_at=_as_utc(r.finished_at),
-    )
-
-
-@app.get("/api/health")
-async def health():
-    return {
-        "status": "ok",
-        "app": settings.app_name,
-        "ldap_mode": settings.ldap_mode,
-        "db_dialect": "postgresql" if "postgres" in settings.database_url else "sqlite_wal",
-    }
-
-
-# ---------------------------------------------------------------------------
-# US-01: LDAP Auth
-# ---------------------------------------------------------------------------
-@app.post("/api/auth/login", response_model=UserInfo)
-async def login(body: LoginRequest, response: Response):
-    user = authenticate_ldap(body.username, body.password)
-    token = create_session_token(user)
-    set_session_cookie(response, token)
-    return user
-
-
-@app.post("/api/auth/logout")
-async def logout(response: Response):
-    clear_session_cookie(response)
-    return {"ok": True}
-
-
-@app.get("/api/auth/me", response_model=UserInfo)
-async def get_me(user: UserInfo = Depends(get_current_user)):
-    return user
-
-
-# ---------------------------------------------------------------------------
-# US-11: Per-User BYOK Encrypted API Key & Read-Only Runtime Config
-# ---------------------------------------------------------------------------
-def _effective_locked_model() -> str:
-    return (settings.locked_model_id or "claude-sonnet-4-6").strip()
-
-
-def _resolve_gateway(row: Optional[UserSetting]) -> str:
-    return clean_gateway_url(row.gateway_base_url if row else None) or settings.llm_gateway_base_url
-
-
-def _decrypt_main_key(row: Optional[UserSetting]) -> str:
-    if row:
-        try:
-            return decrypt_api_key(row.api_key_encrypted)
-        except ValueError:
-            return ""
-    return "" if settings.require_byok else (settings.llm_api_key or "")
-
-
-def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
-    harness = parse_harness(row.harness_json if row else None)
-    eff_model = (row.preferred_model if row and row.preferred_model else None) or _effective_locked_model()
-    eff_dc = (
-        (row.deconstruct_model if row and row.deconstruct_model else None)
-        or (settings.deconstruct_model_id or "").strip()
-        or eff_model
-    )
-    engine_type = settings.protoforge_runner_engine
-    is_codex = engine_type == "codex_cli"
-    return UserApiKeyOut(
-        configured=bool(row and row.api_key_encrypted),
-        masked_key=(row.api_key_masked or None) if row else None,
-        locked_model=eff_model,
-        preferred_model=row.preferred_model if row else None,
-        deconstruct_model=eff_dc,
-        gateway_base_url=row.gateway_base_url if row else None,
-        effective_gateway_base_url=_resolve_gateway(row),
-        deconstruct_key_masked=row.deconstruct_api_key_masked if row else None,
-        mastergo_token_configured=bool(row and row.mastergo_token_encrypted),
-        mastergo_token_masked=row.mastergo_token_masked if row else None,
-        harness=harness.model_dump(),
-        harness_defaults=HarnessSettings().model_dump(),
-        dc_default_guidance_prompt=DEFAULT_DC_GUIDANCE_PROMPT,
-        dc_contract_prompt=_DC_CONTRACT_PROMPT,
-        gen_default_rules_prompt="" if is_codex else _default_gen_rules_prompt(),
-        gen_contract_prompt=CODEX_FROZEN_PROMPT_CONTRACT if is_codex else _GEN_SECURITY_CONTRACT,
-        sfs_default_rules_prompt=SFS_DEFAULT_RULES_PROMPT,
-        sfs_contract_prompt=SFS_FROZEN_CONTRACT,
-        engine_type=engine_type,
-        updated_at=_as_utc(row.updated_at) if row else None,
-    )
-
-
-@app.get("/api/user/api-key", response_model=UserApiKeyOut)
-@app.get("/api/settings", response_model=UserApiKeyOut)
-async def get_user_api_key(
-    user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    return _user_settings_out(await db.get(UserSetting, user.ldap_username))
-
-
-@app.put("/api/user/api-key", response_model=UserApiKeyOut)
-@app.put("/api/settings", response_model=UserApiKeyOut)
-async def save_user_api_key(
-    body: UserApiKeyUpdate,
-    user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """Save per-user BYOK connection + model choices + MasterGo token + tunable harness."""
-    row = await db.get(UserSetting, user.ldap_username)
-    raw_key = (body.api_key or "").strip()
-    has_mg_update = body.mastergo_token is not None or body.clear_mastergo_token
-    if not row and not raw_key and not has_mg_update:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="首次保存请先输入您的个人 API Key")
-
-    try:
-        gw = clean_gateway_url(body.gateway_base_url) if body.gateway_base_url is not None else None
-        new_harness_json: Optional[str] = None
-        if body.harness is not None and not body.reset_harness:
-            base = parse_harness(row.harness_json if row else None)
-            new_harness_json = json.dumps(merge_harness(base, body.harness).model_dump(), ensure_ascii=False)
-    except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"配置校验失败：{sanitize_text(str(exc), 300)}")
-
-    if not row:
-        row = UserSetting(
-            user_ldap=user.ldap_username,
-            api_key_encrypted=encrypt_api_key(raw_key) if raw_key else "",
-            api_key_masked=mask_api_key(raw_key) if raw_key else "",
-        )
-        db.add(row)
-    elif raw_key:
-        row.api_key_encrypted = encrypt_api_key(raw_key)
-        row.api_key_masked = mask_api_key(raw_key)
-
-    if body.preferred_model is not None:
-        row.preferred_model = body.preferred_model.strip() or None
-    if body.deconstruct_model is not None:
-        row.deconstruct_model = body.deconstruct_model.strip() or None
-    if gw is not None:
-        row.gateway_base_url = gw or None
-    if body.clear_deconstruct_key:
-        row.deconstruct_api_key_encrypted = None
-        row.deconstruct_api_key_masked = None
-    elif body.deconstruct_api_key and body.deconstruct_api_key.strip():
-        dk = body.deconstruct_api_key.strip()
-        row.deconstruct_api_key_encrypted = encrypt_api_key(dk)
-        row.deconstruct_api_key_masked = mask_api_key(dk)
-    if body.clear_mastergo_token or (body.mastergo_token is not None and not body.mastergo_token.strip()):
-        row.mastergo_token_encrypted = None
-        row.mastergo_token_masked = None
-    elif body.mastergo_token and body.mastergo_token.strip():
-        mgt = body.mastergo_token.strip()
-        row.mastergo_token_encrypted = encrypt_api_key(mgt)
-        row.mastergo_token_masked = mask_api_key(mgt)
-    if body.reset_harness:
-        row.harness_json = None
-    elif new_harness_json is not None:
-        row.harness_json = new_harness_json
-    row.updated_at = utcnow()
-    await db.commit()
-    await db.refresh(row)
-    return _user_settings_out(row)
-
-
-@app.post("/api/user/models/probe", response_model=ModelProbeOut)
-async def probe_user_models(
-    body: ModelProbeRequest,
-    user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """List models exposed by the user's gateway (no `model`) or ping one model (with `model`)."""
-    row = await db.get(UserSetting, user.ldap_username)
-    harness = parse_harness(row.harness_json if row else None)
-    main_key = _decrypt_main_key(row)
-    if body.target == "deconstruct":
-        _, key, gateway = resolve_deconstruct(row, harness, main_key)
-    else:
-        key, gateway = main_key, _resolve_gateway(row)
-    if body.api_key and body.api_key.strip():
-        key = body.api_key.strip()
-    try:
-        if body.gateway_base_url and body.gateway_base_url.strip():
-            gateway = clean_gateway_url(body.gateway_base_url)
-        if not key:
-            return ModelProbeOut(ok=False, message="尚未配置 API Key，请先输入或保存")
-        if body.model and body.model.strip():
-            ok, latency, proto, msg = await ping_model(gateway, key, body.model.strip(), body.protocol)
-            return ModelProbeOut(ok=ok, latency_ms=latency, protocol=proto, message=msg)
-        models = await list_gateway_models(gateway, key)
-        return ModelProbeOut(ok=True, models=models, message=f"网关 {gateway} 共 {len(models)} 个可用模型")
-    except ValueError as exc:
-        return ModelProbeOut(ok=False, message=str(exc))
-
-
-@app.delete("/api/user/api-key")
-async def delete_user_api_key(
-    user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    row = await db.get(UserSetting, user.ldap_username)
-    if row:
-        await db.delete(row)
-        await db.commit()
-    return {"ok": True}
-
-
-@app.get("/api/config/runtime", response_model=RuntimeConfigOut)
-async def get_runtime_config(
-    _user: UserInfo = Depends(get_current_user),
-):
-    return RuntimeConfigOut(
-        engine_type=settings.protoforge_runner_engine,
-        locked_model=_effective_locked_model(),
-        task_timeout_sec=settings.run_timeout_seconds,
-        max_concurrent_runs=settings.max_concurrent_runs,
-        asr_configured=bool((settings.asr_base_url or "").strip()),
-        require_byok=settings.require_byok,
-    )
-
-
-# ---------------------------------------------------------------------------
-# M3: Experiment Profiles & CC Plugin Registry (A/B Blind Evaluation)
-# ---------------------------------------------------------------------------
-@app.get("/api/profiles", response_model=list[ProfileOut])
-async def get_experiment_profiles(_user: UserInfo = Depends(get_current_user)):
-    return [
-        ProfileOut(
-            id=p.id,
-            name=p.name,
-            tagline=p.tagline,
-            theme_hint=p.theme_hint,
-            has_plugin=bool(p.plugin_dir and p.plugin_dir.is_dir()),
-        )
-        for p in list_experiment_profiles()
-    ]
-
-
-# ---------------------------------------------------------------------------
-# M4: Ops Metrics & Health Telemetry
-# ---------------------------------------------------------------------------
-@app.get("/api/ops/metrics", response_model=OpsMetricsOut)
-async def get_ops_metrics(
-    _user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    import shutil as _shutil
-
-    total_projects = int((await db.execute(select(func.count(Project.id)))).scalar_one())
-    total_versions = int((await db.execute(select(func.count(ProjectVersion.id)))).scalar_one())
-    runs_all = (await db.execute(select(Run))).scalars().all()
-    total_runs = len(runs_all)
-    success_total = sum(1 for r in runs_all if r.status == "success")
-    overall_rate = round((success_total / total_runs) * 100, 1) if total_runs else 100.0
-
-    by_user: dict[str, list[Run]] = {}
-    for r in runs_all:
-        by_user.setdefault(r.user_ldap, []).append(r)
-
-    per_user_stats: list[UserOpsStat] = []
-    for uid, u_runs in sorted(by_user.items()):
-        u_total = len(u_runs)
-        u_ok = sum(1 for r in u_runs if r.status == "success")
-        u_fail = sum(1 for r in u_runs if r.status in ("failed", "timeout"))
-        durations = [
-            max(0.0, (_as_utc(r.finished_at) - _as_utc(r.created_at)).total_seconds())  # type: ignore[operator]
-            for r in u_runs
-            if r.finished_at and r.created_at
-        ]
-        avg_dur = round(sum(durations) / len(durations), 1) if durations else 0.0
-        per_user_stats.append(
-            UserOpsStat(
-                user_ldap=uid,
-                total_runs=u_total,
-                success_runs=u_ok,
-                failed_runs=u_fail,
-                success_rate=round((u_ok / u_total) * 100, 1) if u_total else 100.0,
-                avg_duration_sec=avg_dur,
-            )
-        )
-
-    return OpsMetricsOut(
-        active_slots=run_manager._active_slots,
-        max_concurrent_runs=settings.max_concurrent_runs,
-        total_projects=total_projects,
-        total_versions=total_versions,
-        total_runs=total_runs,
-        success_rate=overall_rate,
-        engine_type=settings.protoforge_runner_engine,
-        locked_model=_effective_locked_model(),
-        claude_cli_available=bool(_shutil.which("claude")),
-        loaded_profiles=len(list_experiment_profiles()),
-        per_user=per_user_stats,
-    )
-
-
-# ---------------------------------------------------------------------------
-# US-10 (V2): Intranet ASR Voice-to-Text Proxy (In-Memory 16kHz WAV, No Disk)
-# ---------------------------------------------------------------------------
-@app.post("/api/asr/transcribe", response_model=AsrTranscribeOut)
-async def transcribe_voice(
-    audio: UploadFile = File(...),
-    _user: UserInfo = Depends(get_current_user),
-):
-    raw = await audio.read()
-    if not raw:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="音频内容为空")
-    if len(raw) > 10 * 1024 * 1024:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="AUDIO_TOO_LARGE: 单次语音文件不能超过 10MB（约 60 秒）",
-        )
-
-    asr_base = (settings.asr_base_url or "").strip().rstrip("/")
-    if not asr_base:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="ASR_UNAVAILABLE: 内网语音转写服务尚未配置（ASR_BASE_URL），请先改用文字输入。",
-        )
-
-    url = f"{asr_base}/v1/audio/transcriptions"
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=8.0)) as client:
-            resp = await client.post(
-                url,
-                data={"model": settings.asr_model},
-                files={"file": (audio.filename or "voice.wav", raw, audio.content_type or "audio/wav")},
-            )
-        if resp.status_code >= 400:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=f"ASR_UNAVAILABLE: 语音转写服务暂不可用（HTTP {resp.status_code}），请改用文字输入。",
-            )
-        data = resp.json()
-        text_out = str(data.get("text") or "").strip()
-        return AsrTranscribeOut(text=text_out)
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="ASR_UNAVAILABLE: 无法连接内网语音识别服务，请改用文字输入。",
-        )
+# Preserve the original registration order across settings and its user aliases.
+app.include_router(system.health_router)
+app.include_router(auth.router)
+app.include_router(settings_routes.router)
+app.include_router(auth.user_router)
+app.include_router(system.router)
 
 
 # ---------------------------------------------------------------------------
@@ -1057,137 +511,8 @@ async def delete_project(
     return {"ok": True}
 
 
-# ---------------------------------------------------------------------------
-# US-03: Shared Element Library CRUD + Immutable Hash Image Pool
-# ---------------------------------------------------------------------------
-@app.get("/api/elements", response_model=list[ElementOut])
-async def list_elements(
-    q: Optional[str] = Query(default=None),
-    category: Optional[str] = Query(default=None),
-    user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    stmt = (
-        select(SharedElement)
-        .where(SharedElement.is_deleted == False)  # noqa: E712
-        .order_by(SharedElement.is_preset.desc(), SharedElement.updated_at.desc())
-    )
-    if category and category != "全部":
-        stmt = stmt.where(SharedElement.category == category)
-    res = await db.execute(stmt)
-    items = res.scalars().all()
-    if q and q.strip():
-        kw = q.strip().lower()
-        items = [
-            e
-            for e in items
-            if kw in e.name.lower() or kw in e.description.lower() or kw in e.category.lower() or kw in e.creator_ldap.lower()
-        ]
-    return [_serialize_element(e, user.ldap_username) for e in items]
-
-
-@app.post("/api/elements/upload", response_model=ElementUploadOut)
-async def upload_element_image(
-    file: UploadFile = File(...),
-    _user: UserInfo = Depends(get_current_user),
-):
-    raw = await file.read()
-    if len(raw) > 5 * 1024 * 1024:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="单张图元图片不能超过 5MB")
-    try:
-        img_hash, _, width, height, size_bytes = save_immutable_element_image(raw)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-    return ElementUploadOut(
-        image_hash=img_hash,
-        image_url=f"/api/elements/assets/{img_hash}.png",
-        width=width,
-        height=height,
-        size_bytes=size_bytes,
-    )
-
-
-@app.get("/api/elements/assets/{image_hash}.png")
-async def get_element_asset(
-    image_hash: str,
-    variant: Literal["original", "display", "thumb"] = Query(default="original"),
-    _user: UserInfo = Depends(get_current_user),
-):
-    try:
-        path = get_nas_element_image_variant_path(image_hash, variant=variant)
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法的图元图片标识")
-    if not path.exists():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图元图片不存在")
-    return FileResponse(
-        path,
-        media_type="image/png",
-        headers={"Cache-Control": "public, max-age=31536000, immutable"},
-    )
-
-
-@app.get("/api/elements/assets/{image_hash}.svg")
-async def get_element_svg_asset(
-    image_hash: str,
-    _user: UserInfo = Depends(get_current_user),
-):
-    try:
-        path = get_nas_element_svg_path(image_hash)
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法的图元 SVG 标识")
-    if not path.exists():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图元 SVG 不存在")
-    return FileResponse(
-        path,
-        media_type="image/svg+xml",
-        headers={"Cache-Control": "public, max-age=31536000, immutable"},
-    )
-
-
-@app.post("/api/elements", response_model=ElementOut, status_code=status.HTTP_201_CREATED)
-async def create_element(
-    body: ElementCreate,
-    user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    try:
-        img_path = get_nas_element_image_path(body.image_hash)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-    if not img_path.exists():
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请先上传图元示意图")
-
-    purpose_txt = (body.purpose or "").strip()
-    behavior_txt = (body.behavior or "").strip()
-    desc_txt = (body.description or "").strip() or (
-        f"{purpose_txt}；{behavior_txt}".strip("；") if (purpose_txt or behavior_txt) else body.name.strip()
-    )
-    if not purpose_txt:
-        purpose_txt = desc_txt
-
-    el = SharedElement(
-        name=body.name.strip(),
-        category=body.category.strip() or "通用控件",
-        purpose=purpose_txt,
-        behavior=behavior_txt,
-        appearance_desc=(body.appearance_desc.strip() if body.appearance_desc is not None else None),
-        effect_desc=(body.effect_desc.strip() if body.effect_desc is not None else None),
-        interaction_desc=(body.interaction_desc.strip() if body.interaction_desc is not None else None),
-        base_width=body.base_width,
-        base_height=body.base_height,
-        element_kind=body.element_kind,
-        description=desc_txt,
-        image_hash=body.image_hash,
-        nas_image_path=str(img_path),
-        creator_ldap=user.ldap_username,
-        version=1,
-        is_deleted=False,
-        is_preset=False,
-    )
-    db.add(el)
-    await db.commit()
-    await db.refresh(el)
-    return _serialize_element(el, user.ldap_username)
+# Keep finalize-kinds between element creation and update/delete.
+app.include_router(elements.router)
 
 
 @app.post("/api/projects/{project_id}/deconstruct/finalize-kinds")
@@ -1236,109 +561,12 @@ async def finalize_deconstruct_element_kinds(
     return {"ok": True, "finalized_ids": finalized_ids}
 
 
-@app.put("/api/elements/{element_id}", response_model=ElementOut)
-async def update_element(
-    element_id: str,
-    body: ElementUpdate,
-    user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    el = await db.get(SharedElement, element_id)
-    if not el or el.is_deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图元不存在")
-    if el.creator_ldap != user.ldap_username:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅图元创建人可修改该图元")
-
-    if body.name is not None:
-        el.name = body.name.strip()
-    if body.category is not None:
-        el.category = body.category.strip() or el.category
-    if body.purpose is not None:
-        el.purpose = body.purpose.strip()
-    if body.behavior is not None:
-        el.behavior = body.behavior.strip()
-    if body.appearance_desc is not None:
-        el.appearance_desc = body.appearance_desc.strip()
-    if body.effect_desc is not None:
-        el.effect_desc = body.effect_desc.strip()
-    if body.interaction_desc is not None:
-        el.interaction_desc = body.interaction_desc.strip()
-    if body.base_width is not None:
-        el.base_width = body.base_width
-    if body.base_height is not None:
-        el.base_height = body.base_height
-    if "element_kind" in body.model_fields_set:
-        el.element_kind = body.element_kind
-    if body.description is not None:
-        el.description = body.description.strip()
-    elif body.purpose is not None or body.behavior is not None:
-        el.description = f"{el.purpose}；{el.behavior}".strip("；") or el.description
-    if body.image_hash is not None and body.image_hash != el.image_hash:
-        try:
-            img_path = get_nas_element_image_path(body.image_hash)
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-        if not img_path.exists():
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="上传的新图片不存在")
-        el.image_hash = body.image_hash
-        el.nas_image_path = str(img_path)
-
-    el.version += 1
-    el.updated_at = utcnow()
-    await db.commit()
-    await db.refresh(el)
-    return _serialize_element(el, user.ldap_username)
-
-
-@app.delete("/api/elements/{element_id}")
-async def soft_delete_element(
-    element_id: str,
-    user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    el = await db.get(SharedElement, element_id)
-    if not el or el.is_deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图元不存在")
-    if el.creator_ldap != user.ldap_username:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅图元创建人可删除该图元")
-
-    # Soft delete ONLY — never delete immutable NAS PNG so historical demos remain intact!
-    el.is_deleted = True
-    el.updated_at = utcnow()
-    await db.commit()
-    return {"ok": True}
+app.include_router(elements.mutation_router)
 
 
 # ---------------------------------------------------------------------------
 # Phase 2.0: Design Draft Element Deconstruction (Minimal Set)
 # ---------------------------------------------------------------------------
-async def _require_owned_project(db: AsyncSession, project_id: str, user: UserInfo) -> Project:
-    proj = await db.get(Project, project_id)
-    if not proj or proj.owner_ldap != user.ldap_username:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
-    return proj
-
-
-def _serialize_project_design(d: ProjectDesign) -> ProjectDesignOut:
-    img_url = (
-        f"/api/pages/{d.page_id}/designs/{d.id}/image"
-        if getattr(d, "page_id", None)
-        else f"/api/projects/{d.project_id}/designs/{d.id}/image"
-    )
-    return ProjectDesignOut(
-        id=d.id,
-        project_id=d.project_id,
-        page_id=getattr(d, "page_id", None),
-        name=d.name,
-        image_hash=d.image_hash,
-        width=d.width,
-        height=d.height,
-        sort_order=d.sort_order,
-        image_url=img_url,
-        created_at=_as_utc(d.created_at) or d.created_at,
-    )
-
-
 @app.get("/api/projects/{project_id}/designs", response_model=list[ProjectDesignOut])
 async def list_project_designs(
     project_id: str,
@@ -1716,52 +944,6 @@ async def promote_deconstruct_crop_to_shared(
     await db.commit()
     await db.refresh(el)
     return _serialize_element(el, user.ldap_username)
-
-
-@app.post("/api/projects/{project_id}/deconstruct/finalize-kinds")
-async def finalize_deconstruct_element_kinds(  # noqa: F811  # removed in M2.0
-    project_id: str,
-    body: DeconstructFinalizeKindsRequest,
-    user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Record user's chosen `element_kind` for linked shared elements in the current project's
-    deconstruct session:
-    - If a shared element currently has `element_kind IS None`, finalize it once in DB.
-    - If it already has a non-null `element_kind`, NEVER overwrite the shared library row;
-      only persist the per-project override so the current page rebuild honors the user's choice.
-    """
-    await _require_owned_project(db, project_id, user)
-    overrides: dict[str, str] = {}
-    finalized_ids: list[str] = []
-    if body.items:
-        ids = [it.element_id for it in body.items]
-        res = await db.execute(
-            select(SharedElement).where(
-                SharedElement.id.in_(ids),
-                SharedElement.is_deleted == False,  # noqa: E712
-            )
-        )
-        by_id = {e.id: e for e in res.scalars().all()}
-        dirty = False
-        for it in body.items:
-            kind = "texture" if it.element_kind == "texture" else "control"
-            overrides[it.element_id] = kind
-            el = by_id.get(it.element_id)
-            if el is not None and el.element_kind is None:
-                el.element_kind = kind
-                el.updated_at = utcnow()
-                finalized_ids.append(el.id)
-                dirty = True
-        if dirty:
-            await db.commit()
-
-    # Persist per-project kind overrides alongside project-private deconstruct crops
-    crops_dir = get_nas_deconstruct_asset_path(user.ldap_username, project_id, "crops", "0" * 64).parent
-    override_path = crops_dir.parent / "kind_overrides.json"
-    atomic_write_text(override_path, json.dumps(overrides, ensure_ascii=False))
-    return {"ok": True, "finalized_ids": finalized_ids}
 
 
 # ---------------------------------------------------------------------------
