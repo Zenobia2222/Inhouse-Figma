@@ -20,7 +20,7 @@ TEST_ROOT = Path(os.environ["STORAGE_WORK_DIR"]).parent
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import app.main as main_mod
+import app.routers.deconstruct as deconstruct_mod
 import app.run_manager as run_manager_mod
 from app.crypto import encrypt_api_key, mask_api_key
 from app.database import async_session_factory, init_db
@@ -340,7 +340,7 @@ async def test_deconstruct_extract_and_crop_from_shared_library(monkeypatch: pyt
                 [],
             )
 
-        monkeypatch.setattr(main_mod, "extract_components_via_vision", _fake_extract)
+        monkeypatch.setattr(deconstruct_mod, "extract_components_via_vision", _fake_extract)
 
         ext_resp = await client.post(
             f"/api/projects/{pid}/deconstruct/extract",
