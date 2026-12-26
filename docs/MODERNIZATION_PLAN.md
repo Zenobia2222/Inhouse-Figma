@@ -1,7 +1,7 @@
 # RequirementPlatform 代码现代化改造规划（Milestone & 双引擎协作规范）
 
 > **定位**：聚焦**代码结构、工程护栏、可读性与可维护性**（不涉及业务 Feature 变更），专为**高速迭代期 + 人机双引擎（Gemini Neon × Codex GPT-6.3 Astra）协同开发**设计。  
-> **状态**：已通过 Gemini Neon × GPT-6.3 Astra 联合代码核查与 Grill 对齐。
+> **状态**：M1 / M2 / M3 已完成（`051c1aa..3ccd79e`，10 个 commit），已通过独立外审验证并正式采纳外审建议，下一阶段切换为**稳定性与可信门禁专项（S1 / S2 / S3）**。
 
 ---
 
@@ -28,15 +28,18 @@
 
 ## 2. 整体 Milestone 路线图
 
-| Milestone | 主题 | 优先级 / 时机 | 核心产出 | 风险等级 |
+| Milestone | 主题 | 状态 / 优先级 | 核心产出 | 风险等级 |
 |---|---|---|---|---|
-| **M1** | 工程护栏、行为基线与交付链修复 | **Phase 1（立即执行）** | pytest 隔离、`pyproject.toml` + `uv.lock` + 自动导出 `requirements.txt`、`ruff`、ESLint + `npm test`、`package.ps1` 修复、`docs/ARCHITECTURE.md` | 极低 |
-| **M2** | `main.py` 路由分层拆包与去重 | **Phase 1（紧随 M1）** | `finalize-kinds` 重复路由去重；按域拆出 `backend/app/routers/`；完整 OpenAPI + 运行时路由零回归 | 低 |
-| **M3** | 解除反向依赖与核心巨石拆解 | **Phase 2（业务间隙推进）** | 抽离 `design_library` 服务层解除 `run_manager -> routes`；`run_manager.py` 阶段拆解；`App.tsx` 状态与 hooks 拆解 | 中 |
-| **M4** | 数据库迁移体系与前后端契约同步 | **Phase 3（随 PG/API 演进）** | `db_base.py` 解耦 + Alembic 迁移基线评估；FastAPI OpenAPI → TypeScript 自动类型生成 | 中 |
-| **M5** | 算法子包 Facade 化与死代码清理 | **Phase 4（视觉基线就绪后）** | 为 `layers/`、`matching/`、`rendering/`、`interaction/` 建对外 Facade，清理未引用模块 | 中高 |
+| **M1** | 工程护栏、行为基线与交付链修复 | ✅ 已完成（`942f7a7..348ee26`） | pytest 隔离、`pyproject.toml` + `uv.lock` + 自动导出 `requirements.txt`、`ruff`、ESLint + `npm test`、`package.ps1` 修复、`docs/ARCHITECTURE.md` | 极低 |
+| **M2** | `main.py` 路由分层拆包与去重 | ✅ 已完成（`3b0bfd7..f8ed57a`） | `finalize-kinds` 重复路由去重；按域拆出 `backend/app/routers/`；`main.py` 3,325 → 228 行；完整 OpenAPI + 运行时路由零回归 | 低 |
+| **M3** | 解除反向依赖与核心巨石拆解 | ✅ 已完成（`0cd5863..3ccd79e`） | `design_library_service` 解除 `run_manager -> routes`；`run_manager.py` 阶段拆解（722→123 / 1171→145）；`App.tsx` hooks/modals 抽离（`useState` 56→27） | 中 |
+| **S1** | 外审收口 + 轻量化 P1 修复 | **当前最高优先级（立即执行）** | 修复测试预算冲突（P1-5）、补齐交付缺件（P1-7）、收敛 `routers/` 私有导入（P2-1）、修复 SSE 长连接占池（P1-3）、修复 `finalize-kinds` 并发竞态（P1-4） | 低 |
+| **S2** | Run 生命周期补偿与项目/页面状态统一 | **紧随 S1** | 修复项目删除无视非首页运行 & 多页同号版本 500（P1-2）；修复 `active_run_id=None`、取消/refresh 漏锁与 `commit_version` 后假失败（P1-1） | 中 |
+| **S3** | 并发版本写入一致性与前端切页防护 | **紧随 S2（下一次生产交付前必完成）** | 攻克并发版本写入导致 DB/NAS 内容错配（P0-1）；统一前端页面会话标识防止切页异步串台（P1-6） | 中 |
+| **M4** | 数据库迁移体系、CI 与前后端契约同步 | 后续演进 | 补齐自动化 CI、评估 Alembic 迁移基线、视需求接入 OpenAPI → TS 类型生成 | 中 |
+| **M5** | 深度结构演进与算法子包治理 | 后续演进（暂缓） | `run_manager` 按状态所有权再拆分、设计库写入事务收拢、`ChatTracePane`/`PreviewCanvas` 拆分、视觉基线就绪后再治理算法子包 | 中高 |
 
-> **当前锁定执行范围：M1 + M2**。M3~M5 仅作路线对齐，不提前动工。
+> **战略调整（采纳独立外审结论）**：暂停盲目继续拆巨石文件，优先通过 **S1 → S2 → S3** 解决已实测复现的**数据一致性、任务生命周期、连接池耗尽与测试可信度**问题，所有修复均采用 **TDD 方式（先固化失败回归测试，再小步修绿）**。
 
 ---
 
@@ -181,3 +184,54 @@ npm run build
   - 普通 runs 与 SFS 两条 SSE 流的 `afterSeq`、响应头、断线重连与取消；
   - `lifespan` 启停、数据库初始化、各 manager 单例一致。
 - [ ] **AI 可读性验收（体感验收）**：任意抽取 3 个典型后端接口需求（如“修改页面版本接口”“新增元素库筛选参数”“调整 MasterGo 导入校验”），AI 均能在 **1 次目录定位**内直接打开对应 `<= 400` 行的单一 router 文件，无需再翻阅数千行 `main.py`。
+
+---
+
+## 6. 独立外审结论与稳定性专项规划（S1 / S2 / S3）
+
+> 基于对 `051c1aa..3ccd79e`（10 个 commit）的独立并发故障注入审查，外审结论为：**保留全部 10 个 commit、无需回滚、可以 push；暂缓继续大规模拆巨石，立即转向稳定性与可信门禁专项。**
+
+### 6.1 外审分级问题处置总表
+
+| 编号 | 级别 | 归属 | 问题描述 | 排期 |
+|---|---|---|---|---|
+| **P0-1** | P0 | 存量架构风险 | 并发版本写入先写 NAS 再插 DB，失败请求会静默覆盖成功版本正文 | **S3** |
+| **P1-1** | P1 | 存量架构风险 | RunManager 生命周期缺补偿：`active_run_id=None`、早取消/refresh 失败永久占锁、`commit_version` 成功后通知报错误标 `failed` | **S2** |
+| **P1-2** | P1 | 存量架构风险 | 项目级与页面级状态分裂：非首页运行时仍可 `DELETE` 项目；多页同号 V1 时项目级预览/导出 500 | **S2** |
+| **P1-3** | P1 | 存量架构风险 | SSE 长连接使用 `Depends(get_db)` 持续占用数据库连接池，高并发订阅会打满 PG 连接池 | **S1** |
+| **P1-4** | P1 | 存量逻辑 | `finalize-kinds` 首次写入存在先读后写竞态，并发请求互相覆盖且均返回成功 | **S1** |
+| **P1-5** | P1 | M1 引入/固化 | `conftest.py` 写死 `RUN_TIMEOUT_SECONDS=60` 导致 `test_v0_visual_rsi.py` 稳定失败；`test_mvp_suite.py` 删除共享运行目录 | **S1** |
+| **P1-6** | P1 | 存量前端风险 | 前端切页期间任务提交/上传回调无统一页面会话保护，过期响应可能清空新页草稿并抢占 SSE | **S3** |
+| **P1-7** | P1 | M1.2 遗漏 | `package.ps1` / `Dockerfile` 缺少 `.claude/skills/reverse-sfs-*`、`backend/mastergo-adapter`、`frontend/eslint.config.js` | **S1** |
+| **P2-1** | P2 | M2 副作用 | 跨模块导入私有符号从 43 反弹至 79（新 `routers/` 占 40） | **S1** |
+| **P2-2~2-5** | P2 | 中长期债 | RunManager 按状态所有权再拆分、DesignLibraryService 事务收拢、前端 hooks/reducer 收敛、自动化 CI 与存量 3 项契约漂移测试确认 | **M4 / M5** |
+
+### 6.2 S1 ~ S3 详细拆分与验收标准
+
+#### S1：外审收口 + 轻量化 P1 修复
+- **S1.1 测试预算与隔离修正（P1-5）**：
+  - 移除 `backend/tests/conftest.py` 中写死的 `RUN_TIMEOUT_SECONDS="60"`（恢复默认预算，使 `test_v0_visual_rsi.py` 全绿），仅在超时专项测试中局部 `monkeypatch` 预算；修正 `test_mvp_suite.py` 清理逻辑避免删除其他模块的共享运行根目录。
+- **S1.2 交付链补件与路由公开接口收敛（P1-7 + P2-1）**：
+  - `package.ps1` 与 `Dockerfile` 补齐 `.claude/skills/reverse-sfs-*`、`backend/mastergo-adapter`、`frontend/eslint.config.js`（并验证缺件不再导致 SFS 测试失败）。
+  - 将 `routers/deps.py`、`routers/serializers.py`、`routers/projects.py` 中跨模块复用的稳定接口改为公开命名（去 `_` 前缀），`deconstruct.py` 改走 `design_library_service.read_design_upload`，将跨模块私有导入数降至重构前以下。
+- **S1.3 SSE 连接池释放与 `finalize-kinds` 原子更新（P1-3 + P1-4）**：
+  - `routers/runs.py` 与 `routers/sfs.py` 的 SSE 路由改为鉴权完成后立即关闭 DB session，不在 `EventSourceResponse` 生命周期内持续持有数据库连接；补连接池占用回归测试（空闲 SSE 期间连接池占用 = 0）。
+  - `routers/deconstruct.py` 的 `finalize-kinds` 改为数据库条件更新 `UPDATE elements SET element_kind = :kind WHERE id = :id AND element_kind IS NULL AND is_deleted = FALSE`，依据 `rowcount` 判定首次成功；补并发首次写入回归测试。
+
+#### S2：项目/页面状态统一与 RunManager 生命周期补偿
+- **S2.1 项目级与页面级状态统一（P1-2）**：
+  - `DELETE /api/projects/{project_id}` 必须检查该项目下**全部页面**的 `is_running`（及活动 run），任一页面运行中均拒绝删除（409）。
+  - 项目级版本预览/导出/查询接口统一先解析目标页面（默认主屏页），消除多页同号 V1 导致的 `MultipleResultsFound` 500 错误；补多页并发删除与多页 V1 预览/导出回归测试。
+- **S2.2 RunManager 生命周期补偿（P1-1）**：
+  - 创建 `Run` 时显式预先生成 `id`（避免 `claim_page()` 在 `db.add` 前读到 `None` 导致 `active_run_id=None`）。
+  - 统一启动后失败/早取消/refresh 异常的补偿释放，保证任何异常路径下 `Run.status`、`is_running`、`active_run_id`、`_active_slots`、`_tasks` 与 `_seq_locks` 全部幂等归零。
+  - 确立 `commit_version()` 为不可逆成功分界点：版本落库提交成功后，后续 `announce_version()` 等通知异常不得推翻 `final_status = "success"` 或触发工作区回滚。
+  - 将外审故障注入场景（`earlycancel`、`refresh`、`announce`）固化为永久 pytest 回归测试。
+
+#### S3：并发版本写入一致性（P0-1）与前端切页防护（P1-6）
+- **S3.1 版本并发写入与 NAS 一致性（P0-1）**：
+  - 所有版本写入入口（页面 HTML 导入、项目 HTML 导入、视觉补丁、Run 版本提交等）统一走页面级写入互斥协议。
+  - 先获得版本写入资格，使用独立临时目录暂存产物，数据库提交策略与文件发布顺序满足：**竞争失败或提交失败的请求绝不能覆盖已提交版本的 NAS 正文**。
+  - 将外审的并发双请求交错实验固化为永久回归测试，验证失败后已提交 V1 文件正文保持请求 A 的内容。
+- **S3.2 前端切页异步会话防护（P1-6）**：
+  - 统一页面会话标识（page session token），纳入任务提交、重试、临时图上传（含 `finally` 计数递减）与 SSE 订阅回调，防止切页后过期响应清空新页草稿或劫持当前 SSE 连接。
