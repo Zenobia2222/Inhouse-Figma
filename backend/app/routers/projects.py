@@ -6,9 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
 from app.database import get_db
-from app.models import Project, ProjectPage, utcnow
+from app.models import Project, ProjectPage, Run, SfsRun, utcnow
 from app.routers.serializers import (
-    _serialize_project,
+    serialize_project,
 )
 from app.schemas import (
     ProjectCreate,
@@ -16,6 +16,7 @@ from app.schemas import (
     ProjectRename,
     UserInfo,
 )
+from app.services.version_write_service import project_rw_lock
 from app.storage import (
     delete_project_storage,
     get_project_workdir,
@@ -25,7 +26,7 @@ router = APIRouter()
 delete_router = APIRouter()
 
 
-async def _ensure_project_pages(db: AsyncSession, proj: Project) -> list[ProjectPage]:
+async def ensure_project_pages(db: AsyncSession, proj: Project) -> list[ProjectPage]:
     res = await db.execute(
         select(ProjectPage)
         .where(ProjectPage.project_id == proj.id)
@@ -72,8 +73,8 @@ async def _ensure_project_pages(db: AsyncSession, proj: Project) -> list[Project
     return pages
 
 
-async def _get_default_screen_page(db: AsyncSession, proj: Project) -> ProjectPage:
-    pages = await _ensure_project_pages(db, proj)
+async def get_default_screen_page(db: AsyncSession, proj: Project) -> ProjectPage:
+    pages = await ensure_project_pages(db, proj)
     for pg in pages:
         if pg.page_type == "screen":
             return pg
@@ -96,8 +97,8 @@ async def list_projects(
     projects = list(res.scalars().all())
     out: list[ProjectOut] = []
     for p in projects:
-        pages = await _ensure_project_pages(db, p)
-        out.append(_serialize_project(p, pages))
+        pages = await ensure_project_pages(db, p)
+        out.append(serialize_project(p, pages))
     return out
 
 
@@ -117,12 +118,12 @@ async def create_project(
     db.add(proj)
     await db.commit()
     await db.refresh(proj)
-    pages = await _ensure_project_pages(db, proj)
+    pages = await ensure_project_pages(db, proj)
     # Initialize fixed local SSD workdirs immediately
     get_project_workdir(user.ldap_username, proj.id)
     for pg in pages:
         get_project_workdir(user.ldap_username, proj.id, page_id=pg.id)
-    return _serialize_project(proj, pages)
+    return serialize_project(proj, pages)
 
 
 @router.get("/api/projects/{project_id}", response_model=ProjectOut)
@@ -134,8 +135,8 @@ async def get_project(
     proj = await db.get(Project, project_id)
     if not proj or proj.owner_ldap != user.ldap_username:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
-    pages = await _ensure_project_pages(db, proj)
-    return _serialize_project(proj, pages)
+    pages = await ensure_project_pages(db, proj)
+    return serialize_project(proj, pages)
 
 
 @router.patch("/api/projects/{project_id}", response_model=ProjectOut)
@@ -152,8 +153,8 @@ async def rename_project(
     proj.updated_at = utcnow()
     await db.commit()
     await db.refresh(proj)
-    pages = await _ensure_project_pages(db, proj)
-    return _serialize_project(proj, pages)
+    pages = await ensure_project_pages(db, proj)
+    return serialize_project(proj, pages)
 
 
 @delete_router.delete("/api/projects/{project_id}")
@@ -162,17 +163,23 @@ async def delete_project(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await db.get(Project, project_id)
-    if not proj or proj.owner_ldap != user.ldap_username:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
-    if proj.is_running:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="AI 任务运行中禁止删除该项目，请等待任务完成或先停止任务",
-        )
-    owner = proj.owner_ldap
-    pid = proj.id
-    await db.delete(proj)
-    await db.commit()
+    async with project_rw_lock(project_id).exclusive():
+        proj = await db.get(Project, project_id, populate_existing=True)
+        if not proj or proj.owner_ldap != user.ldap_username:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
+        running_page = select(ProjectPage.id).where(
+            ProjectPage.project_id == project_id, ProjectPage.is_running.is_(True)
+        ).exists()
+        running_run = select(Run.id).where(Run.project_id == project_id, Run.status == "running").exists()
+        running_sfs = select(SfsRun.id).where(SfsRun.project_id == project_id, SfsRun.status == "running").exists()
+        if proj.is_running or await db.scalar(select(running_page | running_run | running_sfs)):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="AI 任务运行中禁止删除该项目，请等待任务完成或先停止任务",
+            )
+        owner = proj.owner_ldap
+        pid = proj.id
+        await db.delete(proj)
+        await db.commit()
     delete_project_storage(owner, pid)
     return {"ok": True}

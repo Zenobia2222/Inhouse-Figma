@@ -27,13 +27,13 @@ from app.schemas import (
 )
 
 
-def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+def as_utc(dt: Optional[datetime]) -> Optional[datetime]:
     if dt is None:
         return None
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
-def _serialize_page(pg: ProjectPage) -> PageOut:
+def serialize_page(pg: ProjectPage) -> PageOut:
     return PageOut(
         id=pg.id,
         project_id=pg.project_id,
@@ -47,13 +47,13 @@ def _serialize_page(pg: ProjectPage) -> PageOut:
         pending_revert_note=pg.pending_revert_note,
         is_running=pg.is_running,
         active_run_id=pg.active_run_id,
-        created_at=_as_utc(pg.created_at) or pg.created_at,
-        updated_at=_as_utc(pg.updated_at) or pg.updated_at,
+        created_at=as_utc(pg.created_at) or pg.created_at,
+        updated_at=as_utc(pg.updated_at) or pg.updated_at,
     )
 
 
-def _serialize_project(p: Project, pages: Optional[list[ProjectPage]] = None) -> ProjectOut:
-    page_outs = [_serialize_page(pg) for pg in (pages or [])]
+def serialize_project(p: Project, pages: Optional[list[ProjectPage]] = None) -> ProjectOut:
+    page_outs = [serialize_page(pg) for pg in (pages or [])]
     return ProjectOut(
         id=p.id,
         owner_ldap=p.owner_ldap,
@@ -65,12 +65,12 @@ def _serialize_project(p: Project, pages: Optional[list[ProjectPage]] = None) ->
         is_running=p.is_running,
         active_run_id=p.active_run_id,
         pages=page_outs,
-        created_at=_as_utc(p.created_at) or p.created_at,
-        updated_at=_as_utc(p.updated_at) or p.updated_at,
+        created_at=as_utc(p.created_at) or p.created_at,
+        updated_at=as_utc(p.updated_at) or p.updated_at,
     )
 
 
-def _serialize_element(e: SharedElement, current_user_ldap: str) -> ElementOut:
+def serialize_element(e: SharedElement, current_user_ldap: str) -> ElementOut:
     file_ext = "svg" if Path(e.nas_image_path or "").suffix.lower() == ".svg" else "png"
     return ElementOut(
         id=e.id,
@@ -92,12 +92,12 @@ def _serialize_element(e: SharedElement, current_user_ldap: str) -> ElementOut:
         can_edit=(e.creator_ldap == current_user_ldap),
         version=e.version,
         is_preset=e.is_preset,
-        created_at=_as_utc(e.created_at) or e.created_at,
-        updated_at=_as_utc(e.updated_at) or e.updated_at,
+        created_at=as_utc(e.created_at) or e.created_at,
+        updated_at=as_utc(e.updated_at) or e.updated_at,
     )
 
 
-def _serialize_version(v: ProjectVersion, hashes: Optional[list[str]] = None) -> ProjectVersionOut:
+def serialize_version(v: ProjectVersion, hashes: Optional[list[str]] = None) -> ProjectVersionOut:
     if hashes is None:
         try:
             parsed = json.loads(v.referenced_hashes or "[]")
@@ -116,11 +116,11 @@ def _serialize_version(v: ProjectVersion, hashes: Optional[list[str]] = None) ->
         commit_message=getattr(v, "commit_message", "") or "",
         suggested_commit_message=getattr(v, "suggested_commit_message", "") or "",
         has_external_assets=len(hashes) > 0,
-        created_at=_as_utc(v.created_at) or v.created_at,
+        created_at=as_utc(v.created_at) or v.created_at,
     )
 
 
-def _serialize_run(r: Run, latest_version_map: Optional[dict[str, int]] = None) -> RunOut:
+def serialize_run(r: Run, latest_version_map: Optional[dict[str, int]] = None) -> RunOut:
     try:
         elem_ids = json.loads(r.element_ids or "[]")
     except Exception:
@@ -167,12 +167,12 @@ def _serialize_run(r: Run, latest_version_map: Optional[dict[str, int]] = None) 
         error_code=getattr(r, "error_code", None),
         error_message_safe=r.error_message_safe,
         events=events,
-        created_at=_as_utc(r.created_at) or r.created_at,
-        finished_at=_as_utc(r.finished_at),
+        created_at=as_utc(r.created_at) or r.created_at,
+        finished_at=as_utc(r.finished_at),
     )
 
 
-def _serialize_sfs_run(r: SfsRun) -> SfsRunOut:
+def serialize_sfs_run(r: SfsRun) -> SfsRunOut:
     try:
         facts = json.loads(r.facts_json or "null")
     except Exception:
@@ -206,12 +206,12 @@ def _serialize_sfs_run(r: SfsRun) -> SfsRunOut:
         warnings=warnings,
         events=events,
         error_message_safe=r.error_message_safe,
-        created_at=_as_utc(r.created_at) or r.created_at,
-        finished_at=_as_utc(r.finished_at),
+        created_at=as_utc(r.created_at) or r.created_at,
+        finished_at=as_utc(r.finished_at),
     )
 
 
-def _serialize_project_design(d: ProjectDesign) -> ProjectDesignOut:
+def serialize_project_design(d: ProjectDesign) -> ProjectDesignOut:
     img_url = (
         f"/api/pages/{d.page_id}/designs/{d.id}/image"
         if getattr(d, "page_id", None)
@@ -227,5 +227,5 @@ def _serialize_project_design(d: ProjectDesign) -> ProjectDesignOut:
         height=d.height,
         sort_order=d.sort_order,
         image_url=img_url,
-        created_at=_as_utc(d.created_at) or d.created_at,
+        created_at=as_utc(d.created_at) or d.created_at,
     )

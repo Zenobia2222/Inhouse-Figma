@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react'
+import { createPageSessionGuard } from '../utils/pageSession'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Blocks,
@@ -269,6 +270,14 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
     if (!onGenModeChange) setInternalGenMode('revise')
   }, [project?.id, activePage?.id, hasExistingVersion, onGenModeChange])
 
+  const [pageSession] = useState(createPageSessionGuard)
+  useLayoutEffect(() => {
+    setSubmitting(false)
+    setUploadingTempRef(false)
+    if (tempRefInputRef.current) tempRefInputRef.current.value = ''
+    return () => { pageSession.advance() }
+  }, [project?.id, activePage?.id, pageSession])
+
   const isUploadingAnyRef = uploadingTempRef || uploadingTempRefCount > 0
 
   useEffect(() => {
@@ -310,19 +319,23 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
       onVoiceError('参考图体积不能超过 20MB')
       return
     }
+    const token = pageSession.current()
     setUploadingTempRef(true)
     setDesignMenuOpen(false)
     try {
       await onUploadTempReference(file)
     } finally {
-      setUploadingTempRef(false)
-      if (tempRefInputRef.current) tempRefInputRef.current.value = ''
+      pageSession.runIfCurrent(token, () => {
+        setUploadingTempRef(false)
+        if (tempRefInputRef.current) tempRefInputRef.current.value = ''
+      })
     }
   }
 
   const handleSend = async () => {
     if (!project || isRunning || submitting || isUploadingAnyRef || needsFlowSource || !promptDraft.trim()) return
     if (genMode === 'redesign' && !canRedesign) return
+    const token = pageSession.current()
     setSubmitting(true)
     setInspectorTab('chat')
     try {
@@ -330,7 +343,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
       const modeToSend = hasExistingVersion ? genMode : 'create'
       await onSubmitPrompt(promptDraft.trim(), elemIds, modeToSend)
     } finally {
-      setSubmitting(false)
+      pageSession.runIfCurrent(token, () => setSubmitting(false))
     }
   }
 

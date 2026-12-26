@@ -48,6 +48,7 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY backend/app /app/app
 COPY plugins /app/plugins
+COPY .claude/skills /app/.claude/skills
 COPY --from=frontend-builder /build/frontend/dist /app/frontend_dist
 
 RUN mkdir -p /data/work /mnt/nas/req-platform /data/cc_home \

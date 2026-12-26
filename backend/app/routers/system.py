@@ -10,8 +10,8 @@ from app.config import settings
 from app.database import get_db
 from app.models import Project, ProjectVersion, Run
 from app.profiles import list_experiment_profiles
-from app.routers.serializers import _as_utc
-from app.routers.settings import _effective_locked_model
+from app.routers.serializers import as_utc
+from app.routers.settings import effective_locked_model
 from app.run_manager import run_manager
 from app.schemas import (
     AsrTranscribeOut,
@@ -42,7 +42,7 @@ async def get_runtime_config(
 ):
     return RuntimeConfigOut(
         engine_type=settings.protoforge_runner_engine,
-        locked_model=_effective_locked_model(),
+        locked_model=effective_locked_model(),
         task_timeout_sec=settings.run_timeout_seconds,
         max_concurrent_runs=settings.max_concurrent_runs,
         asr_configured=bool((settings.asr_base_url or "").strip()),
@@ -94,7 +94,7 @@ async def get_ops_metrics(
         u_ok = sum(1 for r in u_runs if r.status == "success")
         u_fail = sum(1 for r in u_runs if r.status in ("failed", "timeout"))
         durations = [
-            max(0.0, (_as_utc(r.finished_at) - _as_utc(r.created_at)).total_seconds())  # type: ignore[operator]
+            max(0.0, (as_utc(r.finished_at) - as_utc(r.created_at)).total_seconds())  # type: ignore[operator]
             for r in u_runs
             if r.finished_at and r.created_at
         ]
@@ -118,7 +118,7 @@ async def get_ops_metrics(
         total_runs=total_runs,
         success_rate=overall_rate,
         engine_type=settings.protoforge_runner_engine,
-        locked_model=_effective_locked_model(),
+        locked_model=effective_locked_model(),
         claude_cli_available=bool(_shutil.which("claude")),
         loaded_profiles=len(list_experiment_profiles()),
         per_user=per_user_stats,

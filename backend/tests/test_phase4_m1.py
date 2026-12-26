@@ -3,7 +3,7 @@
 - 8 MRI preset assets idempotent seeding with usage descriptions
 - Per-project design draft pool CRUD (batch upload, list, preview, rename, delete)
 - Multi-reference design mounting with <=1920px AI lightweight copies
-- Multi-file versions/v{N}/src/ snapshot, rollback, and visual-patch src/ preservation
+- Multi-file snapshot src/ snapshot, rollback, and visual-patch src/ preservation
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from PIL import Image
+from sqlalchemy import select
 
 TEST_ROOT = Path(os.environ["STORAGE_WORK_DIR"]).parent
 
@@ -27,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.crypto import encrypt_api_key, mask_api_key
 from app.database import async_session_factory, engine, init_db
 from app.main import app
-from app.models import UserSetting
+from app.models import ProjectVersion, UserSetting
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
 from app.seed_elements import seed_preset_elements
 from app.storage import (
@@ -293,14 +294,20 @@ async def test_m1_modular_src_snapshot_rollback_and_visual_patch_preservation():
                     await asyncio.sleep(0.05)
                 assert runs[-1]["status"] == "success"
 
+        async def snapshot_path(number):
+            async with async_session_factory() as db:
+                return await db.scalar(select(ProjectVersion.nas_path).where(
+                    ProjectVersion.page_id == page_id, ProjectVersion.version_num == number
+                ))
+
         # Verify both V1 and V2 have modular src/ snapshots on NAS
-        v1_src = get_nas_version_src_dir("zhangsan", pid, 1, page_id=page_id)
-        v2_src = get_nas_version_src_dir("zhangsan", pid, 2, page_id=page_id)
+        v1_src = get_nas_version_src_dir("zhangsan", pid, 1, page_id=page_id, nas_path=await snapshot_path(1))
+        v2_src = get_nas_version_src_dir("zhangsan", pid, 2, page_id=page_id, nas_path=await snapshot_path(2))
         assert (v1_src / "modals" / "ruleEditor.js").read_text(encoding="utf-8") == "window.RULE_MODAL_VER = 'V1_MODAL';"
         assert (v2_src / "modals" / "ruleEditor.js").read_text(encoding="utf-8") == "window.RULE_MODAL_VER = 'V2_MODAL_UPDATED';"
 
         # Verify rollback to V1 restores V1 modular src/ cleanly
-        workdir = sync_baseline_to_workdir("zhangsan", pid, 1, page_id=page_id)
+        workdir = sync_baseline_to_workdir("zhangsan", pid, 1, page_id=page_id, nas_path=await snapshot_path(1))
         assert (workdir / "modals" / "ruleEditor.js").read_text(encoding="utf-8") == "window.RULE_MODAL_VER = 'V1_MODAL';"
 
         # Verify visual-patch on V2 preserves V3 modular src/ + writes visual_overrides.js!
@@ -316,7 +323,7 @@ async def test_m1_modular_src_snapshot_rollback_and_visual_patch_preservation():
         assert vp.status_code == 200
         assert vp.json()["version"]["version_num"] == 3
 
-        v3_src = get_nas_version_src_dir("zhangsan", pid, 3, page_id=page_id)
+        v3_src = get_nas_version_src_dir("zhangsan", pid, 3, page_id=page_id, nas_path=await snapshot_path(3))
         assert (v3_src / "views" / "autoScan.js").is_file()
         assert (v3_src / "modals" / "ruleEditor.js").read_text(encoding="utf-8") == "window.RULE_MODAL_VER = 'V2_MODAL_UPDATED';"
         assert (v3_src / "visual_overrides.js").is_file()

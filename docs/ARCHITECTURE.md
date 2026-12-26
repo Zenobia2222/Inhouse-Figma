@@ -4,20 +4,18 @@
 
 | 目录 | 职责 |
 | --- | --- |
-| `backend/app` | FastAPI 应用、业务编排、生成与校验、数据库和文件存储 |
-| `backend/tests` | pytest 接口回归、业务场景和算法测试 |
+| `backend/app` | FastAPI 应用入口 `main.py`、按域拆分的 `routers/`、`services/`、业务编排、生成与校验、数据库和文件存储 |
+| `backend/tests` | pytest 接口回归、业务场景和算法测试（由 `conftest.py` 统一隔离） |
 | `backend/scripts` | 路由契约检查等维护脚本 |
-| `frontend/src` | React 入口 `main.tsx`、工作台 `App.tsx`、组件、API 客户端和类型 |
+| `frontend/src` | React 入口 `main.tsx`、工作台 `App.tsx`、领域 `hooks/`、组件、API 客户端和类型 |
 | `plugins` | 按风格组织的设计插件与资源 |
 | `deploy` | 生产环境 Docker Compose 和 Nginx 配置 |
 
 ## 请求路径与新增路由
 
-当前大部分接口注册在 `app/main.py`。`schemas.py` 定义请求与响应，`run_manager.py` 和
-`sfs_manager.py` 编排任务，`runners/` 执行生成，`layers/`、`matching/`、`rendering/`
-处理图层、匹配与渲染。`database.py` 和 `models.py` 管理数据库访问与映射，`storage.py` 管理文件路径和存储。
+`app/main.py` 仅负责应用组装、lifespan、中间件、router 挂载与 SPA fallback；所有业务接口已按域拆分至 `app/routers/`，共享领域服务沉淀至 `app/services/`。`schemas.py` 定义请求与响应，`run_manager.py` 和 `sfs_manager.py` 编排任务，`runners/` 执行生成，`layers/`、`matching/`、`rendering/` 处理图层、匹配与渲染。`database.py` 和 `models.py` 管理数据库访问与映射，`storage.py` 管理文件路径和存储。
 
-M2 按业务域迁入 `app/routers/`，迁移后新增接口放入对应模块，`main.py` 负责组装应用。
+新增接口应直接放入对应 `app/routers/` 模块：
 
 - 系统、认证、设置、元素分别归入 `system.py`、`auth.py`、`settings.py`、`elements.py`。
 - 项目、页面、设计稿、版本归入 `projects.py`、`pages.py`、`designs.py`、`versions.py`。项目与页面版本接口分别保留各自的状态码和行为。

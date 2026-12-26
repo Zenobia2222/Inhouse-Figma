@@ -287,7 +287,11 @@ export function AppModalsHost({
               <button className="rounded px-2 py-1" onClick={() => setHtmlStudioOpen(false)}>关闭</button>
             </div>
             <div className="min-h-0 flex-1">
-              <HtmlStudioHost pageId={activePage.id} onImported={() => void loadPageState(activeProjectId, activePage.id)} />
+              <HtmlStudioHost
+                pageId={activePage.id}
+                pageSession={designs.pageSession}
+                onImported={() => void loadPageState(activeProjectId, activePage.id)}
+              />
             </div>
           </div>
         </div>

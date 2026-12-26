@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
@@ -11,16 +12,17 @@ from app.interaction_doc import (
     RequirementSection,
     organize_requirements,
 )
-from app.models import ProjectPage, UserSetting, utcnow
-from app.routers.deps import _require_owned_page, _require_owned_project
-from app.routers.projects import _ensure_project_pages
+from app.models import Project, ProjectPage, Run, SfsRun, UserSetting, utcnow
+from app.services.version_write_service import page_version_write_lock, project_rw_lock
+from app.routers.deps import require_owned_page, require_owned_project
+from app.routers.projects import ensure_project_pages
 from app.routers.serializers import (
-    _serialize_page,
+    serialize_page,
 )
 from app.routers.settings import (
-    _decrypt_main_key,
-    _effective_locked_model,
-    _resolve_gateway,
+    decrypt_main_key,
+    effective_locked_model,
+    resolve_gateway,
 )
 from app.schemas import (
     PageCreate,
@@ -47,9 +49,9 @@ async def list_project_pages(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await _require_owned_project(db, project_id, user)
-    pages = await _ensure_project_pages(db, proj)
-    return [_serialize_page(pg) for pg in pages]
+    proj = await require_owned_project(db, project_id, user)
+    pages = await ensure_project_pages(db, proj)
+    return [serialize_page(pg) for pg in pages]
 
 
 @router.post("/api/projects/{project_id}/pages", response_model=PageOut, status_code=status.HTTP_201_CREATED)
@@ -59,8 +61,8 @@ async def create_project_page(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await _require_owned_project(db, project_id, user)
-    pages = await _ensure_project_pages(db, proj)
+    proj = await require_owned_project(db, project_id, user)
+    pages = await ensure_project_pages(db, proj)
     screen_pages = [pg for pg in pages if pg.page_type == "screen"]
     used_slugs = {pg.slug for pg in pages}
     next_order = max((pg.sort_order for pg in screen_pages), default=-1) + 1
@@ -83,7 +85,7 @@ async def create_project_page(
     await db.commit()
     await db.refresh(new_pg)
     get_project_workdir(user.ldap_username, proj.id, page_id=new_pg.id)
-    return _serialize_page(new_pg)
+    return serialize_page(new_pg)
 
 
 @router.patch("/api/pages/{page_id}", response_model=PageOut)
@@ -93,7 +95,7 @@ async def rename_page(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj, pg = await _require_owned_page(db, page_id, user)
+    proj, pg = await require_owned_page(db, page_id, user)
     if pg.page_type == "flow":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="联调原型名称固定，不支持重命名")
     pg.name = body.name.strip()
@@ -101,7 +103,7 @@ async def rename_page(
     proj.updated_at = utcnow()
     await db.commit()
     await db.refresh(pg)
-    return _serialize_page(pg)
+    return serialize_page(pg)
 
 
 @router.delete("/api/pages/{page_id}")
@@ -110,23 +112,40 @@ async def delete_page(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj, pg = await _require_owned_page(db, page_id, user)
-    if pg.page_type == "flow":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="联调原型不可删除")
-    if pg.is_running:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="当前页面有 AI 任务运行中，无法删除")
-    pages = await _ensure_project_pages(db, proj)
-    screen_pages = [x for x in pages if x.page_type == "screen"]
-    if len(screen_pages) <= 1:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="项目至少保留 1 个单页，无法删除最后一个页面")
-    owner = proj.owner_ldap
-    pid = proj.id
-    pg_id = pg.id
-    await db.delete(pg)
-    proj.updated_at = utcnow()
-    await db.commit()
-    delete_page_storage(owner, pid, pg_id)
-    return {"ok": True, "deleted_id": pg_id}
+    proj, _ = await require_owned_page(db, page_id, user)
+    pid, owner = proj.id, proj.owner_ldap
+    async with project_rw_lock(pid).shared(), page_version_write_lock(page_id):
+        pg = await db.get(ProjectPage, page_id, populate_existing=True)
+        if not pg or pg.project_id != pid:
+            raise HTTPException(status_code=404, detail="页面不存在")
+        if pg.page_type == "flow":
+            raise HTTPException(status_code=400, detail="联调原型不可删除")
+        running = select(Run.id).where(Run.page_id == page_id, Run.status == "running").exists()
+        sfs = select(SfsRun.id).where(SfsRun.page_id == page_id, SfsRun.status == "running").exists()
+        if pg.is_running or await db.scalar(select(running | sfs)):
+            raise HTTPException(status_code=409, detail="当前页面有 AI 任务运行中，无法删除")
+
+        # Serialize the last-screen check across concurrent deletions, including SQLite.
+        await db.execute(update(Project).where(Project.id == pid).values(updated_at=utcnow()))
+        screens = (await db.scalars(
+            select(ProjectPage)
+            .where(ProjectPage.project_id == pid, ProjectPage.page_type == "screen")
+            .order_by(ProjectPage.sort_order, ProjectPage.created_at)
+            .execution_options(populate_existing=True)
+            .limit(2)
+        )).all()
+        if len(screens) <= 1:
+            raise HTTPException(status_code=400, detail="项目至少保留 1 个单页，无法删除最后一个页面")
+        if screens[0].id == page_id:
+            primary = screens[1]
+            await db.execute(update(Project).where(Project.id == pid).values(
+                current_version=primary.current_version, baseline_version=primary.baseline_version,
+                session_id=primary.session_id, pending_revert_note=primary.pending_revert_note,
+            ))
+        await db.delete(pg)
+        await db.commit()
+        delete_page_storage(owner, pid, page_id)
+    return {"ok": True, "deleted_id": page_id}
 
 
 @interaction_router.post("/api/pages/{page_id}/interaction-sections", response_model=list[RequirementSection])
@@ -136,13 +155,13 @@ async def organize_page_requirements(
     user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _require_owned_page(db, page_id, user)
+    await require_owned_page(db, page_id, user)
     setting = await db.get(UserSetting, user.ldap_username)
-    key = _decrypt_main_key(setting)
+    key = decrypt_main_key(setting)
     if not key:
         raise HTTPException(status_code=400, detail="请先配置模型密钥")
-    model = (setting.preferred_model if setting else None) or _effective_locked_model()
-    gateway = _resolve_gateway(setting)
+    model = (setting.preferred_model if setting else None) or effective_locked_model()
+    gateway = resolve_gateway(setting)
     await db.rollback()
     try:
         return await organize_requirements(body, gateway, model, key)

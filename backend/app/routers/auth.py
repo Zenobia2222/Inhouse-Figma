@@ -14,7 +14,7 @@ from app.database import get_db
 from app.harness import clean_gateway_url, parse_harness, resolve_deconstruct
 from app.llm_probe import list_gateway_models, ping_model
 from app.models import UserSetting
-from app.routers.settings import _decrypt_main_key, _resolve_gateway
+from app.routers.settings import decrypt_main_key, resolve_gateway
 from app.schemas import LoginRequest, ModelProbeOut, ModelProbeRequest, UserInfo
 
 router = APIRouter()
@@ -52,11 +52,11 @@ async def probe_user_models(
     """List models exposed by the user's gateway (no `model`) or ping one model (with `model`)."""
     row = await db.get(UserSetting, user.ldap_username)
     harness = parse_harness(row.harness_json if row else None)
-    main_key = _decrypt_main_key(row)
+    main_key = decrypt_main_key(row)
     if body.target == "deconstruct":
         _, key, gateway = resolve_deconstruct(row, harness, main_key)
     else:
-        key, gateway = main_key, _resolve_gateway(row)
+        key, gateway = main_key, resolve_gateway(row)
     if body.api_key and body.api_key.strip():
         key = body.api_key.strip()
     try:

@@ -7,7 +7,7 @@ from app.models import Project, ProjectPage
 from app.schemas import UserInfo
 
 
-async def _require_owned_page(
+async def require_owned_page(
     db: AsyncSession, page_id: str, user: UserInfo
 ) -> tuple[Project, ProjectPage]:
     pg = await db.get(ProjectPage, page_id)
@@ -19,7 +19,7 @@ async def _require_owned_page(
     return proj, pg
 
 
-async def _require_owned_project(db: AsyncSession, project_id: str, user: UserInfo) -> Project:
+async def require_owned_project(db: AsyncSession, project_id: str, user: UserInfo) -> Project:
     proj = await db.get(Project, project_id)
     if not proj or proj.owner_ldap != user.ldap_username:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或无访问权限")
