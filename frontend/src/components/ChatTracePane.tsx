@@ -544,7 +544,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
               </div>
               <dl className="grid grid-cols-2 gap-2 text-[11px]">
                 {[
-                  { label: '锁定模型', value: runtimeConfig?.locked_model || 'claude-sonnet-4-6', mono: true },
+                  { label: '锁定模型', value: runtimeConfig?.locked_model || 'uih-oa-6.3', mono: true },
                   { label: '画布逻辑尺寸', value: `${viewport.width}×${viewport.height}`, mono: true },
                   { label: '工具白名单', value: 'Read / Write / Edit / Glob / Grep', mono: true, success: true },
                   { label: '超时兜底', value: `${runtimeConfig?.task_timeout_sec || 1800}s 强杀回滚`, mono: true },

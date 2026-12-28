@@ -183,7 +183,7 @@ export const api = {
     api_key?: string
     gateway_base_url?: string
     model?: string
-    protocol?: 'auto' | 'anthropic' | 'openai'
+    protocol?: 'auto' | 'openai' | 'responses'
   }) =>
     request<ModelProbeOut>('/api/user/models/probe', {
       method: 'POST',

@@ -152,18 +152,16 @@ def test_static_only(ctx, prompt):
     assert harness.should_run_visual_rsi(task, 2)
 
 
-@pytest.mark.parametrize(
-    "protocol,path", [("openai", "chat/completions"), ("anthropic", "messages")]
-)
-def test_endpoints(protocol, path):
-    assert llm_gateway.is_openai_chat(protocol) == (protocol == "openai")
-    assert not llm_gateway.is_openai_chat("openai-responses")
-    for suffix in ("", "/v1", "/v1/messages", "/v1/chat/completions"):
+@pytest.mark.parametrize("protocol", ["openai", "auto"])
+def test_endpoints(protocol):
+    assert llm_gateway.is_openai_chat(protocol)
+    assert not llm_gateway.is_openai_chat("responses")
+    for suffix in ("", "/v1", "/v1/messages", "/v1/chat/completions", "/v1/responses"):
         assert (
             llm_gateway.normalize_messages_endpoint(
                 f" https://example.test{suffix}/ ", protocol
             )
-            == f"https://example.test/v1/{path}"
+            == "https://example.test/v1/chat/completions"
         )
     with pytest.raises(ValueError, match="网关地址"):
         llm_gateway.normalize_messages_endpoint(" ")
@@ -175,10 +173,6 @@ def test_gateway_payloads():
         {"type": "image"},
         {"type": "text", "text": "b"},
     ]
-    assert llm_gateway.extract_anthropic_text({"content": blocks}) == "a\nb"
-    assert (
-        llm_gateway.extract_chat_completion_text({"completion": "legacy"}) == "legacy"
-    )
     for content, expected in [(blocks, "a\nb"), ("text", "text")]:
         assert (
             llm_gateway.extract_chat_completion_text(

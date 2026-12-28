@@ -213,11 +213,10 @@ async def test_extractor_reaped(tmp_path, monkeypatch, cancel):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", ["uih-oa-6.3", "claude-test"])
+@pytest.mark.parametrize("model", ["uih-oa-6.3", "custom-model"])
 @pytest.mark.parametrize("broken", [True, False])
 async def test_direct_clients(version, monkeypatch, model, broken):
     db, _, _, row = version
-    chat = model == "uih-oa-6.3"
     record = Mock(side_effect=RuntimeError if broken else None)
     monkeypatch.setattr(telemetry, "record_generation", record)
     gateway = "https://example.test/v1"
@@ -234,24 +233,14 @@ async def test_direct_clients(version, monkeypatch, model, broken):
     async def post(self, url, headers, json):
         requests.append((url, headers, json))
         text = next(outputs)
-        if chat:
-            payload = {
-                "choices": [{"message": {"content": text}}],
-                "usage": {
-                    "prompt_tokens": 10,
-                    "completion_tokens": 3,
-                    "prompt_tokens_details": {"cached_tokens": 0},
-                },
-            }
-        else:
-            payload = {
-                "content": [{"type": "text", "text": text}],
-                "usage": {
-                    "input_tokens": 10,
-                    "output_tokens": 3,
-                    "cache_read_input_tokens": 0,
-                },
-            }
+        payload = {
+            "choices": [{"message": {"content": text}}],
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 3,
+                "prompt_tokens_details": {"cached_tokens": 0},
+            },
+        }
         payload["usage"]["private"] = SECRET
         return httpx.Response(200, request=httpx.Request("POST", url), json=payload)
 
@@ -285,14 +274,13 @@ async def test_direct_clients(version, monkeypatch, model, broken):
     for value in (SECRET, PROMPT, "private-image", gateway):
         assert value not in str(record.mock_calls)
     for url, headers, data in requests:
-        assert url == gateway + ("/chat/completions" if chat else "/messages")
+        assert url == gateway + "/chat/completions"
         assert headers["Authorization"] == f"Bearer {SECRET}"
+        assert "x-api-key" not in headers and "anthropic-version" not in headers
     for _, _, data in requests[:2]:
-        assert ("system" in data) != chat
-        assert data["messages"][0]["role"] == ("system" if chat else "user")
-    assert requests[2][2]["messages"][0]["content"][0]["type"] == (
-        "image_url" if chat else "image"
-    )
+        assert "system" not in data
+        assert data["messages"][0]["role"] == "system"
+    assert requests[2][2]["messages"][0]["content"][0]["type"] == "image_url"
 
 
 @pytest.mark.asyncio
@@ -318,11 +306,10 @@ async def test_direct_failure(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("protocol", ["auto", "anthropic", "openai", "responses"])
+@pytest.mark.parametrize("protocol", ["auto", "openai", "responses"])
 async def test_probe(monkeypatch, protocol):
     payload = {
         "output_text": "ok",
-        "content": [{"text": "ok"}],
         "choices": [{"message": {"content": "ok"}}],
     }
     post = AsyncMock(return_value=httpx.Response(200, json=payload))
@@ -346,12 +333,12 @@ async def test_probe_auto_fallback_and_redaction(monkeypatch):
     )
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     ok, _, used, reply = await llm_probe.ping_model(
-        "https://test", SECRET, "gpt-example"
+        "https://test", SECRET, "uih-oa-6.3"
     )
-    assert not ok and used == "anthropic" and SECRET not in reply
+    assert not ok and used == "responses" and SECRET not in reply
     assert [call.args[0] for call in post.await_args_list] == [
         "https://test/v1/chat/completions",
-        "https://test/v1/messages",
+        "https://test/v1/responses",
     ]
 
 

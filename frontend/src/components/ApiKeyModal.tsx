@@ -13,9 +13,9 @@ interface Props {
 
 type TabId = 'conn' | 'gen'
 type ProbeTarget = 'generation' | 'deconstruct'
-type ProbeProtocol = 'anthropic' | 'openai'
+type ProbeProtocol = 'openai' | 'responses'
 
-const defaultProtocols: Record<ProbeTarget, ProbeProtocol> = { generation: 'anthropic', deconstruct: 'anthropic' }
+const defaultProtocols: Record<ProbeTarget, ProbeProtocol> = { generation: 'openai', deconstruct: 'openai' }
 
 const DEFAULT_FIDELITY_TARGET = 85
 
@@ -328,8 +328,8 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
             target === 'generation' ? setGenProbeMsg(null) : setDcProbeMsg(null)
           }}
         >
-          <option value="anthropic">Anthropic</option>
-          <option value="openai">OpenAI</option>
+          <option value="openai">OpenAI Chat</option>
+          <option value="responses">OpenAI Responses</option>
         </select>
       </label>
       <button
@@ -350,7 +350,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
         {probeBusy === `${target}-test` ? <Loader2 className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
         测试连通
       </button>
-      <p className="w-full text-[10px]" style={muted}>协议选择仅用于连通测试。当前原型生成、SFS 与异步拆图元统一走 Codex CLI（OpenAI Responses API），轻量直调兼容 OpenAI / Anthropic 协议。</p>
+      <p className="w-full text-[10px]" style={muted}>协议选择仅用于连通测试。当前原型生成、SFS 与异步拆图元统一走 Codex CLI（OpenAI Responses API），轻量直调统一走 OpenAI Chat Completions 协议。</p>
     </div>
   )
 
@@ -451,9 +451,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
                 <section className="pf-card p-3.5 space-y-3">
                   <div className="text-xs font-semibold flex items-center gap-1.5" style={{ color: 'var(--pf-text)' }}>
                     <Cpu className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-                    {isCodexEngine
-                      ? '① 原型生成（Codex CLI · OpenAI Responses API）'
-                      : '① 原型生成（Claude Code CLI · Anthropic /v1/messages）'}
+                    ① 原型生成（Codex CLI · OpenAI Responses API）
                   </div>
                   <FieldBox title={status?.configured ? 'API Key（留空保持不变）' : 'API Key'}>
                     <input

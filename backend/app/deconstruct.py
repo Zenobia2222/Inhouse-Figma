@@ -20,10 +20,8 @@ from PIL import Image, ImageDraw, ImageOps
 from app.config import settings
 from app.harness.profiles import DC_CONTRACT_PROMPT, DEFAULT_DC_GUIDANCE_PROMPT, resolve_model_profile
 from app.llm_gateway import (
-    extract_anthropic_text,
     extract_chat_completion_text,
     gateway_error,
-    is_openai_chat,
     normalize_messages_endpoint,
     strip_json_fences,
 )
@@ -534,7 +532,7 @@ def _refine_suggestions(png_bytes, items, catalog, warnings):
 
 def prepare_vision_image(png_bytes: bytes, width: int, height: int) -> tuple[bytes, int, int]:
     """Return the vision input and its actual pixel dimensions."""
-    # Pre-scale vision input to <= 1568px longest edge to match Anthropic's internal vision limit
+    # Pre-scale vision input to <= 1568px longest edge for clean VLM coordinate grounding
     vision_bytes = png_bytes
     vision_w, vision_h = width, height
     if max(width, height) > VISION_MAX_EDGE:
@@ -652,16 +650,14 @@ async def extract_components_via_vision(
     model_id: str,
     catalog_elements: list[dict[str, Any]] | None = None,
     extra_prompt: str = "",
-    protocol: str = "anthropic",
+    protocol: str = "openai",
 ) -> tuple[list[dict], int, bool, list[str]]:
     """
-    Call intranet Anthropic `/v1/messages` (or OpenAI `/v1/chat/completions` when protocol=="openai")
-    directly via httpx (zero CLI tools, non-blocking).
+    Call intranet OpenAI `/v1/chat/completions` directly via httpx (zero CLI tools, non-blocking).
     Allows 1 primary vision extraction + at most 1 controlled JSON-repair round on parse failure.
     Returns (items, latency_ms, repaired, warnings).
     """
     profile = resolve_model_profile(model_id)
-    use_openai = is_openai_chat(protocol)
     endpoint = normalize_messages_endpoint(gateway_base_url, protocol)
     vision_bytes, vision_w, vision_h = await asyncio.to_thread(prepare_vision_image, png_bytes, width, height)
     b64_img = base64.b64encode(vision_bytes).decode("ascii")
@@ -690,73 +686,36 @@ async def extract_components_via_vision(
             "仅当设计稿中的组件与参考图板及目录描述在外观与状态上明确吻合时填写 matched_element_id，禁止编造 ID：\n"
             + json.dumps(compact_catalog, ensure_ascii=False)
         )
-    if use_openai:
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "content-type": "application/json",
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "content-type": "application/json",
+    }
+    user_content: list[dict[str, Any]] = [
+        {
+            "type": "image_url",
+            "image_url": {"url": f"data:image/png;base64,{b64_img}", "detail": "high"},
         }
-        user_content: list[dict[str, Any]] = [
+    ]
+    if contact_sheet_bytes:
+        sheet_b64 = base64.b64encode(contact_sheet_bytes).decode("ascii")
+        user_content.append(
             {
                 "type": "image_url",
-                "image_url": {"url": f"data:image/png;base64,{b64_img}", "detail": "high"},
+                "image_url": {"url": f"data:image/png;base64,{sheet_b64}", "detail": "high"},
             }
-        ]
-        if contact_sheet_bytes:
-            sheet_b64 = base64.b64encode(contact_sheet_bytes).decode("ascii")
-            user_content.append(
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/png;base64,{sheet_b64}", "detail": "high"},
-                }
-            )
-        user_content.append({"type": "text", "text": user_instruction})
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_content},
-        ]
-        body: dict[str, Any] = {
-            "model": model_id,
-            "max_tokens": 8192,
-            "messages": messages,
-        }
-    else:
-        headers = {
-            "x-api-key": api_key,
-            "Authorization": f"Bearer {api_key}",
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        }
-        user_content = [
-            {
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": "image/png",
-                    "data": b64_img,
-                },
-            }
-        ]
-        if contact_sheet_bytes:
-            user_content.append(
-                {
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": "image/png",
-                        "data": base64.b64encode(contact_sheet_bytes).decode("ascii"),
-                    },
-                }
-            )
-        user_content.append({"type": "text", "text": user_instruction})
-        messages = [{"role": "user", "content": user_content}]
-        body = {
-            "model": model_id,
-            "max_tokens": 4096,
-            "system": system_prompt,
-            "messages": messages,
-        }
+        )
+    user_content.append({"type": "text", "text": user_instruction})
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_content},
+    ]
+    body: dict[str, Any] = {
+        "model": model_id,
+        "max_tokens": 8192,
+        "messages": messages,
+    }
 
-    if settings.ds_static_batch_enabled and not use_openai and profile.use_static_batch:
+    if settings.ds_static_batch_enabled and profile.use_static_batch:
         body["thinking"] = {"type": "disabled"}
         user_content[-1]["text"] += (
             "\n同款重复图元逐个返回各自的框，不能把整行或多张不同状态合为一张图。"
@@ -776,7 +735,7 @@ async def extract_components_via_vision(
         safe_err = gateway_error(resp)
         raise ValueError(f"模型网关返回错误 HTTP {resp.status_code}: {safe_err}")
 
-    raw_text = extract_chat_completion_text(resp.json()) if use_openai else extract_anthropic_text(resp.json())
+    raw_text = extract_chat_completion_text(resp.json())
     try:
         items, warnings = _validate_extracted_items(
             raw_text,
@@ -801,22 +760,20 @@ async def extract_components_via_vision(
                 ),
             },
         ]
-        repair_body: dict[str, Any] = (
-            {"model": model_id, "max_tokens": 8192, "messages": repair_messages}
-            if use_openai
-            else {"model": model_id, "max_tokens": 4096, "system": system_prompt, "messages": repair_messages}
-        )
-        if not use_openai and profile.retry_without_thinking:
-            # The single recovery attempt should spend its budget producing JSON.
-            # If the gateway returned no usable text, do not send an empty assistant turn.
-            repair_body["max_tokens"] = 8192
+        repair_body: dict[str, Any] = {
+            "model": model_id,
+            "max_tokens": 8192,
+            "messages": repair_messages,
+        }
+        if profile.retry_without_thinking:
             repair_body["thinking"] = {"type": "disabled"}
             if not raw_text.strip():
                 repair_body["messages"] = [
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": [
                         *user_content,
                         {"type": "text", "text": "直接返回完整 JSON 对象，包含 items 数组。"},
-                    ]}
+                    ]},
                 ]
         try:
             resp2 = await _post_gateway_messages(endpoint, headers, repair_body)
@@ -826,7 +783,7 @@ async def extract_components_via_vision(
             raise ValueError(f"连接模型网关失败: {sanitize_text(str(exc), 300)}") from exc
         if resp2.status_code >= 400:
             raise ValueError(f"AI 返回结构无法解析，请改用「手画框」或重试（HTTP {resp2.status_code}）") from parse_err
-        raw_text2 = extract_chat_completion_text(resp2.json()) if use_openai else extract_anthropic_text(resp2.json())
+        raw_text2 = extract_chat_completion_text(resp2.json())
         try:
             items, warnings = _validate_extracted_items(
                 raw_text2,

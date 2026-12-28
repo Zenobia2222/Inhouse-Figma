@@ -168,7 +168,14 @@ class ModelProbeRequest(BaseModel):
     api_key: Optional[str] = Field(default=None, max_length=4096)
     gateway_base_url: Optional[str] = Field(default=None, max_length=256)
     model: Optional[str] = Field(default=None, max_length=120)
-    protocol: Literal["auto", "anthropic", "openai"] = "auto"
+    protocol: Literal["auto", "openai", "responses"] = "auto"
+
+    @field_validator("protocol", mode="before")
+    @classmethod
+    def _normalize_legacy_protocol(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip().lower().startswith("anthropic"):
+            return "auto"
+        return value
 
 
 class ModelProbeOut(BaseModel):

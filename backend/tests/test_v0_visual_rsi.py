@@ -258,21 +258,22 @@ async def test_visual_critic_enforces_hard_gate_on_mock_response(tmp_path: Path)
     mock_resp = MagicMock()
     mock_resp.status_code = 200
     mock_resp.json.return_value = {
-        "content": [
+        "choices": [
             {
-                "type": "text",
-                "text": json.dumps(
-                    {
-                        "fidelity_score": 96,
-                        "layout_score": 96,
-                        "color_score": 96,
-                        "text_score": 96,
-                        "asset_score": 96,
-                        "converged": True,
-                        "summary": "看起来很像",
-                        "issues": [],
-                    }
-                ),
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "fidelity_score": 96,
+                            "layout_score": 96,
+                            "color_score": 96,
+                            "text_score": 96,
+                            "asset_score": 96,
+                            "converged": True,
+                            "summary": "看起来很像",
+                            "issues": [],
+                        }
+                    ),
+                }
             }
         ]
     }
@@ -282,10 +283,10 @@ async def test_visual_critic_enforces_hard_gate_on_mock_response(tmp_path: Path)
             rendered_png=ren,
             audit=bad_audit,
             pixel=pixel,
-            gateway_base_url="https://api.deepseek.com/anthropic",
+            gateway_base_url="https://api.example.com/v1",
             api_key="sk-dummy",
-            model_id="deepseek-flash",
-            protocol="anthropic",
+            model_id="uih-oa-6.3",
+            protocol="openai",
             target_score=90,
         )
     assert crit.available is True
@@ -461,31 +462,33 @@ async def test_visual_critic_repairs_unescaped_quotes_json_once(tmp_path: Path):
     broken_resp = MagicMock()
     broken_resp.status_code = 200
     broken_resp.json.return_value = {
-        "content": [
+        "choices": [
             {
-                "type": "text",
-                "text": '{"fidelity_score": 92, "summary": "按钮"开始检查"位置微偏", "issues": []}',
+                "message": {
+                    "content": '{"fidelity_score": 92, "summary": "按钮"开始检查"位置微偏", "issues": []}',
+                }
             }
         ]
     }
     repaired_resp = MagicMock()
     repaired_resp.status_code = 200
     repaired_resp.json.return_value = {
-        "content": [
+        "choices": [
             {
-                "type": "text",
-                "text": json.dumps(
-                    {
-                        "fidelity_score": 92,
-                        "layout_score": 91,
-                        "color_score": 94,
-                        "text_score": 92,
-                        "asset_score": 91,
-                        "converged": True,
-                        "summary": "按钮「开始检查」位置微偏，整体已达标",
-                        "issues": [],
-                    }
-                ),
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "fidelity_score": 92,
+                            "layout_score": 91,
+                            "color_score": 94,
+                            "text_score": 92,
+                            "asset_score": 91,
+                            "converged": True,
+                            "summary": "按钮「开始检查」位置微偏，整体已达标",
+                            "issues": [],
+                        }
+                    ),
+                }
             }
         ]
     }
@@ -496,10 +499,10 @@ async def test_visual_critic_repairs_unescaped_quotes_json_once(tmp_path: Path):
             rendered_png=ren,
             audit=ok_audit,
             pixel=pixel,
-            gateway_base_url="https://api.deepseek.com/anthropic",
+            gateway_base_url="https://api.example.com/v1",
             api_key="sk-dummy",
-            model_id="deepseek-flash",
-            protocol="anthropic",
+            model_id="uih-oa-6.3",
+            protocol="openai",
             target_score=90,
         )
     assert mock_post.await_count == 2

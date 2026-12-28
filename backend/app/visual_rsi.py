@@ -21,10 +21,8 @@ from PIL import Image, ImageDraw
 
 from app.harness import DEFAULT_FIDELITY_TARGET, UsageStats, resolve_model_profile
 from app.llm_gateway import (
-    extract_anthropic_text,
     extract_chat_completion_text,
     gateway_error,
-    is_openai_chat,
     normalize_messages_endpoint,
     strip_json_fences,
 )
@@ -992,7 +990,7 @@ def compute_pixel_fidelity(
 
 
 # ---------------------------------------------------------------------------
-# 4. Tier 3: Independent Visual Critic (Dual-Protocol Anthropic & OpenAI)
+# 4. Tier 3: Independent Visual Critic (OpenAI Chat Completions)
 # ---------------------------------------------------------------------------
 @dataclass
 class VisualCritiqueResult:
@@ -1124,24 +1122,16 @@ async def _repair_critic_json_once(
         "只输出纯 JSON 对象，不要输出任何额外解释：\n\n"
         + broken_text[:6000]
     )
-    if use_openai:
-        repair_body: dict[str, Any] = {
-            "model": model_id,
-            "max_tokens": 8192,
-            "temperature": 0.0,
-            "messages": [{"role": "user", "content": repair_prompt}],
-        }
-    else:
-        repair_body = {
-            "model": model_id,
-            "max_tokens": 8192,
-            "temperature": 0.0,
-            "messages": [{"role": "user", "content": repair_prompt}],
-        }
+    repair_body: dict[str, Any] = {
+        "model": model_id,
+        "max_tokens": 8192,
+        "temperature": 0.0,
+        "messages": [{"role": "user", "content": repair_prompt}],
+    }
     resp = await _post_gateway_messages(endpoint, headers, repair_body)
     if resp.status_code >= 400:
         raise ValueError(f"JSON repair HTTP {resp.status_code}")
-    fixed_txt = extract_chat_completion_text(resp.json()) if use_openai else extract_anthropic_text(resp.json())
+    fixed_txt = extract_chat_completion_text(resp.json())
     return _parse_json_object_resilient(fixed_txt)
 
 
@@ -1195,13 +1185,13 @@ async def run_visual_critic(
     gateway_base_url: str,
     api_key: str,
     model_id: str,
-    protocol: str = "anthropic",
+    protocol: str = "openai",
     target_score: int = DEFAULT_FIDELITY_TARGET,
     diff_png: Optional[Path] = None,
 ) -> VisualCritiqueResult:
     """
     Run an independent single-shot VLM visual QA review comparing reference PNG vs rendered PNG
-    (+ optional diff heatmap). Supports both Anthropic `/v1/messages` and OpenAI `/v1/chat/completions`.
+    (+ optional diff heatmap) via OpenAI `/v1/chat/completions`.
     Smoothly degrades (`available=False`) without breaking commit on gateway/parse errors.
     """
     if not gateway_base_url or not api_key or not model_id:
@@ -1257,52 +1247,27 @@ async def run_visual_critic(
 
     if crop:
         user_text += f"\n图像仅展示画布内容区 {crop}（左、上、右、下），不评价补边，问题坐标须加回偏移 ({crop[0]}, {crop[1]})。"
-    use_openai = is_openai_chat(protocol)
     endpoint = normalize_messages_endpoint(gateway_base_url, protocol)
 
-    if use_openai:
-        headers = {"Authorization": f"Bearer {api_key}", "content-type": "application/json"}
-        u_content: list[dict[str, Any]] = [
-            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_ref}", "detail": "high"}},
-            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_ren}", "detail": "high"}},
-        ]
-        if b64_diff:
-            u_content.append(
-                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_diff}", "detail": "high"}}
-            )
-        u_content.append({"type": "text", "text": user_text})
-        body: dict[str, Any] = {
-            "model": model_id,
-            "max_tokens": 16384,
-            "temperature": 0.1,
-            "messages": [
-                {"role": "system", "content": _CRITIC_SYSTEM_PROMPT},
-                {"role": "user", "content": u_content},
-            ],
-        }
-    else:
-        headers = {
-            "x-api-key": api_key,
-            "Authorization": f"Bearer {api_key}",
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        }
-        u_content = [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64_ref}},
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64_ren}},
-        ]
-        if b64_diff:
-            u_content.append(
-                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64_diff}}
-            )
-        u_content.append({"type": "text", "text": user_text})
-        body = {
-            "model": model_id,
-            "max_tokens": 16384,
-            "temperature": 0.1,
-            "system": _CRITIC_SYSTEM_PROMPT,
-            "messages": [{"role": "user", "content": u_content}],
-        }
+    headers = {"Authorization": f"Bearer {api_key}", "content-type": "application/json"}
+    u_content: list[dict[str, Any]] = [
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_ref}", "detail": "high"}},
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_ren}", "detail": "high"}},
+    ]
+    if b64_diff:
+        u_content.append(
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_diff}", "detail": "high"}}
+        )
+    u_content.append({"type": "text", "text": user_text})
+    body: dict[str, Any] = {
+        "model": model_id,
+        "max_tokens": 16384,
+        "temperature": 0.1,
+        "messages": [
+            {"role": "system", "content": _CRITIC_SYSTEM_PROMPT},
+            {"role": "user", "content": u_content},
+        ],
+    }
 
     usage = UsageStats()
     try:
@@ -1322,7 +1287,7 @@ async def run_visual_critic(
                 output_tokens=counts.get("output_tokens", counts.get("completion_tokens")),
                 cached_input_tokens=counts.get("cache_read_input_tokens"),
             )
-        raw_txt = extract_chat_completion_text(payload) if use_openai else extract_anthropic_text(payload)
+        raw_txt = extract_chat_completion_text(payload)
         try:
             parsed = _parse_json_object_resilient(raw_txt)
             dim_hits = sum(1 for k in ("layout_score", "color_score", "text_score", "asset_score") if k in parsed)
@@ -1334,7 +1299,7 @@ async def run_visual_critic(
                 endpoint=endpoint,
                 headers=headers,
                 model_id=model_id,
-                use_openai=use_openai,
+                use_openai=True,
                 broken_text=raw_txt,
                 parse_error=str(parse_exc),
             )

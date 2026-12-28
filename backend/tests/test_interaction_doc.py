@@ -22,8 +22,8 @@ def organization_input():
 async def test_ai_sections_only_accept_complete_rule_sets(monkeypatch, organization_input, ids):
     groups = [[2], [1]] if ids == [2, 1] else [ids]
     output = json.dumps([{"title": "工具栏", "summary": "保存与关闭操作", "ids": group} for group in groups])
-    response = httpx.Response(200, request=httpx.Request("POST", "https://test/v1/messages"),
-                              json={"content": [{"type": "text", "text": output}]})
+    response = httpx.Response(200, request=httpx.Request("POST", "https://test/v1/chat/completions"),
+                              json={"choices": [{"message": {"content": output}}]})
     post = AsyncMock(return_value=response)
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     task = organize_requirements(organization_input, "https://test/v1", "model", "test")
@@ -36,15 +36,16 @@ async def test_ai_sections_only_accept_complete_rule_sets(monkeypatch, organizat
         with pytest.raises(ValueError, match="缺失或重复"):
             await task
     post.assert_awaited_once()
-    assert post.await_args.args == ("https://test/v1/messages",)
-    data = json.loads(post.await_args.kwargs["json"]["messages"][0]["content"])
+    assert post.await_args.args == ("https://test/v1/chat/completions",)
+    msgs = post.await_args.kwargs["json"]["messages"]
+    data = json.loads(msgs[-1]["content"])
     assert set(data) == {"rules", "preference"}
     assert data["rules"][0] == {"id": 1, "control": "保存", "trigger": "点击", "detail": "打开保存窗口"}
 
 
 @pytest.mark.asyncio
 async def test_gateway_unavailable_is_not_retried(monkeypatch, organization_input):
-    response = httpx.Response(503, request=httpx.Request("POST", "https://test/v1/messages"))
+    response = httpx.Response(503, request=httpx.Request("POST", "https://test/v1/chat/completions"))
     post = AsyncMock(return_value=response)
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     with pytest.raises(httpx.HTTPStatusError):

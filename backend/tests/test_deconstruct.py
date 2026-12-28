@@ -174,28 +174,29 @@ async def test_deconstruct_end_to_end_crop_isolation_promote_and_offline_zip():
         assert idor_get.status_code == 404
 
         # 5. Mock AI extract with malformed first output + controlled 1-shot JSON repair
-        first_bad = httpx.Response(200, json={"content": [{"type": "text", "text": "not valid json {"}]})
+        first_bad = httpx.Response(200, json={"choices": [{"message": {"content": "not valid json {"}}]})
         repaired_ok = httpx.Response(
             200,
             json={
-                "content": [
+                "choices": [
                     {
-                        "type": "text",
-                        "text": json.dumps(
-                            {
-                                "items": [
-                                    {
-                                        "name": "主筛选栏",
-                                        "category": "状态筛选",
-                                        "rect": {"x": 25, "y": 67, "w": 375, "h": 133},
-                                        "appearance_desc": "白色圆角条形栏",
-                                        "effect_desc": "按钮高亮",
-                                        "interaction_desc": "点击切换筛选状态",
-                                    }
-                                ]
-                            },
-                            ensure_ascii=False,
-                        ),
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "items": [
+                                        {
+                                            "name": "主筛选栏",
+                                            "category": "状态筛选",
+                                            "rect": {"x": 25, "y": 67, "w": 375, "h": 133},
+                                            "appearance_desc": "白色圆角条形栏",
+                                            "effect_desc": "按钮高亮",
+                                            "interaction_desc": "点击切换筛选状态",
+                                        }
+                                    ]
+                                },
+                                ensure_ascii=False,
+                            ),
+                        }
                     }
                 ]
             },
@@ -494,38 +495,39 @@ async def test_f25_deconstruct_extract_auto_match_and_hallucination_filter():
         mock_resp = httpx.Response(
             200,
             json={
-                "content": [
+                "choices": [
                     {
-                        "type": "text",
-                        "text": json.dumps(
-                            {
-                                "items": [
-                                    {
-                                        "name": "右侧AI助手",
-                                        "category": "临床场景",
-                                        "bbox": [960, 80, 1140, 200],
-                                        "appearance_desc": "蓝色3D器灵",
-                                        "effect_desc": "悬浮呼吸",
-                                        "interaction_desc": "点击展开对话",
-                                        "matched_element_id": target_el["id"],
-                                        "match_confidence": "high",
-                                        "match_reason": "外观与常态3D器灵高度一致",
-                                    },
-                                    {
-                                        "name": "幻觉测试块",
-                                        "category": "数据展示",
-                                        "bbox": [60, 40, 300, 136],
-                                        "appearance_desc": "深色卡片",
-                                        "effect_desc": "",
-                                        "interaction_desc": "",
-                                        "matched_element_id": "elm_nonexistent_hallucinated_id",
-                                        "match_confidence": "high",
-                                        "match_reason": "胡编的ID",
-                                    },
-                                ]
-                            },
-                            ensure_ascii=False,
-                        ),
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "items": [
+                                        {
+                                            "name": "右侧AI助手",
+                                            "category": "临床场景",
+                                            "bbox": [960, 80, 1140, 200],
+                                            "appearance_desc": "蓝色3D器灵",
+                                            "effect_desc": "悬浮呼吸",
+                                            "interaction_desc": "点击展开对话",
+                                            "matched_element_id": target_el["id"],
+                                            "match_confidence": "high",
+                                            "match_reason": "外观与常态3D器灵高度一致",
+                                        },
+                                        {
+                                            "name": "幻觉测试块",
+                                            "category": "数据展示",
+                                            "bbox": [60, 40, 300, 136],
+                                            "appearance_desc": "深色卡片",
+                                            "effect_desc": "",
+                                            "interaction_desc": "",
+                                            "matched_element_id": "elm_nonexistent_hallucinated_id",
+                                            "match_confidence": "high",
+                                            "match_reason": "胡编的ID",
+                                        },
+                                    ]
+                                },
+                                ensure_ascii=False,
+                            ),
+                        }
                     }
                 ]
             },
@@ -540,8 +542,8 @@ async def test_f25_deconstruct_extract_auto_match_and_hallucination_filter():
         # Single-call verification: design draft + Contact Sheet (2 images) + catalog text
         assert mock_post.await_count == 1
         sent_body = mock_post.call_args.args[2]
-        content_blocks = sent_body["messages"][0]["content"]
-        image_blocks = [b for b in content_blocks if b.get("type") == "image"]
+        content_blocks = sent_body["messages"][-1]["content"]
+        image_blocks = [b for b in content_blocks if b.get("type") == "image_url"]
         text_blocks = [b for b in content_blocks if b.get("type") == "text"]
         assert len(image_blocks) == 2  # 1) design draft + 2) shared elements Contact Sheet
         user_text = text_blocks[0]["text"]

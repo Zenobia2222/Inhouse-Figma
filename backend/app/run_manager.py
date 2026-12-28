@@ -763,7 +763,7 @@ class ConcurrentRunManager:
         critic_gateway_url: str = "",
         critic_api_key: str = "",
         critic_model: str = "",
-        critic_protocol: str = "anthropic",
+        critic_protocol: str = "openai",
     ) -> None:
         self._seq_counters[run_id] = 0
         self._seq_locks[run_id] = asyncio.Lock()

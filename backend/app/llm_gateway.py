@@ -1,4 +1,4 @@
-"""Shared lightweight Anthropic Messages and OpenAI Chat Completions transport."""
+"""Shared lightweight OpenAI Chat Completions transport."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from app.sanitizer import sanitize_text
 
 def is_openai_chat(protocol: str) -> bool:
     """Identify the chat protocol, excluding the separate Responses API."""
-    return protocol == "openai"
+    return protocol != "responses"
 
 
 def gateway_error(response: httpx.Response, limit: int = 300) -> str:
@@ -28,9 +28,10 @@ def gateway_error(response: httpx.Response, limit: int = 300) -> str:
 
 
 def normalize_messages_endpoint(
-    gateway_base_url: str, protocol: str = "anthropic"
+    gateway_base_url: str, protocol: str = "openai"
 ) -> str:
-    """Accept a server root, version root, or either complete endpoint."""
+    """Accept a server root, version root, or complete endpoint and return /v1/chat/completions."""
+    del protocol
     cleaned = (gateway_base_url or "").strip().rstrip("/")
     if not cleaned:
         raise ValueError("尚未配置模型网关地址")
@@ -44,15 +45,13 @@ def normalize_messages_endpoint(
         if cleaned.endswith(suffix):
             cleaned = cleaned[: -len(suffix)]
             break
-    return cleaned + (
-        "/v1/chat/completions" if is_openai_chat(protocol) else "/v1/messages"
-    )
+    return cleaned + "/v1/chat/completions"
 
 
 def extract_chat_completion_text(
     payload: dict[str, Any], *, strict: bool = False
 ) -> str:
-    """Read string or block chat content with a Messages fallback."""
+    """Read string or text-block content from an OpenAI Chat Completions payload."""
     choices = payload.get("choices")
     if isinstance(choices, list) and choices:
         msg = choices[0].get("message") if isinstance(choices[0], dict) else None
@@ -70,7 +69,7 @@ def extract_chat_completion_text(
                     return "\n".join(texts)
     if strict:
         raise ValueError("模型未返回对话内容")
-    return extract_anthropic_text(payload)
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def strip_json_fences(raw_text: str) -> str:
@@ -86,21 +85,6 @@ def strip_json_fences(raw_text: str) -> str:
     return txt
 
 
-def extract_anthropic_text(payload: dict[str, Any]) -> str:
-    """Read text blocks, legacy completions or a raw JSON payload."""
-    blocks = payload.get("content")
-    if isinstance(blocks, list):
-        texts = [
-            str(b.get("text", ""))
-            for b in blocks
-            if isinstance(b, dict) and b.get("type") == "text"
-        ]
-        return "\n".join(texts)
-    if isinstance(payload.get("completion"), str):
-        return payload["completion"]
-    return json.dumps(payload, ensure_ascii=False)
-
-
 async def post_gateway_messages(
     endpoint: str, headers: dict[str, str], body: dict[str, Any]
 ) -> httpx.Response:
@@ -113,32 +97,9 @@ async def post_gateway_messages(
 
 
 def direct_protocol(profile: ModelProfile, gateway: str, protocol: str = "auto") -> str:
-    """Prefer caller choice, then an explicit endpoint, profile or model family."""
-    if protocol.startswith("anthropic"):
-        return "anthropic"
-    if protocol.startswith("openai"):
-        return "openai"
-    endpoint = gateway.strip().rstrip("/")
-    if endpoint.endswith("/v1/messages"):
-        return "anthropic"
-    if endpoint.endswith(("/v1/chat/completions", "/v1/responses")):
-        return "openai"
-    if profile.direct_protocol:
-        return profile.direct_protocol
-    families = (
-        "gpt-",
-        "o1",
-        "o3",
-        "o4",
-        "glm-",
-        "qwen",
-        "gemini",
-        "doubao",
-        "kimi",
-        "deepseek",
-        "minimax",
-    )
-    return "openai" if profile.model_id.lower().startswith(families) else "anthropic"
+    """All direct lightweight LLM calls use OpenAI Chat Completions."""
+    del profile, gateway, protocol
+    return "openai"
 
 
 def extract_usage(payload: dict) -> UsageStats:
@@ -225,31 +186,20 @@ async def request_completion[T](
     images: list[str] | None = None,
     disable_thinking: bool = False,
 ) -> T:
-    """Send a single direct request and include output validation in its outcome."""
+    """Send a single direct OpenAI Chat Completions request and include output validation in its outcome."""
     wire = direct_protocol(profile, gateway, protocol)
-    chat = is_openai_chat(wire)
     endpoint = normalize_messages_endpoint(gateway, wire)
-    headers = {"Authorization": f"Bearer {key}"}
-    messages = []
-    body = {"model": profile.model_id, "max_tokens": max_tokens, "messages": messages}
-    if not chat:
-        headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
+    headers = {"Authorization": f"Bearer {key}", "content-type": "application/json"}
+    messages: list[dict[str, Any]] = []
+    body: dict[str, Any] = {"model": profile.model_id, "max_tokens": max_tokens, "messages": messages}
     if system:
-        if chat:
-            messages.append({"role": "system", "content": system})
-        else:
-            body["system"] = system
-    content = prompt
+        messages.append({"role": "system", "content": system})
+    content: str | list[dict[str, Any]] = prompt
     if images is not None:
         content = [
             {
                 "type": "image_url",
                 "image_url": {"url": "data:image/jpeg;base64," + image},
-            }
-            if chat
-            else {
-                "type": "image",
-                "source": {"type": "base64", "media_type": "image/jpeg", "data": image},
             }
             for image in images
         ]
@@ -270,14 +220,7 @@ async def request_completion[T](
         response.raise_for_status()
         payload = response.json()
         usage = extract_usage(payload)
-        if chat:
-            text = extract_chat_completion_text(payload, strict=True)
-        else:
-            text = "".join(
-                b["text"]
-                for b in payload.get("content", [])
-                if b.get("type", "text") == "text"
-            )
+        text = extract_chat_completion_text(payload, strict=True)
         if not text.strip():
             raise ValueError("模型未返回文本")
         return parse(text.strip())

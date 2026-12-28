@@ -40,7 +40,7 @@ class ModelProfile:
     calibration_max_seconds: float = 28.0
     use_static_batch: bool = False
     retry_without_thinking: bool = False
-    direct_protocol: Literal["openai", "anthropic"] | None = None
+    direct_protocol: Literal["openai"] = "openai"
     supports_responses: bool = False
 
 

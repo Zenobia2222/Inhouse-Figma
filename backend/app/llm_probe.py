@@ -36,8 +36,6 @@ def gateway_root(gateway_base_url: str) -> str:
 def _headers(api_key: str) -> dict[str, str]:
     return {
         "Authorization": f"Bearer {api_key}",
-        "x-api-key": api_key,
-        "anthropic-version": "2023-06-01",
         "content-type": "application/json",
     }
 
@@ -84,19 +82,21 @@ async def ping_model(
 
     profile = resolve_model_profile(model)
     preferred = direct_protocol(profile, gateway_base_url)
-    if protocol in {"anthropic", "openai", "responses"}:
+    if protocol in {"openai", "responses"}:
         order = [protocol]
     else:
-        order = [preferred, "anthropic" if preferred == "openai" else "openai"]
-        if profile.supports_responses and gateway_base_url.rstrip("/").endswith(
+        order = [preferred]
+        if profile.supports_responses or gateway_base_url.rstrip("/").endswith(
             "/v1/responses"
         ):
-            order.insert(0, "responses")
+            if gateway_base_url.rstrip("/").endswith("/v1/responses"):
+                order.insert(0, "responses")
+            else:
+                order.append("responses")
 
     run_id = f"probe-{uuid4().hex}"
     last_msg = ""
     paths = {
-        "anthropic": "messages",
         "openai": "chat/completions",
         "responses": "responses",
     }
@@ -136,10 +136,6 @@ async def ping_model(
                             for item in body.get("output", [])
                             for block in item.get("content", [])
                             if block.get("type") == "output_text"
-                        )
-                    elif proto == "anthropic":
-                        text = "".join(
-                            b.get("text", "") for b in body.get("content", [])
                         )
                     else:
                         text = body["choices"][0]["message"]["content"]
