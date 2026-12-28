@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 import app.main as main_mod
 from app.runners.base import AgentRunContext
-from app.runners.cc_cli import _build_cc_prompt
+from app.harness import build_generation_prompt
 from app.validator import build_preview_html, normalize_asset_paths, validate_html_artifact
 
 _TINY_PNG = base64.b64decode(
@@ -132,7 +132,7 @@ def test_serve_spa_guards_long_data_uri_context_static_404_and_spa_route(tmp_pat
     assert "SPA_INDEX_SHELL" in r_spa.text
 
 
-def test_cc_cli_prompt_forbids_embedding_reference_design_paths(tmp_path: Path):
+def test_harness_prompt_forbids_embedding_reference_design_paths(tmp_path: Path):
     ctx = AgentRunContext(
         run_id="run_test",
         project_id="prj_test",
@@ -154,5 +154,5 @@ def test_cc_cli_prompt_forbids_embedding_reference_design_paths(tmp_path: Path):
             "elements": [],
         },
     )
-    prompt = _build_cc_prompt(ctx)
+    prompt = build_generation_prompt(ctx)
     assert "仅供 `Read` 工具视觉参考，严禁作为 `<img src>` 或 CSS `url()` 嵌入 HTML" in prompt

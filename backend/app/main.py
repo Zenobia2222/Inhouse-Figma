@@ -1,3 +1,5 @@
+"""Configure the FastAPI application, lifespan, middleware, and routes."""
+
 from __future__ import annotations
 
 import logging
@@ -24,6 +26,8 @@ from app import design_library_routes, html_routes
 from app.config import settings
 from app.crypto import encrypt_api_key, mask_api_key
 from app.database import async_session_factory, init_db
+from app.deconstruct_manager import deconstruct_manager
+from app.harness import telemetry
 from app.logging_setup import request_id_var, setup_logging, shutdown_logging
 from app.mastergo_pipeline import (
     cleanup_expired_and_finished_bundles,
@@ -55,6 +59,7 @@ async def lifespan(_app: FastAPI):
     await init_db()
     await run_manager.recover_orphaned_runs()
     await sfs_manager.recover_orphaned_runs()
+    await deconstruct_manager.recover_orphaned_jobs()
     try:
         await cleanup_expired_and_finished_bundles()
     except Exception:
@@ -75,9 +80,11 @@ async def lifespan(_app: FastAPI):
                     )
                 )
                 await db.commit()
+    telemetry.startup()
     try:
         yield
     finally:
+        await telemetry.shutdown()
         shutdown_logging()
 
 

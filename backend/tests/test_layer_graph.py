@@ -136,9 +136,7 @@ def test_low_keypoint_anchor_and_photograph_colour():
     assert not list(image_rules(Layer('x','IMAGE',[0,0,36,36]),item))
 
 def test_section_label_with_populated_wrapper():
-    from app.runners.static_batch import _parse
-    def parse(body):
-        return _parse('<html><style>div{color:red}</style><body>'+body+'</body></html>',{},False,None)[0]
+    from app.run_manager import normalize_section_labels as parse
     assert '<!--' not in parse('<!-- footer --><div class="site-footer">Hi</div>')
     assert '<!--' in parse('<!-- Header --><div class="unrelated">Hi</div>')
     assert '<!--' in parse('<!-- footer --><div id="footer"></div>')

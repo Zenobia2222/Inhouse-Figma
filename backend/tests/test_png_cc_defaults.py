@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from app.config import Settings
 from app.harness import HarnessSettings, merge_harness, parse_harness
-from app.runners import ClaudeCodeCLIRunner, get_agent_runner
+from app.runners import CodexCLIRunner, get_agent_runner
 from app.runners.base import AgentRunContext
 
 
@@ -34,10 +34,10 @@ def test_new_limits_preserve_other_saved_preferences():
             merge_harness(saved, {field: limit + 1})
 
 
-def test_cc_required_never_falls_back_when_cli_is_absent():
+def test_codex_required_never_falls_back_when_cli_is_absent():
     assert Settings.model_fields["ds_static_batch_enabled"].default is False
     with patch("shutil.which", return_value=None):
-        assert isinstance(get_agent_runner("cc_required"), ClaudeCodeCLIRunner)
+        assert isinstance(get_agent_runner("cc_required"), CodexCLIRunner)
 
 
 def test_settings_modal_defaults_agree_with_backend():
@@ -49,10 +49,10 @@ def test_settings_modal_defaults_agree_with_backend():
 
 
 def test_png_timeout_and_prompt_defaults(monkeypatch):
-    from app import harness
+    from app.config import settings
     assert Settings.model_fields["run_timeout_seconds"].default == 1800
     assert AgentRunContext.__dataclass_fields__["timeout_seconds"].default == 1800
-    monkeypatch.setattr(harness.settings, "run_timeout_seconds", 1800)
+    monkeypatch.setattr(settings, "run_timeout_seconds", 1800)
     assert parse_harness(None).gen_timeout_seconds == 1800
     assert parse_harness('{"gen_timeout_seconds":600}').gen_timeout_seconds == 600
     src = Path(__file__).resolve().parents[2] / "frontend" / "src" / "components"
@@ -70,7 +70,7 @@ def _ctx(tmp_path):
 
 
 def test_contact_sheet_keeps_duplicate_bindings_and_source_bytes(tmp_path):
-    from app.runners.cc_cli import _build_cc_prompt
+    from app.harness import build_generation_prompt
     from PIL import Image
     ctx = _ctx(tmp_path)
     folder = tmp_path / ".context" / "elements"
@@ -85,7 +85,7 @@ def test_contact_sheet_keeps_duplicate_bindings_and_source_bytes(tmp_path):
         items.append(dict(element_kind="texture", image_hash=key, name="test",
                           bbox_rel=dict(x_pct=i,y_pct=3,w_pct=15,h_pct=20)))
     ctx.elements_manifest["elements"] = items + [dict(items[1], name="second placement")]
-    prompt = _build_cc_prompt(ctx)
+    prompt = build_generation_prompt(ctx)
     assert "textures_preview.jpg" in prompt
     assert (tmp_path/".context"/"textures_preview.jpg").exists()
     assert prompt.count("./assets/"+("1"*64)+".png") == 2
@@ -106,46 +106,37 @@ def test_feedback_requires_nonempty_verified_controls():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_review,explicit",[(False,False),(True,False),(True,True)])
-async def test_cc_waits_for_successful_edits(tmp_path, monkeypatch, has_review, explicit):
+async def test_codex_waits_for_successful_edits(tmp_path, monkeypatch, has_review, explicit):
     import json
-    from unittest.mock import AsyncMock, Mock
-    from app.runners import cc_cli
+    from unittest.mock import AsyncMock
+
     ctx = _ctx(tmp_path)
+    ctx.user_home_dir = tmp_path / "home"
+    ctx.api_key = "test-key"
     ctx.prompt_override = "review"
-    monkeypatch.delenv("CLAUDE_CODE_EXTRA_BODY",raising=False)
     if has_review:
         ctx.refine_baseline = ".context/prior.png"
         ctx.session_id = "00000000-0000-0000-0000-000000000001"
     if explicit:
         ctx.thinking_tokens = 8000
     (tmp_path / "index.html").write_text("<body>" + "a"*300 + "</body>")
-    seen=[]
-    async def frames():
-        for index in range(12):
-            key = str(index)
-            for role,block in [
-                ("assistant",dict(type="tool_use",name="Edit",id=key,input={})),
-                ("user",dict(type="tool_result",tool_use_id=key,is_error=index==1))
-            ]:
-                seen.append((role,index))
-                yield json.dumps(dict(type=role,message=dict(content=[block]))).encode()
-    proc=Mock(stdout=frames(), wait=AsyncMock(return_value=-15))
-    proc.stdin.drain=AsyncMock()
-    spawn=AsyncMock(return_value=proc)
-    monkeypatch.delenv("CLAUDE_CODE_EFFORT_LEVEL",raising=False)
-    monkeypatch.setattr(cc_cli.shutil,"which",lambda _: "claude")
-    monkeypatch.setattr(cc_cli.asyncio,"create_subprocess_exec",spawn)
-    await ClaudeCodeCLIRunner().run(ctx,AsyncMock())
-    assert seen[-1] == ("user",10)
-    env = spawn.call_args.kwargs["env"]
-    assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "100000"
-    if explicit:
-        assert env["MAX_THINKING_TOKENS"] == "8000" and "CLAUDE_CODE_EXTRA_BODY" not in env
-    elif has_review:
-        assert json.loads(env["CLAUDE_CODE_EXTRA_BODY"]) == {"thinking":{"type":"disabled"}}
-    else:
-        assert env["CLAUDE_CODE_EFFORT_LEVEL"] == "low"
-    proc.terminate.assert_called_once()
+    events = [{"type": "thread.started", "thread_id": "new-thread"}]
+    for index in range(12):
+        events.append({"type": "item.completed", "item": {
+            "type": "file_change", "id": str(index), "status": "failed" if index == 1 else "completed",
+        }})
+    events.append({"type": "turn.completed"})
+    cli = tmp_path / "codex"
+    cli.write_text("#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n" +
+                   "\n".join(map(json.dumps, events)) + "\nEOF\n")
+    cli.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":/usr/bin:/bin")
+    emit = AsyncMock()
+    assert await CodexCLIRunner().run(ctx, emit) == "new-thread"
+    assert ctx.last_run_result.turn_completed
+    assert ctx.last_run_result.returncode == 0
+    assert ctx.last_run_result.tool_calls == 12
+    assert len([call for call in emit.await_args_list if call.args[0] == "edit"]) == 12
 
 
 @pytest.mark.asyncio

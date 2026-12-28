@@ -440,3 +440,36 @@ class DesignAssetVersion(Base):
     mastergo_url: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class DeconstructJob(Base):
+    __tablename__ = "deconstruct_jobs"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("dcj"))
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    owner_ldap: Mapped[str] = mapped_column(String(64), index=True)
+    source_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(24), default="running", index=True)
+    model: Mapped[str] = mapped_column(String(256))
+    last_seq: Mapped[int] = mapped_column(Integer, default=0)
+    result_json: Mapped[Optional[str]] = mapped_column(Text)
+    error_code: Mapped[Optional[str]] = mapped_column(String(64))
+    error_message: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class DeconstructJobEvent(Base):
+    __tablename__ = "deconstruct_job_events"
+    __table_args__ = (
+        UniqueConstraint("job_id", "seq", name="uq_deconstruct_job_event_seq"),
+        Index("ix_deconstruct_job_events_job_seq", "job_id", "seq"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[str] = mapped_column(String(40), ForeignKey("deconstruct_jobs.id", ondelete="CASCADE"))
+    seq: Mapped[int] = mapped_column(Integer)
+    card_type: Mapped[str] = mapped_column(String(24))
+    payload_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

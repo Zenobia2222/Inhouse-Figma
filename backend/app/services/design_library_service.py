@@ -1,3 +1,5 @@
+"""Store and resolve versioned design assets for the design library."""
+
 from __future__ import annotations
 
 from datetime import datetime, timezone

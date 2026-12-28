@@ -15,7 +15,7 @@ import { useReferenceDesigns } from './hooks/useReferenceDesigns'
 import { useSplitPane } from './hooks/useSplitPane'
 import { useToast } from './hooks/useToast'
 import { useWorkspaceMode } from './hooks/useWorkspaceMode'
-import { mergeProjectPageUpdate, pickDefaultPage } from './utils/pageSession'
+import { createRequestCounter, mergeProjectPageUpdate, pickDefaultPage } from './utils/pageSession'
 import {
   VIEWPORT_PRESETS,
   type AttachedReferenceDesign,
@@ -119,8 +119,8 @@ export default function App() {
 
   const sseUnsubRef = useRef<(() => void) | null>(null)
   const commitOverridesRef = useRef<Map<string, string>>(new Map())
-  const pageRequest = useRef(0)
-  const previewRequest = useRef(0)
+  const [pageRequest] = useState(createRequestCounter)
+  const [previewRequest] = useState(createRequestCounter)
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || null
   const activePage =
@@ -310,7 +310,7 @@ export default function App() {
   // 3. Load preview HTML for selected version (Page-scoped)
   const loadVersionPreview = useCallback(
     async (pageId: string, versionNum: number | null) => {
-      const requestId = ++previewRequest.current
+      const requestId = previewRequest.next()
       setPreviewHtml('')
       setSelectedCanvasTargets([])
       if (!pageId || !versionNum || versionNum <= 0) {
@@ -320,22 +320,22 @@ export default function App() {
       setLoadingPreview(true)
       try {
         const html = await api.getPageVersionPreviewHtml(pageId, versionNum)
-        if (requestId === previewRequest.current) setPreviewHtml(html)
+        if (previewRequest.isCurrent(requestId)) setPreviewHtml(html)
       } catch (err) {
-        if (requestId === previewRequest.current) toast(err instanceof Error ? err.message : '加载预览失败', 'error')
+        if (previewRequest.isCurrent(requestId)) toast(err instanceof Error ? err.message : '加载预览失败', 'error')
       } finally {
-        if (requestId === previewRequest.current) setLoadingPreview(false)
+        if (previewRequest.isCurrent(requestId)) setLoadingPreview(false)
       }
     },
-    [toast],
+    [previewRequest, toast],
   )
 
   // 4. Attach SSE stream with `afterSeq` catch-up (Page-scoped)
   const attachToRunStream = useCallback(
     (pageId: string, runId: string, afterSeq: number) => {
-      const requestId = pageRequest.current
+      const requestId = pageRequest.current()
       const token = pageSession.current()
-      const isCurrent = () => pageSession.isCurrent(token) && requestId === pageRequest.current
+      const isCurrent = () => pageSession.isCurrent(token) && pageRequest.isCurrent(requestId)
       sseUnsubRef.current?.()
       setSseState('connected')
 
@@ -422,13 +422,13 @@ export default function App() {
         },
       })
     },
-    [setProjects, pageSession, loadVersionPreview, toast, setRecoverableMasterGoBundle],
+    [setProjects, pageSession, pageRequest, loadVersionPreview, toast, setRecoverableMasterGoBundle],
   )
 
   // 5. Load active page state & auto-resume running SSE
   const loadPageState = useCallback(
     async (projectId: string, pageId: string) => {
-      const requestId = ++pageRequest.current
+      const requestId = pageRequest.next()
       sseUnsubRef.current?.()
       sseUnsubRef.current = null
       setSseState('idle')
@@ -445,7 +445,7 @@ export default function App() {
           api.listPageRuns(pageId),
           showDesignPool ? api.listPageDesigns(pageId).catch(() => []) : [],
         ])
-        if (requestId !== pageRequest.current) return
+        if (!pageRequest.isCurrent(requestId)) return
         const targetPage = proj.pages.find((pg) => pg.id === pageId)
         if (!targetPage || !setProjects((prev) =>
           mergeProjectPageUpdate(prev, projectId, targetPage, { updatedAt: proj.updated_at }),
@@ -479,7 +479,7 @@ export default function App() {
               : null
         setSelectedVersion(targetVer)
         await loadVersionPreview(pageId, targetVer)
-        if (requestId !== pageRequest.current) return
+        if (!pageRequest.isCurrent(requestId)) return
 
         const runningRun = runList.find((r) => r.status === 'running')
         if (runningRun) {
@@ -487,17 +487,19 @@ export default function App() {
           attachToRunStream(pageId, runningRun.id, lastSeq)
         }
       } catch (err) {
-        toast(err instanceof Error ? err.message : '加载页面数据失败', 'error')
+        if (pageRequest.isCurrent(requestId)) {
+          toast(err instanceof Error ? err.message : '加载页面数据失败', 'error')
+        }
       }
     },
-    [setProjects, attachToRunStream, loadVersionPreview, toast],
+    [pageRequest, setProjects, attachToRunStream, loadVersionPreview, toast],
   )
 
   useLayoutEffect(() => () => {
     pageSession.advance()
-    previewRequest.current++
-    pageRequest.current++
-  }, [activeProjectId, effectivePageId, pageSession])
+    previewRequest.next()
+    pageRequest.next()
+  }, [activeProjectId, effectivePageId, pageSession, pageRequest, previewRequest])
 
   useEffect(() => {
     setGenMode('revise')
@@ -524,16 +526,20 @@ export default function App() {
     setDeconstructInitialRef, setDesignLibraryUploadFile, setActiveMasterGoBundle, setRecoverableMasterGoBundle,
   ])
 
+  const activePageType = activePage?.page_type
+  const activePageCurrentVer = activePage?.current_version
+  const activePageBaselineVer = activePage?.baseline_version
+
   useEffect(() => {
     let cancelled = false
     if (
-      activePage &&
-      activePage.page_type === 'screen' &&
-      activePage.current_version === 0 &&
-      activePage.baseline_version === 0
+      effectivePageId &&
+      activePageType === 'screen' &&
+      activePageCurrentVer === 0 &&
+      activePageBaselineVer === 0
     ) {
       api
-        .getLatestPageMasterGoBundle(activePage.id)
+        .getLatestPageMasterGoBundle(effectivePageId)
         .then((bundle) => {
           if (!cancelled && bundle && bundle.state === 'READY') {
             setRecoverableMasterGoBundle(bundle)
@@ -546,7 +552,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [activePage?.id, activePage?.page_type, activePage?.current_version, activePage?.baseline_version, setRecoverableMasterGoBundle])
+  }, [effectivePageId, activePageType, activePageCurrentVer, activePageBaselineVer, setRecoverableMasterGoBundle])
 
   useEffect(() => {
     if (activeProjectId && effectivePageId) {
@@ -555,11 +561,11 @@ export default function App() {
       setProjectDesigns([])
     }
     return () => {
-      pageRequest.current++
-      previewRequest.current++
+      pageRequest.next()
+      previewRequest.next()
       sseUnsubRef.current?.()
     }
-  }, [activeProjectId, effectivePageId, loadPageState])
+  }, [activeProjectId, effectivePageId, loadPageState, pageRequest, previewRequest])
 
   // Actions
   const handleSelectProject = (projectId: string) => {
@@ -689,22 +695,7 @@ export default function App() {
       const res = await api.deletePageVersion(targetPageId, versionNum)
       commitOverridesRef.current.delete(`${targetPageId}:${versionNum}`)
       setProjects((prev) =>
-        prev.map((p) => {
-          if (p.id !== res.page.project_id) return p
-          const nextPages = p.pages.map((pg) => (pg.id === res.page.id ? res.page : pg))
-          const firstScreen = p.pages.find((pg) => pg.page_type === 'screen') ?? p.pages[0]
-          const isDefaultPage = firstScreen?.id === res.page.id
-          return {
-            ...p,
-            pages: nextPages,
-            ...(isDefaultPage
-              ? {
-                  current_version: res.page.current_version,
-                  baseline_version: res.page.baseline_version,
-                }
-              : {}),
-          }
-        }),
+        mergeProjectPageUpdate(prev, res.page.project_id, res.page, { monotonicVersion: false }),
       )
       if (!pageSession.isCurrent(token)) return
       setVersions(res.versions)
@@ -714,6 +705,7 @@ export default function App() {
         if (nextVer !== null) {
           void loadVersionPreview(targetPageId, nextVer)
         } else {
+          previewRequest.next()
           setPreviewHtml('')
           setSelectedCanvasTargets([])
           setPageControls([])

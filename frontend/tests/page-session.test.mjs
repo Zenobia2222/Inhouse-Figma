@@ -241,3 +241,32 @@ for (const name of ['handleSend', 'handleTempRefFile']) {
     assert.deepEqual(flags, [true, true, false])
   })
 }
+
+
+test('delete version merge lowers default page version while preserving sibling running state', () => {
+  const pageA = {
+    id: 'A', project_id: 'p', name: 'Page A', slug: 'page_1', page_type: 'screen', sort_order: 0,
+    session_id: 'sA', current_version: 3, baseline_version: 3, pending_revert_note: null,
+    is_running: false, active_run_id: null, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:03Z',
+  }
+  const pageB = {
+    id: 'B', project_id: 'p', name: 'Page B', slug: 'page_2', page_type: 'screen', sort_order: 1,
+    session_id: 'sB', current_version: 5, baseline_version: 5, pending_revert_note: null,
+    is_running: true, active_run_id: 'run_b', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:05Z',
+  }
+  const projects = [{
+    id: 'p', owner_ldap: 'u', name: 'Proj', session_id: 'sA',
+    current_version: 3, baseline_version: 3, pending_revert_note: null,
+    is_running: true, active_run_id: 'run_b', pages: [pageA, pageB],
+    created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:05Z',
+  }]
+  const updatedA = { ...pageA, current_version: 2, baseline_version: 2, updated_at: '2026-01-01T00:00:06Z' }
+  const next = mergeProjectPageUpdate(projects, 'p', updatedA, { monotonicVersion: false })
+  assert.equal(next[0].current_version, 2)
+  assert.equal(next[0].baseline_version, 2)
+  assert.equal(next[0].pages[0].current_version, 2)
+  assert.equal(next[0].pages[1].current_version, 5)
+  assert.equal(next[0].pages[1].is_running, true)
+  assert.equal(next[0].is_running, true)
+  assert.equal(next[0].active_run_id, 'run_b')
+})

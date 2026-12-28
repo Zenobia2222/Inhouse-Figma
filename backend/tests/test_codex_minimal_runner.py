@@ -11,34 +11,29 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.runners import ClaudeCodeCLIRunner, CodexCLIRunner, get_agent_runner
+from app.harness import build_minimal_codex_prompt, write_atomic_codex_config
+from app.runners import CodexCLIRunner, get_agent_runner
 from app.runners.base import AgentRunContext
-from app.runners.codex_cli import (
-    _build_minimal_codex_prompt,
-    _normalize_responses_base_url,
-    write_isolated_codex_config,
-)
 
 
-def test_runner_registry_returns_codex_and_cc() -> None:
+def test_runner_registry_always_returns_codex() -> None:
     assert isinstance(get_agent_runner("codex_cli"), CodexCLIRunner)
-    assert isinstance(get_agent_runner("cc_cli"), ClaudeCodeCLIRunner)
+    for engine in ("auto", "cc_cli", "direct_anthropic", "static_batch", "unknown"):
+        assert isinstance(get_agent_runner(engine), CodexCLIRunner)
     assert get_agent_runner("codex_cli").engine_name == "codex_cli"
 
 
 def test_isolated_codex_config_toml_has_responses_and_no_plaintext_key(tmp_path: Path) -> None:
-    assert _normalize_responses_base_url("https://ai-gw.example.com") == "https://ai-gw.example.com/v1"
-    assert _normalize_responses_base_url("https://ai-gw.example.com/") == "https://ai-gw.example.com/v1"
-    assert _normalize_responses_base_url("https://ai-gw.example.com/v1") == "https://ai-gw.example.com/v1"
-    assert _normalize_responses_base_url("https://ai-gw.example.com/v1/") == "https://ai-gw.example.com/v1"
-
     secret_key = "sk-codex-super-secret-key-999"
-    codex_home = write_isolated_codex_config(tmp_path, "https://ai-gw.example.com/")
+    codex_home = tmp_path / ".codex"
+    for suffix in ("", "/", "/v1", "/v1/"):
+        write_atomic_codex_config(codex_home, "https://ai-gw.example.com" + suffix)
+        assert 'base_url = "https://ai-gw.example.com/v1"' in (codex_home / "config.toml").read_text()
     cfg_path = codex_home / "config.toml"
     assert cfg_path.exists()
     text = cfg_path.read_text(encoding="utf-8")
     assert 'approval_policy = "never"' in text
-    assert 'sandbox_mode = "danger-full-access"' in text
+    assert 'sandbox_mode = "workspace-write"' in text
     assert 'model_provider = "protoforge"' in text
     assert 'base_url = "https://ai-gw.example.com/v1"' in text
     assert 'env_key = "OPENAI_API_KEY"' in text
@@ -68,7 +63,7 @@ def test_minimal_codex_prompt_zero_harness_and_dynamic_context(tmp_path: Path) -
         file_layout="four_files",
         early_stop=True,
     )
-    prompt = _build_minimal_codex_prompt(ctx)
+    prompt = build_minimal_codex_prompt(ctx, [elem_dir / "reference_design.png"])
     assert "1920×1200" in prompt
     assert "index.html" in prompt
     assert "./assets/<hash>.(png|svg)" in prompt
@@ -160,6 +155,7 @@ async def test_codex_cli_runner_exec_and_resume_ndjson_trace(tmp_path: Path) -> 
         {"type": "item.completed", "item": {"type": "file_change", "changes": [{"path": "index.html"}]}},
         {"type": "item.completed", "item": {"type": "agent_message", "text": "已完成 index.html 生成"}},
     ]
+    ndjson_events.append({"type": "turn.completed"})
     stdout_bytes = [(json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8") for ev in ndjson_events]
 
     captured_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
@@ -187,31 +183,34 @@ async def test_codex_cli_runner_exec_and_resume_ndjson_trace(tmp_path: Path) -> 
         gateway_base_url="https://ai-gw.example.com",
         api_key="sk-secret-abc",
         user_home_dir=user_home,
+        page_id="page_1",
         viewport_width=1920,
         viewport_height=1200,
     )
 
-    with patch("app.runners.codex_cli.shutil.which", return_value="/usr/local/bin/codex"), patch(
-        "app.runners.codex_cli.asyncio.create_subprocess_exec", side_effect=fake_create_subprocess_exec
+    with patch(
+        "app.harness.codex_adapter.asyncio.create_subprocess_exec", side_effect=fake_create_subprocess_exec
     ):
         tid = await runner.run(ctx_new, fake_emit)
 
     assert tid == "thr_codex_001"
     args_new, kwargs_new = captured_calls[0]
-    assert list(args_new[:5]) == [
-        "/usr/local/bin/codex",
+    assert list(args_new[:4]) == [
+        "codex",
         "exec",
         "--json",
         "--skip-git-repo-check",
-        "--dangerously-bypass-approvals-and-sandbox",
     ]
-    assert "--sandbox" not in args_new
+    assert "--dangerously-bypass-approvals-and-sandbox" not in args_new
     assert "-i" in args_new and str(ref_png) in args_new
     assert args_new[-1] == "-"
     assert kwargs_new["env"]["OPENAI_API_KEY"] == "sk-secret-abc"
     assert kwargs_new["env"]["OPENAI_BASE_URL"] == "https://ai-gw.example.com/v1"
-    assert kwargs_new["env"]["CODEX_HOME"] == str(user_home / ".codex")
-    assert "sk-secret-abc" not in (user_home / ".codex" / "config.toml").read_text(encoding="utf-8")
+    home = Path(kwargs_new["env"]["CODEX_HOME"])
+    assert home.is_relative_to(user_home / ".codex" / "pages")
+    config = (home / "config.toml").read_text()
+    assert "sk-secret-abc" not in config
+    assert 'sandbox_mode = "workspace-write"' in config
 
     # Verify TraceCallback mapping
     card_types = [e[0] for e in emitted]
@@ -233,23 +232,24 @@ async def test_codex_cli_runner_exec_and_resume_ndjson_trace(tmp_path: Path) -> 
         gateway_base_url="https://ai-gw.example.com",
         api_key="sk-secret-abc",
         user_home_dir=user_home,
+        page_id="page_1",
     )
-    with patch("app.runners.codex_cli.shutil.which", return_value="/usr/local/bin/codex"), patch(
-        "app.runners.codex_cli.asyncio.create_subprocess_exec", side_effect=fake_create_subprocess_exec
+    with patch(
+        "app.harness.codex_adapter.asyncio.create_subprocess_exec", side_effect=fake_create_subprocess_exec
     ):
         tid2 = await runner.run(ctx_resume, fake_emit)
 
     assert tid2 == "thr_codex_001"
     args_res, _ = captured_calls[1]
     assert list(args_res) == [
-        "/usr/local/bin/codex",
+        "codex",
         "exec",
         "resume",
         "--json",
         "--skip-git-repo-check",
-        "--dangerously-bypass-approvals-and-sandbox",
         "-m",
         "GPT-6.3-Astra",
+        "-i", str(ref_png),
         "thr_codex_001",
         "-",
     ]
@@ -337,12 +337,12 @@ async def test_settings_api_reports_codex_engine_and_frozen_contract(
         resp_cc = await client.get("/api/settings")
         assert resp_cc.status_code == 200
         data_cc = resp_cc.json()
-        assert data_cc["engine_type"] == "cc_cli"
-        assert data_cc["gen_default_rules_prompt"] != ""
+        assert data_cc["engine_type"] == "codex_cli"
+        assert data_cc["gen_default_rules_prompt"] == ""
 
         resp_rt = await client.get("/api/config/runtime")
         assert resp_rt.status_code == 200
-        assert resp_rt.json()["engine_type"] == "cc_cli"
+        assert resp_rt.json()["engine_type"] == "codex_cli"
 
 
 def test_settings_loads_runner_engine_from_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -350,14 +350,15 @@ def test_settings_loads_runner_engine_from_env_file(tmp_path: Path, monkeypatch:
 
     monkeypatch.delenv("PROTOFORGE_RUNNER_ENGINE", raising=False)
     env_file = tmp_path / ".env.test"
-    env_file.write_text("PROTOFORGE_RUNNER_ENGINE=cc_cli\n", encoding="utf-8")
+    env_file.write_text("PROTOFORGE_RUNNER_ENGINE=cc_cli\nLLM_DEFAULT_ENGINE=cc_cli\n", encoding="utf-8")
     loaded = Settings(_env_file=str(env_file))
-    assert loaded.protoforge_runner_engine == "cc_cli"
+    assert loaded.llm_default_engine == "codex_cli"
+    assert loaded.protoforge_runner_engine == "codex_cli"
 
     env_default = tmp_path / ".env.empty"
     env_default.write_text("", encoding="utf-8")
     loaded_default = Settings(_env_file=str(env_default))
-    assert loaded_default.protoforge_runner_engine == "auto"
+    assert loaded_default.protoforge_runner_engine == "codex_cli"
     assert loaded_default.codex_model_id == "uih-oa-6.3"
 
 
@@ -375,7 +376,7 @@ def test_humanize_error_classifies_concurrency_and_rate_limit() -> None:
 
 
 @pytest.mark.asyncio
-async def test_auto_mode_routes_only_mastergo_v1_to_codex_with_codex_model_id(
+async def test_auto_mode_routes_plain_and_mastergo_v1_to_codex_with_codex_model_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import os
@@ -435,10 +436,10 @@ async def test_auto_mode_routes_only_mastergo_v1_to_codex_with_codex_model_id(
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         assert (await client.post("/api/auth/login", json={"username": "zhangsan", "password": "123456"})).status_code == 200
-        # 1) /api/settings in auto mode keeps gen rules editable (not locked to Codex frozen contract)
+        # 1) /api/settings in auto mode reports the resolved Codex engine
         st = (await client.get("/api/settings")).json()
-        assert st["engine_type"] == "auto"
-        assert st["gen_default_rules_prompt"] != ""
+        assert st["engine_type"] == "codex_cli"
+        assert st["gen_default_rules_prompt"] == ""
 
         proj = (await client.post("/api/projects", json={"name": "Auto Route Proj"})).json()
         pid = proj["id"]
@@ -495,7 +496,7 @@ async def test_auto_mode_routes_only_mastergo_v1_to_codex_with_codex_model_id(
             "app.run_manager.run_mastergo_preflight",
             return_value=type("PF", (), {"ok": True, "errors": []})(),
         ):
-            # Non-MasterGo run -> cc_cli with user's Claude preferred_model
+            # Non-MasterGo run -> codex_cli with user's Claude preferred_model
             r1 = (
                 await client.post(
                     f"/api/pages/{page_plain['id']}/runs",
@@ -579,7 +580,59 @@ async def test_auto_mode_routes_only_mastergo_v1_to_codex_with_codex_model_id(
                     break
                 await asyncio.sleep(0.05)
 
-    assert ("cc_cli", "claude-user-custom", "") in recorded
+    assert ("codex_cli", "claude-user-custom", "") in recorded
     assert ("codex_cli", "claude-user-custom", bid) in recorded
     assert ("codex_cli", "GPT-6.3-Astra-Auto", bid2) in recorded
+
+
+def test_codex_trace_event_localization_and_filtering() -> None:
+    from app.harness import StreamEvent
+    from app.runners.codex_cli import _format_trace_event
+
+    assert _format_trace_event(StreamEvent("thread", "started", "thread.started", "", 10)) is None
+    assert _format_trace_event(StreamEvent("turn", "started", "turn.started", "", 12)) is None
+    assert _format_trace_event(StreamEvent("turn", "completed", "turn.completed", "", 500)) is None
+    assert _format_trace_event(StreamEvent("error", "failed", "error", "", 15)) is None
+
+    read_cmd = _format_trace_event(StreamEvent("item", "completed", "command_execution", "ls -la", 30))
+    assert read_cmd == ("read", "success", "执行命令", "ls -la")
+
+    write_cmd = _format_trace_event(
+        StreamEvent("item", "completed", "command_execution", "cat >> styles.css <<'EOF'\nbody{}\nEOF", 40)
+    )
+    assert write_cmd is not None and write_cmd[0] == "edit" and write_cmd[2] == "修改文件（命令）"
+
+    img_tool = _format_trace_event(StreamEvent("item", "completed", "tool_call", "view_image", 50))
+    assert img_tool == ("read", "success", "查看本地图片（view_image）", "view_image")
+
+    msg = _format_trace_event(StreamEvent("item", "completed", "agent_message", "已完成页面还原", 60))
+    assert msg == ("thinking", "success", "阶段说明", "已完成页面还原")
+
+
+def test_snapshot_rsi_files_cleans_internal_symlink_and_rejects_escape(tmp_path: Path) -> None:
+    from app.run_manager import _snapshot_rsi_files
+
+    work = tmp_path / "work"
+    ctx_dir = work / ".context" / "elements"
+    ctx_dir.mkdir(parents=True)
+    (work / "index.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
+
+    # 1. Benign intra-workspace symlink (`assets -> .context/elements`) is cleaned up instead of failing
+    assets_link = work / "assets"
+    try:
+        assets_link.symlink_to(ctx_dir, target_is_directory=True)
+    except OSError:
+        pytest.skip("OS does not permit creating symlinks without elevated privileges")
+
+    snap = _snapshot_rsi_files(work)
+    assert "index.html" in snap
+    assert not assets_link.exists() and not assets_link.is_symlink()
+
+    # 2. Escaping symlink pointing outside workdir MUST still be rejected
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    escape_link = work / "leak.txt"
+    escape_link.symlink_to(outside)
+    with pytest.raises(ValueError, match="符号链接"):
+        _snapshot_rsi_files(work)
 

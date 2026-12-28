@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"thread-1"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"Done"}}
+{"type":"turn.completed","usage":{"input_tokens":120,"cached_input_tokens":80,"output_tokens":25,"reasoning_output_tokens":0,"details":{"api_key":"placeholder","note":"stub-secret"}}}

@@ -1,4 +1,9 @@
+"""Expose health checks, runtime configuration, profiles, and metrics."""
+
 from __future__ import annotations
+
+import asyncio
+import shutil
 
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
@@ -21,14 +26,23 @@ from app.schemas import (
     UserInfo,
     UserOpsStat,
 )
+from app.visual_rsi import discover_chromium_executable
 
 health_router = APIRouter()
 router = APIRouter()
 
 
+def _availability() -> dict[str, bool]:
+    return {
+        "codex_cli_available": bool(shutil.which("codex")),
+        "chromium_available": bool(discover_chromium_executable()),
+    }
+
+
 @health_router.get("/api/health")
 async def health():
     return {
+        **await asyncio.to_thread(_availability),
         "status": "ok",
         "app": settings.app_name,
         "ldap_mode": settings.ldap_mode,
@@ -41,7 +55,8 @@ async def get_runtime_config(
     _user: UserInfo = Depends(get_current_user),
 ):
     return RuntimeConfigOut(
-        engine_type=settings.protoforge_runner_engine,
+        engine_type="codex_cli",
+        **await asyncio.to_thread(_availability),
         locked_model=effective_locked_model(),
         task_timeout_sec=settings.run_timeout_seconds,
         max_concurrent_runs=settings.max_concurrent_runs,
@@ -75,8 +90,6 @@ async def get_ops_metrics(
     _user: UserInfo = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    import shutil as _shutil
-
     total_projects = int((await db.execute(select(func.count(Project.id)))).scalar_one())
     total_versions = int((await db.execute(select(func.count(ProjectVersion.id)))).scalar_one())
     runs_all = (await db.execute(select(Run))).scalars().all()
@@ -117,9 +130,10 @@ async def get_ops_metrics(
         total_versions=total_versions,
         total_runs=total_runs,
         success_rate=overall_rate,
-        engine_type=settings.protoforge_runner_engine,
+        engine_type="codex_cli",
+        **await asyncio.to_thread(_availability),
         locked_model=effective_locked_model(),
-        claude_cli_available=bool(_shutil.which("claude")),
+        claude_cli_available=bool(shutil.which("claude")),
         loaded_profiles=len(list_experiment_profiles()),
         per_user=per_user_stats,
     )

@@ -1,8 +1,8 @@
 """Phase 4 Milestone 2 tests — Dual-Track Multi-Screen Harness (aligned with 0722e2f two-layer prompt split):
 1. Single screen, legacy modular workspace and Flow routing
 2. Single-Page Mode zero regression (no multi-screen boilerplate injected)
-3. Multi-reference designs (even with 0 selected elements) + SVG reference-only redline in frozen `_GEN_SECURITY_CONTRACT`
-4. Custom `extra_prompt` NEVER overrides `_GEN_SECURITY_CONTRACT` (SVG redline) or `_MULTI_SCREEN_RUNTIME_PROTOCOL`
+3. Multi-reference designs (even with 0 selected elements) + SVG reference-only redline in frozen `GEN_SECURITY_CONTRACT`
+4. Custom `extra_prompt` NEVER overrides `GEN_SECURITY_CONTRACT` (SVG redline) or `_MULTI_SCREEN_RUNTIME_PROTOCOL`
 5. Single-page revisions, legacy modular click-anchor edits and `【基线回退提示】`
 6. End-to-end `run_manager` integration verifying `ctx.generation_mode`, `ctx.has_modular_src`, and revert note propagation
 """
@@ -31,7 +31,7 @@ from app.models import UserSetting
 from app.harness import HarnessSettings
 from app.run_manager import determine_generation_mode
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
-from app.runners.cc_cli import _GEN_SECURITY_CONTRACT, _build_cc_prompt
+from app.harness import GEN_SECURITY_CONTRACT, build_generation_prompt
 from app.seed_elements import seed_preset_elements
 
 
@@ -85,10 +85,10 @@ def test_m2_dual_track_routing_rules():
 
 
 def test_m2_single_page_mode_zero_regression_and_frozen_svg_contract():
-    assert "SVG 仅引用红线" in _GEN_SECURITY_CONTRACT
+    assert "SVG 仅引用红线" in GEN_SECURITY_CONTRACT
 
     ctx = _make_ctx(generation_mode="single_page", baseline_version=1, has_modular_src=False)
-    prompt = _build_cc_prompt(ctx)
+    prompt = build_generation_prompt(ctx)
 
     assert "Phase 4 Multi-Screen Mode" not in prompt
     assert "overlayStack" not in prompt
@@ -99,7 +99,7 @@ def test_m2_single_page_mode_zero_regression_and_frozen_svg_contract():
 
 def test_m2_multi_refs_without_elements_and_custom_extra_prompt_preserves_contracts():
     # Case A: reference_images provided with ZERO elements must still be rendered,
-    # AND custom extra_prompt must NOT wipe out _GEN_SECURITY_CONTRACT or _MULTI_SCREEN_RUNTIME_PROTOCOL!
+    # AND custom extra_prompt must NOT wipe out GEN_SECURITY_CONTRACT or _MULTI_SCREEN_RUNTIME_PROTOCOL!
     ctx_custom = _make_ctx(
         generation_mode="multi_screen",
         extra_prompt="用户自定义极简规则：保持医疗浅蓝灰风格。",
@@ -126,7 +126,7 @@ def test_m2_multi_refs_without_elements_and_custom_extra_prompt_preserves_contra
             "elements": [],
         },
     )
-    p = _build_cc_prompt(ctx_custom)
+    p = build_generation_prompt(ctx_custom)
     assert "用户自定义极简规则：保持医疗浅蓝灰风格。" in p
     assert "SVG 仅引用红线" in p
     assert "Phase 4 Multi-Screen Mode" in p
@@ -166,7 +166,7 @@ def test_m2_multi_refs_without_elements_and_custom_extra_prompt_preserves_contra
             ]
         },
     )
-    prompt_svg = _build_cc_prompt(ctx_svg)
+    prompt_svg = build_generation_prompt(ctx_svg)
     assert f'<img src="./assets/{"a" * 64}.svg">' in prompt_svg
     assert f'<img src="./assets/{"a" * 64}.png">' not in prompt_svg
     assert "绝对禁止将预置 `.svg` 的 XML / `<path>` 源码拷贝粘贴进 HTML 或 JS 中" in prompt_svg
@@ -180,7 +180,7 @@ def test_m2_single_page_revision_and_legacy_modular_edit():
         has_modular_src=False,
         elements_manifest={"reference_images": [{"name": "规则库（文件夹层）", "path": ".context/elements/reference_design.png"}]},
     )
-    p_up = _build_cc_prompt(ctx_upgrade)
+    p_up = build_generation_prompt(ctx_upgrade)
     assert "Phase 4 Multi-Screen Mode" not in p_up
     assert "基于已有版本增量迭代" in p_up
 
@@ -195,7 +195,7 @@ def test_m2_single_page_revision_and_legacy_modular_edit():
             {"pf_id": "pf_42", "component_name": "topbar_quick_save_btn", "tag": "button", "text_preview": "快捷保存"}
         ],
     )
-    p_inc = _build_cc_prompt(ctx_inc)
+    p_inc = build_generation_prompt(ctx_inc)
     assert "【基线回退提示】" in p_inc
     assert "已将工作区代码回退至 V2" in p_inc
     assert "多屏模块化增量迭代" in p_inc
@@ -360,7 +360,7 @@ def test_deconstruct_visual_asset_scope_empty_and_min_size_and_svg_sheet(tmp_pat
 def test_v0_reconstruction_disables_profile_and_preserves_dynamic_runtime_spec(tmp_path):
     """Stage 2: design reconstruction disables style profile; custom extra_prompt preserves dynamic viewport & multi-screen spec."""
     from app.runners.base import AgentRunContext
-    from app.runners.cc_cli import _build_cc_prompt
+    from app.harness import build_generation_prompt
 
     ctx = AgentRunContext(
         run_id="run_v0_test",
@@ -393,7 +393,7 @@ def test_v0_reconstruction_disables_profile_and_preserves_dynamic_runtime_spec(t
             "elements": [],
         },
     )
-    prompt = _build_cc_prompt(ctx)
+    prompt = build_generation_prompt(ctx)
     assert "UNIQUE_STYLE_PROFILE_SHOULD_NOT_APPEAR" not in prompt
     assert "已自动禁用外部风格包" in prompt
     assert "自定义业务规则：文字字号清晰对齐。" in prompt

@@ -1,3 +1,5 @@
+"""Manage reusable elements and their associated assets."""
+
 from __future__ import annotations
 
 from typing import Literal, Optional
@@ -11,7 +13,13 @@ from app.auth import get_current_user
 from app.database import get_db
 from app.models import SharedElement, utcnow
 from app.routers.serializers import serialize_element
-from app.schemas import ElementCreate, ElementOut, ElementUpdate, ElementUploadOut, UserInfo
+from app.schemas import (
+    ElementCreate,
+    ElementOut,
+    ElementUpdate,
+    ElementUploadOut,
+    UserInfo,
+)
 from app.storage import (
     get_nas_element_image_path,
     get_nas_element_image_variant_path,

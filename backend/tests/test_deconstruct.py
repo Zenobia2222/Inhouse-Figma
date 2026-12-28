@@ -568,8 +568,7 @@ async def test_f25_deconstruct_extract_auto_match_and_hallucination_filter():
 async def test_shared_canvas_instances_reach_runner_and_retry():
     """One file used as two textures and an editable control at three different positions."""
     import asyncio
-    from app.runners.static_batch import _inputs
-    from app.runners.base import SafeWorkspaceTools
+    from app.harness import build_generation_prompt
 
     client = await _login_client("zhangsan")
     try:
@@ -631,11 +630,10 @@ async def test_shared_canvas_instances_reach_runner_and_retry():
                     assert item["source_bbox_rel"] == original["bbox_rel"]
                     assert item["bbox_rel"] == pytest.approx(dict(x_pct=left / 19.2, y_pct=25, w_pct=160 / 19.2, h_pct=20))
             ctx = seen[-1]
-            blocks, aliases, _ = _inputs(ctx, "render", SafeWorkspaceTools(ctx.project_dir))
-            assert len(aliases) == 1
-            instructions = blocks[-1]["text"]
-            for coords in ("240, 300, 160, 240", "720, 300, 160, 240", "1200, 300, 160, 240"):
-                assert coords in instructions
+            instructions = build_generation_prompt(ctx)
+            assert len({item["image_hash"] for item in mounted}) == 1
+            for left in (240, 720, 1200):
+                assert f"x={left}px, y=300px, w=160px, h=240px" in instructions
             excluded = await finish(await client.post(
                 f"/api/runs/{first['id']}/retry", json={"exclude_element_ids": [eid]},
             ))

@@ -4,6 +4,7 @@
 !.env.example
 !.env.*.example
 backend/.env
+deploy/.env.langfuse
 
 # Local runtime storage & SQLite DB
 backend/local_ssd_data/
@@ -40,6 +41,9 @@ assets/local_assets/*
 docs/*
 !docs/MODERNIZATION_PLAN.md
 !docs/ARCHITECTURE.md
+!docs/CODING_STANDARDS.md
+!docs/CODEX_HARNESS_PROPOSAL.md
+!docs/CODEX_HARNESS_MILESTONES.md
 
 # Runtime logs (including daily rotated & error logs)
 *.log

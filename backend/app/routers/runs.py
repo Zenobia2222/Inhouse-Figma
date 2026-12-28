@@ -1,3 +1,5 @@
+"""Start, inspect, and stream generation runs."""
+
 from __future__ import annotations
 
 import json

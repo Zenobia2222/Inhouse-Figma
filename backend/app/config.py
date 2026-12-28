@@ -3,13 +3,14 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Literal, Optional
-from pydantic import Field, PositiveInt
-from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from pydantic import Field, PositiveInt, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = BASE_DIR.parent
 MAX_RUN_TIMEOUT_SECONDS = 3600
+DEFAULT_CODEX_MODEL = "uih-oa-6.3"
 
 
 def _resolve_env_file() -> str:
@@ -34,6 +35,14 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8000
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000"
+
+    # Optional harness telemetry
+    langfuse_enabled: bool = False
+    langfuse_host: str = ""
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_queue_maxsize: int = Field(default=1024, ge=16, le=65536)
+    langfuse_flush_timeout_seconds: float = Field(default=2.0, ge=0.1, le=30.0)
 
     # Security & JWT
     jwt_secret: str = "ai-proto-workbench-internal-secret-key-change-in-prod-2026"
@@ -73,19 +82,19 @@ class Settings(BaseSettings):
     cc_home_root: str = str((BASE_DIR / "local_ssd_data" / "cc_home").resolve())
     plugins_dir: str = str((BASE_DIR.parent / "plugins").resolve())
 
-    # Claude Code + Claude Sonnet / Codex CLI auto-routing (configured via root .env)
-    protoforge_runner_engine: Literal["auto", "cc_cli", "codex_cli"] = Field(
-        default="auto",
+    # Codex CLI (configured via root .env)
+    protoforge_runner_engine: Literal["auto", "codex_cli"] = Field(
+        default="codex_cli",
         validation_alias="PROTOFORGE_RUNNER_ENGINE",
     )
     codex_model_id: str = Field(
-        default="uih-oa-6.3",
+        default=DEFAULT_CODEX_MODEL,
         validation_alias="CODEX_MODEL_ID",
     )
     llm_gateway_base_url: str = "http://localhost:3000/v1"
     llm_api_key: str = ""
-    llm_default_engine: Literal["cc_cli"] = "cc_cli"
-    locked_model_id: str = "claude-sonnet-4-6"
+    llm_default_engine: Literal["codex_cli"] = "codex_cli"
+    locked_model_id: str = ""
     deconstruct_model_id: str = ""
     deconstruct_api_key: str = ""
     agent_allowed_tools: str = "Read,Write,Edit,Glob,Grep"
@@ -118,6 +127,20 @@ class Settings(BaseSettings):
 
     # Optional built frontend dist directory for single-package serving
     frontend_dist_dir: str = str((BASE_DIR.parent / "frontend" / "dist").resolve())
+
+    @field_validator("protoforge_runner_engine", "llm_default_engine", mode="before")
+    @classmethod
+    def normalize_legacy_engine(cls, value: str) -> str:
+        if value in ("cc_cli", "direct_anthropic", "static_batch", "cc_required"):
+            return "codex_cli"
+        return value
+
+    @model_validator(mode="after")
+    def resolve_model_defaults(self) -> Settings:
+        self.codex_model_id = self.codex_model_id.strip() or DEFAULT_CODEX_MODEL
+        # SFS and deconstruction still consume the legacy field.
+        self.locked_model_id = self.locked_model_id.strip() or self.codex_model_id
+        return self
 
     @property
     def cors_origin_list(self) -> list[str]:

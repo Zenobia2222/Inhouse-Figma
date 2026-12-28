@@ -111,6 +111,40 @@ def page_version_write_lock(page_id: str) -> asyncio.Lock:
     return _locks.setdefault(page_id, asyncio.Lock())
 
 
+async def _latest_version_number(db: AsyncSession, project_id: str, page_id: str | None) -> int:
+    """Include deleted versions so their numbers remain reserved."""
+    scope = (
+        ProjectVersion.page_id == page_id
+        if page_id
+        else ProjectVersion.project_id == project_id
+    )
+    result = await db.execute(select(func.max(ProjectVersion.version_num)).where(scope))
+    return result.scalar_one() or 0
+
+
+async def require_redesign_v1(db: AsyncSession, project_id: str, page_id: str | None) -> ProjectVersion:
+    """Lock the live V1 only if no later version has ever been created."""
+    if await _latest_version_number(db, project_id, page_id) == 1:
+        result = await db.execute(
+            select(ProjectVersion)
+            .where(
+                ProjectVersion.page_id == page_id,
+                ProjectVersion.project_id == project_id,
+                ProjectVersion.version_num == 1,
+                ProjectVersion.is_deleted.is_(False),
+            )
+            .execution_options(populate_existing=True)
+            .with_for_update()
+        )
+        row = result.scalar_one_or_none()
+        if row is not None:
+            return row
+    raise HTTPException(
+        status_code=409,
+        detail="从零重构仅在页面只有有效 V1 时可用；生成 V2 或更高版本后将无法再次启动。",
+    )
+
+
 async def _reserve_version(
     db: AsyncSession, project_id: str, page_id: str | None, redesign: bool
 ) -> tuple[ProjectVersion, ProjectPage | None]:
@@ -127,28 +161,10 @@ async def _reserve_version(
         page = result.scalar_one_or_none()
         if page is None:
             raise HTTPException(status_code=404, detail="页面不存在")
-    scope = (
-        ProjectVersion.page_id == page_id
-        if page_id
-        else ProjectVersion.project_id == project_id
-    )
-    result = await db.execute(select(func.max(ProjectVersion.version_num)).where(scope))
-    latest = result.scalar_one() or 0
     if redesign:
-        if latest != 1:
-            raise ValueError("redesign requires a single V1")
-        result = await db.execute(
-            select(ProjectVersion)
-            .where(
-                ProjectVersion.page_id == page_id,
-                ProjectVersion.project_id == project_id,
-                ProjectVersion.version_num == 1,
-            )
-            .execution_options(populate_existing=True)
-            .with_for_update()
-        )
-        row = result.scalar_one()
+        row = await require_redesign_v1(db, project_id, page_id)
     else:
+        latest = await _latest_version_number(db, project_id, page_id)
         row = ProjectVersion(
             project_id=project_id, page_id=page_id, version_num=latest + 1, nas_path=""
         )

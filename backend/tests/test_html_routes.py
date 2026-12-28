@@ -542,3 +542,28 @@ async def test_other_user_cannot_upload_into_project() -> None:
         assert resp.status_code == 404
     finally:
         await other.aclose()
+
+
+@pytest.mark.asyncio
+async def test_deleted_workbench_version_is_hidden():
+    await init_db()
+    client = await _client()
+    try:
+        await _login(client)
+        project = (await client.post("/api/projects", json={"name": "Deleted HTML"})).json()
+        screen = next(pg for pg in project["pages"] if pg["page_type"] == "screen")
+        page = f"/api/pages/{screen['id']}"
+        result = await client.post(
+            f"{page}/html-versions/upload", files={"files": ("index.html", b"<p>demo</p>")}
+        )
+        assert result.status_code == 201, result.text
+        urls = [
+            f"{scope}/html-versions/1/{path}"
+            for scope in (page, f"/api/projects/{project['id']}")
+            for path in ("manifest", "files/index.html")
+        ]
+        assert [(await client.get(url)).status_code for url in urls] == [200] * len(urls)
+        assert (await client.delete(f"{page}/versions/1")).status_code == 200
+        assert [(await client.get(url)).status_code for url in urls] == [404] * len(urls)
+    finally:
+        await client.aclose()

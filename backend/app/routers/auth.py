@@ -1,3 +1,5 @@
+"""Handle user authentication and session requests."""
+
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Response
@@ -10,6 +12,7 @@ from app.auth import (
     get_current_user,
     set_session_cookie,
 )
+from app.config import settings
 from app.database import get_db
 from app.harness import clean_gateway_url, parse_harness, resolve_deconstruct
 from app.llm_probe import list_gateway_models, ping_model
@@ -53,15 +56,24 @@ async def probe_user_models(
     row = await db.get(UserSetting, user.ldap_username)
     harness = parse_harness(row.harness_json if row else None)
     main_key = decrypt_main_key(row)
-    if body.target == "deconstruct":
-        _, key, gateway = resolve_deconstruct(row, harness, main_key)
-    else:
-        key, gateway = main_key, resolve_gateway(row)
-    if body.api_key and body.api_key.strip():
-        key = body.api_key.strip()
     try:
-        if body.gateway_base_url and body.gateway_base_url.strip():
-            gateway = clean_gateway_url(body.gateway_base_url)
+        gateway_override = (
+            clean_gateway_url(body.gateway_base_url)
+            if body.gateway_base_url and body.gateway_base_url.strip()
+            else ""
+        )
+        if body.target == "deconstruct":
+            _, key, gateway = resolve_deconstruct(
+                row, harness, main_key, gateway_override=gateway_override
+            )
+        else:
+            trusted_gateway = clean_gateway_url(settings.llm_gateway_base_url)
+            gateway = gateway_override or clean_gateway_url(resolve_gateway(row))
+            key = main_key
+            if not (row and row.api_key_encrypted) and gateway != trusted_gateway:
+                key = ""
+        if body.api_key and body.api_key.strip():
+            key = body.api_key.strip()
         if not key:
             return ModelProbeOut(ok=False, message="尚未配置 API Key，请先输入或保存")
         if body.model and body.model.strip():

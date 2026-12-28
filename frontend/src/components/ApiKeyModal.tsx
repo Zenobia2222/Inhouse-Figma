@@ -115,6 +115,15 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
   const [successMsg, setSuccessMsg] = useState('')
 
   const defaults = status?.harness_defaults || FALLBACK_HARNESS
+  const isCodexEngine = !status?.engine_type || status.engine_type === 'codex_cli'
+  const effectiveModel = status?.effective_settings?.effective_model || status?.locked_model || ''
+  const defaultModel = status?.effective_settings?.default_model || status?.locked_model || ''
+  const effectiveDcModel =
+    status?.effective_settings?.effective_deconstruct_model ||
+    status?.deconstruct_model ||
+    effectiveModel
+  const defaultDcModel =
+    status?.effective_settings?.default_deconstruct_model || effectiveDcModel
 
   useEffect(() => {
     if (open) {
@@ -123,8 +132,8 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
       setDcKeyInput('')
       setMgTokenInput('')
       setGatewayInput(status?.gateway_base_url || '')
-      setGenModel(status?.preferred_model || status?.locked_model || '')
-      setDcModel(status?.deconstruct_model || '')
+      setGenModel(status?.effective_settings?.explicit_model ?? status?.preferred_model ?? '')
+      setDcModel(status?.effective_settings?.explicit_deconstruct_model ?? '')
       setH({ ...FALLBACK_HARNESS, ...(status?.harness || {}) })
       setGenModels([])
       setDcModels([])
@@ -162,7 +171,10 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
   const runProbe = async (target: ProbeTarget, mode: 'list' | 'test') => {
     const key = target === 'generation' ? apiKeyInput.trim() : dcKeyInput.trim() || undefined
     const gw = target === 'generation' ? gatewayInput.trim() : h.dc_gateway_base_url.trim() || gatewayInput.trim()
-    const model = target === 'generation' ? genModel.trim() : dcModel.trim()
+    const model =
+      target === 'generation'
+        ? genModel.trim() || effectiveModel
+        : dcModel.trim() || effectiveDcModel
     if (mode === 'test' && !model) {
       const msg: ModelProbeOut = { ok: false, models: [], latency_ms: 0, protocol: '', message: '请先填写模型名' }
       target === 'generation' ? setGenProbeMsg(msg) : setDcProbeMsg(msg)
@@ -229,8 +241,14 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
       setDcKeyInput('')
       setMgTokenInput('')
       setH({ ...FALLBACK_HARNESS, ...(updated.harness || {}) })
+      const savedEffectiveModel =
+        updated.effective_settings?.effective_model || updated.locked_model
+      const savedEffectiveDcModel =
+        updated.effective_settings?.effective_deconstruct_model ||
+        updated.deconstruct_model ||
+        savedEffectiveModel
       setSuccessMsg(
-        `已保存 · 网关=${updated.effective_gateway_base_url} · 生成模型=${updated.locked_model} · 拆图元=${updated.deconstruct_model} · MasterGo=${updated.mastergo_token_configured ? '已配置' : '未配置'}`,
+        `已保存 · 网关=${updated.effective_gateway_base_url} · 生成模型=${savedEffectiveModel} · 拆图元=${savedEffectiveDcModel} · MasterGo=${updated.mastergo_token_configured ? '已配置' : '未配置'}`,
       )
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败，请重试')
@@ -332,7 +350,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
         {probeBusy === `${target}-test` ? <Loader2 className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
         测试连通
       </button>
-      <p className="w-full text-[10px]" style={muted}>协议选择仅用于连通测试。{target === 'generation' ? '原型生成和交互需求导出' : '拆图元识别'}仍需网关支持 Anthropic /v1/messages。</p>
+      <p className="w-full text-[10px]" style={muted}>协议选择仅用于连通测试。当前原型生成、SFS 与异步拆图元统一走 Codex CLI（OpenAI Responses API），轻量直调兼容 OpenAI / Anthropic 协议。</p>
     </div>
   )
 
@@ -433,7 +451,9 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
                 <section className="pf-card p-3.5 space-y-3">
                   <div className="text-xs font-semibold flex items-center gap-1.5" style={{ color: 'var(--pf-text)' }}>
                     <Cpu className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-                    ① 原型生成（Claude Code CLI · Anthropic /v1/messages）
+                    {isCodexEngine
+                      ? '① 原型生成（Codex CLI · OpenAI Responses API）'
+                      : '① 原型生成（Claude Code CLI · Anthropic /v1/messages）'}
                   </div>
                   <FieldBox title={status?.configured ? 'API Key（留空保持不变）' : 'API Key'}>
                     <input
@@ -456,12 +476,15 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
                       className="pf-input w-full px-3 py-2 text-xs font-mono"
                     />
                   </FieldBox>
-                  <FieldBox title="生成模型" hint="可手输任意模型名，或点击「获取网关模型列表」从你的网关实时拉取后选择。">
+                  <FieldBox
+                    title="生成模型（留空使用系统默认）"
+                    hint={`系统默认：${defaultModel || '—'} · 当前生效：${effectiveModel || '—'}。留空时不覆写个人偏好。`}
+                  >
                     <input
                       list="pf-gen-models"
                       value={genModel}
                       onChange={(e) => setGenModel(e.target.value)}
-                      placeholder="如 deepseek-flash / claude-sonnet-4-6 / glm-5.4"
+                      placeholder={defaultModel ? `留空默认使用 ${defaultModel}` : '留空使用系统默认模型'}
                       className="pf-input w-full px-3 py-2 text-xs font-mono"
                     />
                     <datalist id="pf-gen-models">
@@ -494,7 +517,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
                 <section className="pf-card p-3.5 space-y-3">
                   <div className="text-xs font-semibold flex items-center gap-1.5" style={{ color: 'var(--pf-text)' }}>
                     <Cpu className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />
-                    ② 拆图元视觉识别（直连网关，不经过 CLI）
+                    ② 拆图元识别（Codex CLI 异步拆解 · 可独立配置模型/网关）
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <FieldBox
@@ -532,12 +555,19 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
                       />
                     </FieldBox>
                   </div>
-                  <FieldBox title="拆图元视觉模型" hint="需支持图片输入（Vision）。">
+                  <FieldBox
+                    title="拆图元视觉模型"
+                    hint={`需支持图片输入（Vision）。留空自动使用系统默认（${defaultDcModel || '跟随主模型'}）。`}
+                  >
                     <input
                       list="pf-dc-models"
                       value={dcModel}
                       onChange={(e) => setDcModel(e.target.value)}
-                      placeholder="如 gpt-6-astra / glm-5.4 / claude-sonnet-4-6"
+                      placeholder={
+                        defaultDcModel
+                          ? `留空使用系统默认：${defaultDcModel}`
+                          : '如 gpt-5.4 / glm-5.4'
+                      }
                       className="pf-input w-full px-3 py-2 text-xs font-mono"
                     />
                     <datalist id="pf-dc-models">
@@ -622,7 +652,7 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
             {/* ===== Tab 2: generation harness ===== */}
             {tab === 'gen' && (
               <section className="space-y-4">
-                {status?.engine_type === 'codex_cli' && (
+                {isCodexEngine && (
                   <div
                     className="flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs leading-relaxed"
                     style={{
@@ -633,23 +663,15 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
                   >
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span>
-                      当前后端运行在 Codex CLI 零 Harness 冻结模式，本页 Claude Code 原型生成 Harness 参数暂不生效；提示词规则请在「提示词配置中心」查看只读冻结版本。
+                      当前后端运行在统一 Codex CLI Harness 模式，仅展示生效中的超时、布局与 V0 视觉精修参数；旧版 Claude 专属参数已隐藏并保持向后兼容，冻结提示词契约请在「提示词配置中心」查看。
                     </span>
                   </div>
                 )}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <FieldBox title="单步最大输出 tokens" hint="写入 CLAUDE_CODE_MAX_OUTPUT_TOKENS（上限 128000，受模型/网关硬顶限制）">
-                    <NumInput value={h.gen_max_output_tokens} min={1024} max={128000} onChange={(n) => setHK('gen_max_output_tokens', n)} />
-                  </FieldBox>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <FieldBox title="单轮硬超时（秒）" hint="上限 3600 秒，超时终止并回滚到上一版">
                     <NumInput value={h.gen_timeout_seconds} min={30} max={3600} onChange={(n) => setHK('gen_timeout_seconds', n)} />
                   </FieldBox>
-                  <FieldBox title="思考预算 tokens" hint="0=不设置；>0 写入 MAX_THINKING_TOKENS">
-                    <NumInput value={h.gen_thinking_tokens} min={0} max={64000} step={1024} onChange={(n) => setHK('gen_thinking_tokens', n)} />
-                  </FieldBox>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <FieldBox title="文件产出方式" hint="4 文件拆写可防单次输出截断；单文件适合小页面">
                     <select
                       value={h.gen_file_layout}
@@ -659,14 +681,6 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
                       <option value="four_files">4 文件拆写（styles/data/app/index）</option>
                       <option value="single_file">单个自包含 index.html</option>
                     </select>
-                  </FieldBox>
-                  <FieldBox title="后台小模型（可选）" hint="Claude Code 的后台 small-fast 模型；留空=与生成模型相同（非 Anthropic 网关建议留空）">
-                    <input
-                      value={h.gen_small_model}
-                      onChange={(e) => setHK('gen_small_model', e.target.value)}
-                      className="pf-input w-full px-3 py-2 text-xs font-mono"
-                      placeholder="留空即可"
-                    />
                   </FieldBox>
                 </div>
 
@@ -697,23 +711,44 @@ export const ApiKeyModal: React.FC<Props> = ({ open, status, focusSection, onClo
                   </FieldBox>
                 </div>
 
-                <Toggle
-                  checked={h.gen_early_stop}
-                  onChange={(v) => setHK('gen_early_stop', v)}
-                  text="落盘即结束（防循环微调）"
-                  hint="开启：写完文件立刻收尾；关闭：允许模型自检一次后再结束（更慢但可能更精致）"
-                />
+                {!isCodexEngine && (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <FieldBox title="单步最大输出 tokens" hint="上限 128000，受模型/网关硬顶限制">
+                        <NumInput value={h.gen_max_output_tokens} min={1024} max={128000} onChange={(n) => setHK('gen_max_output_tokens', n)} />
+                      </FieldBox>
+                      <FieldBox title="思考预算 tokens" hint="0=不设置；>0 写入思考预算">
+                        <NumInput value={h.gen_thinking_tokens} min={0} max={64000} step={1024} onChange={(n) => setHK('gen_thinking_tokens', n)} />
+                      </FieldBox>
+                      <FieldBox title="后台小模型（可选）" hint="留空=与生成模型相同">
+                        <input
+                          value={h.gen_small_model}
+                          onChange={(e) => setHK('gen_small_model', e.target.value)}
+                          className="pf-input w-full px-3 py-2 text-xs font-mono"
+                          placeholder="留空即可"
+                        />
+                      </FieldBox>
+                    </div>
 
-                <FieldBox title="Claude Code 工具白名单（Bash / 联网工具不可选）">
-                  <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-                    {CC_TOOLS.map((t) => (
-                      <label key={t} className="flex items-center gap-1.5 text-xs cursor-pointer" style={label}>
-                        <input type="checkbox" checked={toolSet.has(t)} onChange={() => toggleTool(t)} />
-                        <span className="font-mono">{t}</span>
-                      </label>
-                    ))}
-                  </div>
-                </FieldBox>
+                    <Toggle
+                      checked={h.gen_early_stop}
+                      onChange={(v) => setHK('gen_early_stop', v)}
+                      text="落盘即结束（防循环微调）"
+                      hint="开启：写完文件立刻收尾；关闭：允许模型自检一次后再结束（更慢但可能更精致）"
+                    />
+
+                    <FieldBox title="工具白名单（Bash / 联网工具不可选）">
+                      <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                        {CC_TOOLS.map((t) => (
+                          <label key={t} className="flex items-center gap-1.5 text-xs cursor-pointer" style={label}>
+                            <input type="checkbox" checked={toolSet.has(t)} onChange={() => toggleTool(t)} />
+                            <span className="font-mono">{t}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </FieldBox>
+                  </>
+                )}
               </section>
             )}
 

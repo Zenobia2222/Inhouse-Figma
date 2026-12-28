@@ -3,8 +3,10 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from typing import Literal, Optional
+
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.harness.settings import EffectiveSettings, HarnessCapabilities
 
 MAX_IMPORT_HTML_CHARS = 10 * 1024 * 1024
 
@@ -122,6 +124,10 @@ class SetBaselineRequest(BaseModel):
 
 # --- User BYOK & Runtime Config (US-11) ---
 class UserApiKeyOut(BaseModel):
+    effective_settings: Optional[EffectiveSettings] = None
+    capabilities: Optional[HarnessCapabilities] = None
+    runner_engine: Optional[str] = None
+    codex_frozen_prompt_contract: Optional[str] = None
     configured: bool
     masked_key: Optional[str] = None
     locked_model: str
@@ -174,6 +180,8 @@ class ModelProbeOut(BaseModel):
 
 
 class RuntimeConfigOut(BaseModel):
+    codex_cli_available: bool = False
+    chromium_available: bool = False
     engine_type: str
     locked_model: str
     task_timeout_sec: int
@@ -205,6 +213,8 @@ class UserOpsStat(BaseModel):
 
 
 class OpsMetricsOut(BaseModel):
+    codex_cli_available: bool = False
+    chromium_available: bool = False
     active_slots: int
     max_concurrent_runs: int
     total_projects: int
@@ -339,6 +349,26 @@ class DeconstructExtractOut(BaseModel):
     latency_ms: int
     repaired: bool = False
     warnings: list[str] = Field(default_factory=list)
+
+
+class DeconstructJobCreate(DeconstructExtractRequest):
+    pass
+
+
+class DeconstructJobOut(BaseModel):
+    id: str
+    project_id: str
+    owner_ldap: str
+    source_hash: str
+    status: Literal["running", "success", "failed", "cancelled"]
+    model: str
+    last_seq: int
+    result: Optional[DeconstructExtractOut] = None
+    error_code: Optional[str]
+    error_message: Optional[str]
+    created_at: datetime
+    started_at: datetime
+    finished_at: Optional[datetime]
 
 
 class DeconstructCropItemIn(BaseModel):

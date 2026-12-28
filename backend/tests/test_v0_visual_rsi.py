@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw
 
 from app.harness import parse_harness
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
-from app.runners.cc_cli import _build_cc_prompt, _is_v0_static_reconstruction
+from app.harness import build_generation_prompt, is_v0_static_reconstruction
 from app.visual_rsi import (
     PixelFidelityResult,
     RenderAuditResult,
@@ -42,8 +42,8 @@ def test_mastergo_reference_is_not_a_png_reconstruction(tmp_path: Path):
         prompt="还原画板", session_id=None, baseline_version=0, pending_revert_note=None,
         mastergo_bundle_id="bundle", elements_manifest={"reference_image_path": ".context/elements/reference_design.png"},
     )
-    assert not _is_v0_static_reconstruction(context)
-    prompt = _build_cc_prompt(context)
+    assert not is_v0_static_reconstruction(context)
+    prompt = build_generation_prompt(context)
     assert ".context/mastergo/index.json" in prompt
     assert "V0 静态" not in prompt
 
@@ -108,8 +108,8 @@ def test_v0_static_prompt_track_covers_create_and_redesign(tmp_path: Path):
             viewport_width=1920,
             viewport_height=1200,
         )
-        assert _is_v0_static_reconstruction(ctx) is True
-        prompt = _build_cc_prompt(ctx)
+        assert is_v0_static_reconstruction(ctx) is True
+        prompt = build_generation_prompt(ctx)
         assert "【本轮模式：重新设计】" not in prompt
         assert "【本轮模式：V0 静态 1:1 高保真视觉还原】" in prompt
         assert "1920×1200" in prompt
@@ -133,9 +133,9 @@ def test_v0_static_prompt_track_covers_create_and_redesign(tmp_path: Path):
         viewport_width=1920,
         viewport_height=1200,
     )
-    assert _is_v0_static_reconstruction(ctx_rev) is False
+    assert is_v0_static_reconstruction(ctx_rev) is False
 
-    # prompt_override short-circuits _build_cc_prompt
+    # prompt_override short-circuits build_generation_prompt
     ctx_ov = AgentRunContext(
         run_id="run_ov",
         project_id="prj_test",
@@ -147,7 +147,7 @@ def test_v0_static_prompt_track_covers_create_and_redesign(tmp_path: Path):
         pending_revert_note=None,
         prompt_override="CUSTOM_REFINE_PROMPT",
     )
-    assert _build_cc_prompt(ctx_ov) == "CUSTOM_REFINE_PROMPT"
+    assert build_generation_prompt(ctx_ov) == "CUSTOM_REFINE_PROMPT"
 
 
 def test_rich_design_spec_and_pixel_fidelity(tmp_path: Path):
@@ -548,7 +548,7 @@ def test_run_manager_v0_rsi_y_best_rollback_and_session_hygiene(tmp_path: Path, 
     calls: list[dict] = []
 
     class TwoRoundFakeRunner(BaseAgentRunner):
-        engine_name = "cc_cli"
+        engine_name = "codex_cli"
 
         async def run(self, ctx: AgentRunContext, emit: TraceCallback) -> str:
             assert (ctx.viewport_width, ctx.viewport_height) == (1920, 1200)

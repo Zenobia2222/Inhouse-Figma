@@ -78,6 +78,7 @@ async def _owned_version(
 ) -> HtmlVersion:
     version = await db.scalar(select(ProjectVersion).where(
         ProjectVersion.page_id == page.id, ProjectVersion.version_num == version_num,
+        ProjectVersion.is_deleted.is_(False),
     ))
     if version:
         try:

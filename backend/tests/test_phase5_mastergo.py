@@ -53,7 +53,7 @@ from app.mastergo_pipeline import (
 from app.mastergo_preflight import run_mastergo_preflight
 from app.models import MasterGoBundle, ProjectPage, UserSetting, utcnow
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
-from app.runners.cc_cli import _build_cc_prompt
+from app.harness import build_generation_prompt
 from app.storage import (
     atomic_write_bytes,
     get_nas_deconstruct_asset_path,
@@ -336,9 +336,9 @@ def test_mastergo_preflight_hard_gates(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 5. .context/mastergo/ per-run wipe & cc_cli explicit binding
+# 5. .context/mastergo/ per-run wipe & harness explicit binding
 # ---------------------------------------------------------------------------
-def test_context_mastergo_wiped_every_run_and_cc_cli_explicit_only(tmp_path: Path) -> None:
+def test_context_mastergo_wiped_every_run_and_harness_explicit_only(tmp_path: Path) -> None:
     workdir = get_project_workdir("zhangsan", "prj_ctx_wipe", page_id="pag_ctx_1")
     stale_mg = workdir / ".context" / "mastergo"
     stale_mg.mkdir(parents=True, exist_ok=True)
@@ -348,19 +348,19 @@ def test_context_mastergo_wiped_every_run_and_cc_cli_explicit_only(tmp_path: Pat
     prepare_run_element_snapshot("zhangsan", "prj_ctx_wipe", "run_plain", [], page_id="pag_ctx_1")
     assert not stale_mg.exists()
 
-    # cc_cli only injects MasterGo V1 instruction when ctx.mastergo_bundle_id is explicitly set
+    # harness only injects MasterGo V1 instruction when ctx.mastergo_bundle_id is explicitly set
     ctx_plain = AgentRunContext(
         run_id="r1", project_id="p1", user_ldap="zhangsan", project_dir=tmp_path,
         prompt="做一个登录页", session_id=None, baseline_version=0, pending_revert_note=None,
     )
-    assert "MasterGo 离线设计快照" not in _build_cc_prompt(ctx_plain)
+    assert "MasterGo 离线设计快照" not in build_generation_prompt(ctx_plain)
 
     ctx_mg = AgentRunContext(
         run_id="r2", project_id="p1", user_ldap="zhangsan", project_dir=tmp_path,
         prompt="1:1 生成 V1", session_id=None, baseline_version=0, pending_revert_note=None,
         mastergo_bundle_id="mgb_test_123",
     )
-    prompt_mg = _build_cc_prompt(ctx_mg)
+    prompt_mg = build_generation_prompt(ctx_mg)
     assert "MasterGo 离线设计快照一次性 V1 编译指令" in prompt_mg
     assert "Prompt Injection" in prompt_mg
 
@@ -772,13 +772,13 @@ async def test_hidden_layers_filtered_asset_dims_populated_and_section_chunks_ge
             all_chunk_indices.append(entry["section_index"])
     assert all_chunk_indices == [0, 1]
 
-    # 4) cc_cli V1 prompt includes full-chunk read, asset binding, dark text color & overflow rules
+    # 4) harness V1 prompt includes full-chunk read, asset binding, dark text color & overflow rules
     ctx_mg = AgentRunContext(
         run_id="r_live", project_id="p1", user_ldap="zhangsan", project_dir=tmp_path,
         prompt="1:1 还原", session_id=None, baseline_version=0, pending_revert_note=None,
         mastergo_bundle_id="mgb_live_fix_1",
     )
-    prompt_mg = _build_cc_prompt(ctx_mg)
+    prompt_mg = build_generation_prompt(ctx_mg)
     assert "section_chunks" in prompt_mg
     assert "严禁跳过任何分区" in prompt_mg
     assert "严禁跨分区互换" in prompt_mg

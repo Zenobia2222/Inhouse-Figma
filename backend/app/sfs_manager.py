@@ -4,27 +4,48 @@ import asyncio
 import json
 import logging
 import re
+import sys
+import time
+from contextlib import suppress
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import AsyncIterator, Optional
 
 from fastapi import HTTPException, status
 from sqlalchemy import select, update
-from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.config import settings
 from app.crypto import decrypt_api_key
 from app.database import async_session_factory
-from app.harness import parse_harness
+from app.harness import UsageStats, parse_harness, telemetry
 from app.interaction_doc import interaction_prompt, render_interactions
-from app.models import ProjectPage, ProjectVersion, Run, SfsRun, SfsRunEvent, UserSetting, utcnow
+from app.models import (
+    ProjectPage,
+    ProjectVersion,
+    Run,
+    SfsRun,
+    SfsRunEvent,
+    UserSetting,
+    utcnow,
+)
 from app.runners import AgentRunContext, get_agent_runner
 from app.runners.base import CardStatus, CardType
 from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
-from app.services.version_write_service import page_version_write_lock, project_rw_lock, require_live_project
-from app.storage import atomic_write_text, get_nas_version_html_path, get_project_sfs_dir, get_user_sfs_skill_path
+from app.services.version_write_service import (
+    page_version_write_lock,
+    project_rw_lock,
+    require_live_project,
+)
+from app.storage import (
+    atomic_write_text,
+    get_nas_version_html_path,
+    get_project_sfs_dir,
+    get_user_sfs_skill_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +153,33 @@ _SAFE_EXTENSIONS = {".html", ".htm", ".css", ".js", ".mjs", ".json", ".svg", ".p
 _MAX_FILE_SIZE = 4 * 1024 * 1024
 _MAX_TOTAL_SIZE = 20 * 1024 * 1024
 _MAX_FILES = 200
+
+
+_FACT_TIMEOUT_SECONDS = 30
+_INPUT_POLICY = (
+    "宿主已生成 static-facts.json，静态事实已就绪。此规则优先于 Skill 和补充说明。"
+    "禁止再次运行相对路径脚本或提取脚本，禁止执行上传的 HTML/JS，仅允许静态读取分析。"
+)
+
+
+async def _extract_facts(input_root: Path, facts_path: Path) -> dict:
+    script = _SKILLS_ROOT / "reverse-sfs-zh" / "scripts" / "extract_html_facts.py"
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", str(script), str(input_root), "--output", str(facts_path),
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        _, stderr = await asyncio.wait_for(proc.communicate(), _FACT_TIMEOUT_SECONDS)
+    except (TimeoutError, asyncio.CancelledError) as exc:
+        with suppress(ProcessLookupError):
+            proc.kill()
+        await proc.wait()
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        raise RuntimeError(f"页面事实提取超时（{_FACT_TIMEOUT_SECONDS} 秒），已终止提取脚本") from exc
+    if proc.returncode != 0:
+        raise RuntimeError(f"事实提取失败：{stderr.decode('utf-8', errors='replace')[:500]}")
+    return json.loads(facts_path.read_text(encoding="utf-8"))
 
 
 class SfsEventBus:
@@ -329,21 +377,15 @@ class SfsManager:
             selected_version = page.current_version if source == "latest" else version_num
             if not selected_version:
                 raise HTTPException(status_code=400, detail="请先选择当前页面的有效版本")
-            stored_path = await db.scalar(select(ProjectVersion.nas_path).where(
+            version_path = select(ProjectVersion.nas_path).where(
                 ProjectVersion.project_id == project_id,
                 ProjectVersion.page_id == page.id,
                 ProjectVersion.version_num == selected_version,
-            ))
+                ProjectVersion.is_deleted.is_(False),
+            )
+            stored_path = await db.scalar(version_path)
             if not stored_path:
                 raise HTTPException(status_code=404, detail="当前页面中不存在指定版本")
-            try:
-                html_path = get_nas_version_html_path(
-                    user_ldap, project_id, selected_version, page_id=page.id, nas_path=stored_path
-                )
-            except FileNotFoundError:
-                raise HTTPException(status_code=404, detail="当前页面版本的 HTML 产物不存在")
-            if not html_path.is_file():
-                raise HTTPException(status_code=404, detail="当前页面版本的 HTML 产物不存在")
         elif not files:
             raise HTTPException(status_code=400, detail="请上传 HTML 文件或文件夹")
         setting = await db.get(UserSetting, user_ldap)
@@ -362,6 +404,18 @@ class SfsManager:
                 ProjectPage.id == page.id, ProjectPage.project_id == project_id
             )):
                 raise HTTPException(status_code=404, detail="页面不存在")
+            if selected_version:
+                stored_path = await db.scalar(version_path)
+                if not stored_path:
+                    raise HTTPException(status_code=404, detail="当前页面中不存在指定版本")
+                try:
+                    html_path = get_nas_version_html_path(
+                        user_ldap, project_id, selected_version, page_id=page.id, nas_path=stored_path
+                    )
+                except FileNotFoundError as exc:
+                    raise HTTPException(status_code=404, detail="当前页面版本的 HTML 产物不存在") from exc
+                if not html_path.is_file():
+                    raise HTTPException(status_code=404, detail="当前页面版本的 HTML 产物不存在")
             run = SfsRun(project_id=project_id, page_id=page.id, user_ldap=user_ldap, source=source, version_num=selected_version, include_session=include_session and source != "selection", instruction=instruction.strip())
             db.add(run)
             await db.commit()
@@ -426,6 +480,11 @@ class SfsManager:
         source, include_session, instruction = run.source, run.include_session, run.instruction
         self._seq[run_id] = 0
         self._locks[run_id] = asyncio.Lock()
+        started = time.monotonic()
+        model = ""
+        ctx = None
+        coverage = None
+        failure = "preparation"
         final_status = "failed"
         error = None
         markdown = None
@@ -454,13 +513,9 @@ class SfsManager:
             (root / "input-manifest.json").write_text(json.dumps(input_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
             await self._emit(run_id, "read", "success", "已建立隔离输入快照", f"{scope} · 快照共 {input_manifest['file_count']} 个文件，{input_manifest['total_bytes']} 字节")
             await self._emit(run_id, "read", "running", "正在提取页面结构和交互动作")
-            facts_path = root / "static-facts.json"
-            script = _SKILLS_ROOT / "reverse-sfs-zh" / "scripts" / "extract_html_facts.py"
-            proc = await asyncio.create_subprocess_exec("python3", "-I", str(script), str(input_root), "--output", str(facts_path), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            _, stderr = await proc.communicate()
-            if proc.returncode != 0:
-                raise RuntimeError(f"事实提取失败：{stderr.decode('utf-8', errors='replace')[:500]}")
-            facts = json.loads(facts_path.read_text(encoding="utf-8"))
+            failure = "extraction"
+            facts = await _extract_facts(input_root, root / "static-facts.json")
+            failure = "preparation"
             await self._emit(run_id, "read", "success", "页面结构提取完成", f"识别到 {len(facts.get('action_names') or [])} 个交互动作")
             session_summary = await self._session_summary(project_id, run.page_id, user_ldap) if include_session else "本次未纳入聊天 session。"
             manifest = {"source": source, "page_id": run.page_id, "version_num": run.version_num, "skill": source_skill, **input_manifest, "session_summary": session_summary}
@@ -468,10 +523,13 @@ class SfsManager:
             if is_selection:
                 prompt = interaction_prompt(root, instruction)
             else:
-                skill = _skill_path(source_skill, user_ldap).read_text(encoding="utf-8")
+                skill = read_skill_markdown(source_skill, user_ldap)
+                skill = re.sub(r"(?im)^[ \t]*allowed-tools:.*$", "", skill)
+                skill = skill.replace("运行 `scripts/extract_html_facts.py` 生成", "读取宿主已生成的")
                 if source_skill == "zh":
                     skill += "\n\n【输出模板（章节顺序、表头、列数不得改变；无内容的章节写“待确认”，不得删除）】\n" + _TEMPLATE_PATH.read_text(encoding="utf-8")
                 prompt = self._prompt(root, skill, facts, manifest, include_session, instruction, harness.sfs_extra_prompt, SFS_FROZEN_CONTRACT)
+            prompt = _INPUT_POLICY + "\n\n" + prompt
             user_home = Path(settings.cc_home_root) / user_ldap
             user_home.mkdir(parents=True, exist_ok=True)
             model = (setting.preferred_model if setting and setting.preferred_model else settings.locked_model_id).strip()
@@ -486,8 +544,10 @@ class SfsManager:
             )
             await self._emit(run_id, "read", "success", "已加载交互需求文档规则" if is_selection else f"已加载 SFS 模板 {source_skill}",
                              f"模型 {model} · 调用超时 {ctx.timeout_seconds} 秒")
-            runner = get_agent_runner("cc_cli")
+            failure = "generation"
+            runner = get_agent_runner("codex_cli")
             await asyncio.wait_for(runner.run(ctx, lambda card, state, title, detail, duration: self._emit(run_id, card, state, title, detail, duration)), timeout=ctx.timeout_seconds)
+            failure = "validation"
             await self._emit(run_id, "validate", "running", "正在整理模块和交互行为" if is_selection else "正在校验草稿章节及动作覆盖情况")
             if is_selection:
                 output = root / "interactions.json"
@@ -497,25 +557,33 @@ class SfsManager:
                 atomic_write_text(root / "交互需求文档.md", markdown)
                 detail = f"已生成 {len(markdown)} 字符 Markdown"
             else:
-                markdown, detail = self._read_sfs(root, source_skill, facts, warnings)
+                markdown, detail, coverage = self._read_sfs(root, source_skill, facts, warnings)
             await self._emit(run_id, "validate", "success", f"{document}生成完成", detail)
+            failure = "persistence"
             async with async_session_factory() as db:
                 await db.execute(update(SfsRun).where(SfsRun.id == run_id).values(facts_json=json.dumps(facts, ensure_ascii=False), manifest_json=json.dumps(manifest, ensure_ascii=False)))
                 await db.commit()
+            failure = "none"
             final_status = "success"
             logger.info("SFS run finished: run_id=%s page_id=%s status=%s", run_id, run.page_id, final_status)
         except asyncio.CancelledError:
+            failure = "cancelled"
             final_status = "cancelled"
             error = f"{document}任务已被中止"
             logger.info("SFS run cancelled: run_id=%s page_id=%s", run_id, run.page_id)
         except Exception as exc:
+            if getattr(ctx, "last_run_result", None) and not ctx.last_run_result.ok:
+                failure = ctx.last_run_result.failure_category.value
             if isinstance(exc, asyncio.TimeoutError):
+                failure = "timeout"
                 error = f"{document}模型调用超时，任务已终止，请稍后重试。"
             elif "gateway_concurrency_limit" in str(exc):
                 error = "模型网关已达到账号并发上限（HTTP 429），请等待其他任务结束后重试。"
             else:
                 error = humanize_error(exc)
-            logger.exception("SFS run failed: run_id=%s page_id=%s error=%s", run_id, run.page_id, error)
+            if api_key and error:
+                error = error.replace(api_key, "[REDACTED]")
+            logger.error("SFS run failed: run_id=%s page_id=%s error=%s", run_id, run.page_id, error)
             await self._emit(run_id, "validate", "error", f"{document}生成失败", error)
         finally:
             # Keep a strong reference and transfer ownership before cancellation can
@@ -525,9 +593,29 @@ class SfsManager:
             )
             self.tasks[run_id] = cleanup
             await asyncio.shield(cleanup)
+            duration = int((time.monotonic() - started) * 1000)
+            ok = final_status == "success"
+            result = getattr(ctx, "last_run_result", None)
+            with suppress(Exception):
+                telemetry.record_trace(
+                    run_id, name="sfs.run", task_kind="sfs", project_id=project_id,
+                    page_id=run.page_id, ok=ok, duration_ms=duration, metadata={"source": source},
+                )
+            with suppress(Exception):
+                telemetry.record_generation(
+                    run_id, name="sfs.generate", model=sanitize_text(model, 120),
+                    usage=replace(getattr(result, "usage", UsageStats()), raw_usage=None),
+                    duration_ms=getattr(result, "duration_ms", duration),
+                    ok=ok, failure_category=failure,
+                )
+            with suppress(Exception):
+                telemetry.record_score(run_id, name="ok", value=ok)
+            if coverage is not None:
+                with suppress(Exception):
+                    telemetry.record_score(run_id, name="action_coverage", value=coverage)
 
     @staticmethod
-    def _read_sfs(root: Path, source_skill: str, facts: dict, warnings: list[str]) -> tuple[str, str]:
+    def _read_sfs(root: Path, source_skill: str, facts: dict, warnings: list[str]) -> tuple[str, str, float | None]:
         output = root / "SFS-draft.md"
         if not output.exists():
             raise ValueError("模型未生成 SFS-draft.md")
@@ -549,7 +637,8 @@ class SfsManager:
         if uncovered:
             warnings.append("未覆盖动作：" + "、".join(uncovered))
             markdown += "\n\n## 待确认：未覆盖的交互动作\n\n" + "\n".join(f"- `{name}`：源码中存在该动作，草稿未描述，需人工补充或确认。" for name in uncovered) + "\n"
-        return markdown, f"已生成 {len(markdown)} 字符 Markdown，{'存在未覆盖动作' if uncovered else '动作全部覆盖'}"
+        coverage = (len(actions) - len(uncovered)) / len(actions) if actions else None
+        return markdown, f"已生成 {len(markdown)} 字符 Markdown，{'存在未覆盖动作' if uncovered else '动作全部覆盖'}", coverage
 
     @staticmethod
     async def _session_summary(project_id: str, page_id: Optional[str], user_ldap: str) -> str:

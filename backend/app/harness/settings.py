@@ -1,3 +1,5 @@
+"""Preserve legacy harness validation and describe resolved user preferences."""
+
 from __future__ import annotations
 
 import json
@@ -44,7 +46,7 @@ class HarnessSettings(BaseModel):
     gen_v0_rsi_target_score: int = Field(default=DEFAULT_FIDELITY_TARGET, ge=70, le=99)
     # Full replacement for the editable guidance-rules portion of the generation prompt
     # (anti-truncation file layout + asset-priority + viewport fidelity rules). Empty string
-    # means "use the backend default" (see `_default_gen_rules_prompt` in runners/cc_cli.py).
+    # means "use the backend default" (see `default_gen_rules_prompt` in app/harness/profiles.py).
     # The frozen security/offline contract is never derived from this field.
     gen_extra_prompt: str = Field(default="", max_length=4000)
 
@@ -103,7 +105,20 @@ def clean_gateway_url(v: Optional[str]) -> str:
     return _clean_url(v or "")
 
 
-def resolve_deconstruct(row: Optional[UserSetting], harness: HarnessSettings, main_key: str) -> tuple[str, str, str]:
+def resolve_deconstruct(
+    row: Optional[UserSetting],
+    harness: HarnessSettings,
+    main_key: str,
+    *,
+    gateway_override: Optional[str] = None,
+) -> tuple[str, str, str]:
+    trusted_gateway = clean_gateway_url(settings.llm_gateway_base_url)
+    custom_gateway = (
+        clean_gateway_url(gateway_override)
+        or harness.dc_gateway_base_url
+        or clean_gateway_url(row.gateway_base_url if row else None)
+    )
+    gateway = custom_gateway or trusted_gateway
     user_model = row.deconstruct_model if row and row.deconstruct_model else None
     model_id = (
         user_model
@@ -121,10 +136,41 @@ def resolve_deconstruct(row: Optional[UserSetting], harness: HarnessSettings, ma
     if (
         not key
         and settings.deconstruct_api_key
+        and (not custom_gateway or custom_gateway == trusted_gateway)
         and not user_model
         and settings.deconstruct_model_id
         and model_id == settings.deconstruct_model_id.strip()
     ):
         key = settings.deconstruct_api_key
-    gateway = harness.dc_gateway_base_url or clean_gateway_url(row.gateway_base_url if row else None) or settings.llm_gateway_base_url
-    return model_id, (key or main_key).strip(), gateway
+    effective_main_key = main_key
+    if (
+        not (row and row.api_key_encrypted)
+        and settings.llm_api_key
+        and main_key == settings.llm_api_key
+        and custom_gateway
+        and custom_gateway != trusted_gateway
+    ):
+        effective_main_key = ""
+    return model_id, (key or effective_main_key).strip(), gateway
+
+
+class HarnessCapabilities(BaseModel):
+    """Features the selected engine and model expose to settings clients."""
+
+    supports_vision: bool = False
+    supports_tools: bool = False
+    supports_structured_output: bool = False
+    supports_reasoning_effort: bool = False
+    supports_resume: bool = False
+
+
+class EffectiveSettings(BaseModel):
+    """Keep the stored preference separate from display and execution defaults."""
+
+    explicit_model: str | None = None
+    effective_model: str
+    default_model: str
+    explicit_deconstruct_model: str | None = None
+    effective_deconstruct_model: str | None = None
+    default_deconstruct_model: str | None = None
+    capabilities: HarnessCapabilities = Field(default_factory=HarnessCapabilities)

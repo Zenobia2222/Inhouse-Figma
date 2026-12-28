@@ -491,25 +491,31 @@ def _clear_workdir_sources(workdir: Path) -> None:
         if entry.name in (".context", ".history"):
             continue
         try:
-            if entry.is_dir():
-                shutil.rmtree(entry, ignore_errors=True)
-            else:
+            if entry.is_symlink() or not entry.is_dir():
                 entry.unlink()
+            else:
+                shutil.rmtree(entry, ignore_errors=True)
         except Exception:
             pass
 
 
 def copy_tree_filtered(src_root: Path, dst_root: Path) -> None:
     """Copy modular source tree while excluding .context/, __pycache__/, and hidden dotfiles."""
+    if src_root.is_symlink():
+        raise ValueError(f"Refusing to copy symlink: {src_root.name}")
     dst_root.mkdir(parents=True, exist_ok=True)
     for item in src_root.iterdir():
         if item.name in (".context", "__pycache__") or item.name.startswith("."):
             continue
+        if item.is_symlink():
+            raise ValueError(f"Refusing to copy symlink: {item.name}")
         target = dst_root / item.name
         if item.is_dir():
             _copy_tree_filtered(item, target)
         elif item.is_file():
-            shutil.copyfile(item, target)
+            fd = os.open(item, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(fd, "rb") as source, target.open("wb") as output:
+                shutil.copyfileobj(source, output)
 
 
 _copy_tree_filtered = copy_tree_filtered
@@ -525,10 +531,14 @@ def commit_workspace_src_to_nas_version(
     staging = dst.parent / f".tmp_src_{os.getpid()}_{version_num}"
     if staging.exists():
         shutil.rmtree(staging, ignore_errors=True)
-    _copy_tree_filtered(workdir, staging)
-    if dst.exists():
-        shutil.rmtree(dst, ignore_errors=True)
-    os.replace(staging, dst)
+    try:
+        _copy_tree_filtered(workdir, staging)
+        if dst.exists():
+            shutil.rmtree(dst, ignore_errors=True)
+        os.replace(staging, dst)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     return dst
 
 
@@ -1129,6 +1139,10 @@ def prepare_run_element_snapshot(
         shutil.rmtree(ctx_dir, ignore_errors=True)
     ctx_dir.mkdir(parents=True, exist_ok=True)
 
+    dst_assets_dir = workdir / "assets"
+    if dst_assets_dir.is_symlink():
+        dst_assets_dir.unlink()
+
     manifest_items = []
     for item in elements:
         img_hash = (item.get("image_hash") or "").strip()
@@ -1139,6 +1153,11 @@ def prepare_run_element_snapshot(
             dst_asset = ctx_dir / f"{img_hash}.{file_ext}"
             if src_asset.exists() and not dst_asset.exists():
                 shutil.copyfile(src_asset, dst_asset)
+            if src_asset.exists():
+                dst_assets_dir.mkdir(parents=True, exist_ok=True)
+                pub_asset = _assert_within(dst_assets_dir, dst_assets_dir / f"{img_hash}.{file_ext}")
+                if not pub_asset.exists():
+                    shutil.copyfile(src_asset, pub_asset)
         local_rel = f".context/elements/{img_hash}.{file_ext}" if has_image else None
         entry = {
             "element_id": item["element_id"],

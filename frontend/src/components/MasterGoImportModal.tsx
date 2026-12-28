@@ -122,13 +122,17 @@ export const MasterGoImportModal: React.FC<Props> = ({
     }
   }, [open, initialBundle])
 
+  const bundleId = bundle?.id
+  const bundleState = bundle?.state
+  const bundleCreatedAt = bundle?.created_at
+
   useEffect(() => {
     stopPolling()
     stopElapsedTimer()
-    if (!open || !projectId || !bundle) return
-    if (!['QUEUED', 'FETCHING', 'LOCALIZING'].includes(bundle.state)) return
+    if (!open || !projectId || !bundleId || !bundleState) return
+    if (!['QUEUED', 'FETCHING', 'LOCALIZING'].includes(bundleState)) return
 
-    const createdMs = Date.parse(bundle.created_at)
+    const createdMs = bundleCreatedAt ? Date.parse(bundleCreatedAt) : NaN
     if (Number.isFinite(createdMs)) {
       setElapsedSec(Math.max(0, Math.floor((Date.now() - createdMs) / 1000)))
     }
@@ -144,7 +148,7 @@ export const MasterGoImportModal: React.FC<Props> = ({
 
     pollTimerRef.current = window.setInterval(async () => {
       try {
-        const latest = await api.getMasterGoBundle(projectId, bundle.id)
+        const latest = await api.getMasterGoBundle(projectId, bundleId)
         pollFailCountRef.current = 0
         setBundle(latest)
         if (!['QUEUED', 'FETCHING', 'LOCALIZING'].includes(latest.state)) {
@@ -168,7 +172,7 @@ export const MasterGoImportModal: React.FC<Props> = ({
       stopPolling()
       stopElapsedTimer()
     }
-  }, [open, projectId, bundle?.id, bundle?.state, pollPaused])
+  }, [open, projectId, bundleId, bundleState, bundleCreatedAt, pollPaused])
 
   if (!open) return null
 

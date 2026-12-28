@@ -1,3 +1,5 @@
+"""Manage page versions, baselines, previews, and exports."""
+
 from __future__ import annotations
 
 import json
@@ -35,19 +37,22 @@ from app.schemas import (
     UserInfo,
 )
 from app.services.version_write_service import (
-    is_primary_screen, page_version_write_lock, project_rw_lock, version_write,
+    is_primary_screen,
+    page_version_write_lock,
+    project_rw_lock,
+    version_write,
 )
 from app.storage import (
-    copy_tree_filtered,
-    version_source_dir,
     atomic_write_bytes,
     atomic_write_text,
     commit_html_to_nas_version,
+    copy_tree_filtered,
     get_project_workdir,
     read_nas_version_html,
     resolve_project_asset_image_path,
     restore_workdir_from_version,
     sync_baseline_to_workdir,
+    version_source_dir,
 )
 from app.validator import (
     build_offline_export_package,
@@ -114,8 +119,8 @@ def _prepare_visual_patch(user, project_id, page_id, version_num, body, staging,
     else:
         try:
             raw = read_nas_version_html(user, project_id, version_num, page_id=page_id, nas_path=nas_path)
-        except FileNotFoundError:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失") from exc
         bundled_html = apply_visual_patches(raw, body.patches)
     validation = validate_html_artifact(
         bundled_html, asset_resolver=lambda h: resolve_project_asset_image_path(user, project_id, h),
@@ -259,8 +264,8 @@ async def preview_version(
 
     try:
         html = read_nas_version_html(user.ldap_username, project_id, version_num, page_id=default_page.id, nas_path=ver.nas_path)
-    except FileNotFoundError:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失") from exc
 
     hashes = json.loads(ver.referenced_hashes or "[]")
     inlined_html = build_preview_html(
@@ -481,9 +486,8 @@ async def delete_page_version(
         versions = await _list_alive_versions(db, pg.id)
         latest_alive = versions[0].version_num if versions else 0
         pg.current_version = latest_alive
-        if pg.baseline_version == version_num:
+        if pg.baseline_version == version_num or not latest_alive:
             pg.baseline_version = latest_alive
-        if not latest_alive:
             pg.pending_revert_note = None
         if primary:
             _sync_project_version(proj, pg)
@@ -523,8 +527,8 @@ async def preview_page_version(
     ver = await _require_version(db, pg, version_num)
     try:
         html = read_nas_version_html(user.ldap_username, proj.id, version_num, page_id=pg.id, nas_path=ver.nas_path)
-    except FileNotFoundError:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失")
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本快照文件缺失") from exc
     hashes = json.loads(ver.referenced_hashes or "[]")
     inlined_html = build_preview_html(
         html,

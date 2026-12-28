@@ -1,0 +1,2 @@
+{"type":"error","message":"retrying"}
+{"type":"turn.failed","error":{"message":"HTTP 429 rate limit (stub-secret)"}}

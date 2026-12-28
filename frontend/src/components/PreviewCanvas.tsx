@@ -1,5 +1,5 @@
 import type { createPageSessionGuard } from '../utils/pageSession'
-import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -282,15 +282,18 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
   const [panDragging, setPanDragging] = useState(false)
   const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
 
-  const clampUserZoom = (z: number) => Math.max(0.25, Math.min(2.5, Number(z.toFixed(3))))
+  const clampUserZoom = useCallback((z: number) => Math.max(0.25, Math.min(2.5, Number(z.toFixed(3)))), [])
   const resetPanZoom = () => {
     setUserZoom(1)
     setPan({ x: 0, y: 0 })
   }
-  const applyWheelZoom = (deltaY: number) => {
-    const factor = deltaY < 0 ? 1.1 : 1 / 1.1
-    setUserZoom((prev) => clampUserZoom(prev * factor))
-  }
+  const applyWheelZoom = useCallback(
+    (deltaY: number) => {
+      const factor = deltaY < 0 ? 1.1 : 1 / 1.1
+      setUserZoom((prev) => clampUserZoom(prev * factor))
+    },
+    [clampUserZoom],
+  )
 
   // Reset pan & zoom when entering Present mode or switching project/page
   useEffect(() => {
@@ -330,6 +333,9 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
     onPageControlsChange?.([])
     setPendingPatches([])
     setVisualEditError(null)
+    // Intentionally reset selection only when the rendered version/HTML changes,
+    // not when parent callback identities re-create.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.id, selectedVersion, resetKey, previewHtml])
 
   // Sync visual edit mode & present mode into iframe probe
@@ -445,7 +451,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [isPresentMode])
+  }, [isPresentMode, applyWheelZoom])
 
   // Smooth pan drag mousemove / mouseup listeners (screenX/screenY works seamlessly across iframe boundary)
   useEffect(() => {
@@ -643,6 +649,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
     onCancelPickForChat,
     onTogglePickForChat,
     onIframeHotkey,
+    applyWheelZoom,
     onDefineFocusControl,
     visualEditMode,
     veTool,

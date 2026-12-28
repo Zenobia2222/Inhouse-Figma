@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 from app.storage import _fit_single_reference
-from app.runners.cc_cli import _build_cc_prompt
+from app.harness import build_generation_prompt
 from app.visual_rsi import compute_pixel_fidelity, _encode_png_capped
 
 
@@ -83,5 +83,5 @@ def test_refinement_does_not_apply_scale_twice():
         viewport_width=1920,
         viewport_height=1200,
     )
-    message = _build_cc_prompt(ctx)
+    message = build_generation_prompt(ctx)
     assert "1920×1080" in message and "(0,60)" in message and "不要再缩放" in message

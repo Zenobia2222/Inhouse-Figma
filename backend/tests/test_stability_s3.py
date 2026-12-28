@@ -678,3 +678,48 @@ async def test_writer_priority_and_cancelled_writer():
             await asyncio.gather(writer, return_exceptions=True)
             await reader
         assert order[-1] == "next"
+
+
+@pytest.mark.parametrize("kind", ["file", "directory", "root"])
+@pytest.mark.parametrize("publish", [False, True])
+async def test_source_symlink_rejected(tmp_path, monkeypatch, kind, publish):
+    from app import storage
+
+    private = tmp_path / "private"
+    private.mkdir()
+    secret = private / "secret"
+    secret.write_text("private contents")
+    src = tmp_path / "src"
+    dst = tmp_path / "published"
+    if kind == "root":
+        src.symlink_to(private)
+    else:
+        src.mkdir()
+        (src / "link").symlink_to(secret if kind == "file" else private)
+    monkeypatch.setattr(storage, "get_nas_version_src_dir", lambda *args, **kwargs: dst)
+    with pytest.raises(ValueError, match="Refusing to copy symlink"):
+        if publish:
+            storage.commit_workspace_src_to_nas_version(USER, "project", 1, src)
+        else:
+            storage.copy_tree_filtered(src, dst)
+    assert not dst.exists() or not list(dst.iterdir())
+    assert secret.read_text() == "private contents"
+
+
+@pytest.mark.asyncio
+async def test_commit_workspace_src_cleans_staging_on_replace_failure(tmp_path, monkeypatch):
+    from app import storage
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "index.html").write_text("<html>ok</html>")
+    dst = tmp_path / "nas" / "v1" / "src"
+    monkeypatch.setattr(storage, "get_nas_version_src_dir", lambda *args, **kwargs: dst)
+
+    def fail_replace(a, b):
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(storage.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="simulated replace failure"):
+        storage.commit_workspace_src_to_nas_version(USER, "project", 1, src)
+    assert not list(dst.parent.glob(".tmp_src_*"))

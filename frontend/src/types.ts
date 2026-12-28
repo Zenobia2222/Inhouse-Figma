@@ -1,3 +1,15 @@
+/**
+ * Shared frontend domain types aligned with backend Pydantic schemas.
+ *
+ * Sections:
+ *  - Auth & Harness / User Settings
+ *  - Projects, Pages & Versions
+ *  - Shared Elements & Project Reference Designs
+ *  - Runs & SSE Trace Events
+ *  - Deconstruct, MasterGo & Design Library
+ *  - Visual Edit & Canvas Controls
+ */
+
 export interface UserInfo {
   ldap_username: string
   display_name: string
@@ -21,6 +33,24 @@ export interface HarnessSettings {
   sfs_extra_prompt?: string
 }
 
+export interface HarnessCapabilities {
+  supports_vision: boolean
+  supports_tools: boolean
+  supports_structured_output: boolean
+  supports_reasoning_effort: boolean
+  supports_resume: boolean
+}
+
+export interface EffectiveSettings {
+  explicit_model: string | null
+  effective_model: string
+  default_model: string
+  explicit_deconstruct_model?: string | null
+  effective_deconstruct_model?: string | null
+  default_deconstruct_model?: string | null
+  capabilities: HarnessCapabilities
+}
+
 export interface UserApiKeyStatus {
   configured: boolean
   masked_key: string | null
@@ -34,6 +64,10 @@ export interface UserApiKeyStatus {
   mastergo_token_masked?: string | null
   harness?: HarnessSettings
   harness_defaults?: HarnessSettings
+  effective_settings?: EffectiveSettings | null
+  capabilities?: HarnessCapabilities | null
+  runner_engine?: string | null
+  codex_frozen_prompt_contract?: string | null
   dc_default_guidance_prompt?: string
   dc_contract_prompt?: string
   gen_default_rules_prompt?: string
@@ -84,6 +118,8 @@ export interface ExperimentProfile {
 }
 
 export interface RuntimeConfig {
+  codex_cli_available?: boolean
+  chromium_available?: boolean
   engine_type: string
   locked_model: string
   task_timeout_sec: number
@@ -159,6 +195,12 @@ export interface ImportHtmlOut {
   page?: ProjectPage | null
   version: ProjectVersion
   warnings: string[]
+}
+
+export interface DeletePageVersionOut {
+  deleted_version_num: number
+  page: ProjectPage
+  versions: ProjectVersion[]
 }
 
 export type VisualRoleTarget = 'texture' | 'button' | 'textbox'
@@ -308,6 +350,43 @@ export interface DeconstructExtractOut {
   latency_ms: number
   repaired: boolean
   warnings: string[]
+}
+
+export type DeconstructJobStatus = 'running' | 'success' | 'failed' | 'cancelled'
+
+export interface DeconstructJobOut {
+  id: string
+  project_id: string
+  owner_ldap: string
+  source_hash: string
+  status: DeconstructJobStatus
+  model: string
+  last_seq: number
+  result?: DeconstructExtractOut | null
+  error_code?: string | null
+  error_message?: string | null
+  created_at: string
+  started_at: string
+  finished_at?: string | null
+}
+
+export interface DeconstructJobTraceEvent {
+  job_id: string
+  seq: number
+  card_type: 'thread' | 'turn' | 'item' | 'error' | 'progress' | 'done' | string
+  status: 'started' | 'completed' | 'failed' | 'running' | 'success' | 'cancelled' | string
+  duration_ms?: number
+  error_code?: string | null
+  error_message?: string | null
+}
+
+export interface DeconstructJobDoneEvent {
+  job_id: string
+  seq?: number
+  card_type?: 'done'
+  status: 'success' | 'failed' | 'cancelled'
+  error_code?: string | null
+  error_message?: string | null
 }
 
 export interface CroppedAssetOut {

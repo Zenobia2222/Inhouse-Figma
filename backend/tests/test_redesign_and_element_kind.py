@@ -11,7 +11,7 @@ from PIL import Image
 from app.config import settings
 from app.main import app
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
-from app.runners.cc_cli import _build_cc_prompt
+from app.harness import build_generation_prompt
 from app.storage import get_project_workdir, sync_baseline_to_workdir
 
 
@@ -56,11 +56,11 @@ def test_redesign_in_place_and_element_kind_preserved(tmp_path: Path, monkeypatc
     seen_prompts: list[str] = []
 
     class FakeRunner(BaseAgentRunner):
-        engine_name = "cc_cli"
+        engine_name = "codex_cli"
 
         async def run(self, ctx: AgentRunContext, emit: TraceCallback) -> str:
             seen_contexts.append(ctx)
-            seen_prompts.append(_build_cc_prompt(ctx))
+            seen_prompts.append(build_generation_prompt(ctx))
             marker = f"run-{len(seen_contexts)}-{ctx.mode}"
             (ctx.project_dir / "index.html").write_text(
                 f"<!doctype html><html><body><main><h1>{marker}</h1></main></body></html>",

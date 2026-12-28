@@ -5,8 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable, Literal, Optional
 
+from app.config import settings
 from app.harness import DEFAULT_OUTPUT_TOKENS
-
 
 CardType = Literal["thinking", "read", "edit", "validate"]
 CardStatus = Literal["running", "success", "error"]
@@ -24,8 +24,8 @@ class AgentRunContext:
     baseline_version: int
     pending_revert_note: Optional[str]
     elements_manifest: dict = field(default_factory=dict)
-    protocol: str = "anthropic-messages"
-    model_name: str = "claude-sonnet-4-6"
+    protocol: str = "openai-responses"
+    model_name: str = field(default_factory=lambda: settings.codex_model_id)
     gateway_base_url: str = "http://localhost:3000/v1"
     api_key: str = ""
     allowed_tools: str = "Read,Write,Edit,Glob,Grep"

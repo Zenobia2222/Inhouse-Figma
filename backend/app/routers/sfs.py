@@ -1,3 +1,5 @@
+"""Start and stream SFS runs and manage SFS skill definitions."""
+
 from __future__ import annotations
 
 import json

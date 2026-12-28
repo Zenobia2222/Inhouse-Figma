@@ -1,3 +1,5 @@
+"""Manage projects and resolve their default screen pages."""
+
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -6,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
 from app.database import get_db
-from app.models import Project, ProjectPage, Run, SfsRun, utcnow
+from app.models import DeconstructJob, Project, ProjectPage, Run, SfsRun, utcnow
 from app.routers.serializers import (
     serialize_project,
 )
@@ -172,7 +174,10 @@ async def delete_project(
         ).exists()
         running_run = select(Run.id).where(Run.project_id == project_id, Run.status == "running").exists()
         running_sfs = select(SfsRun.id).where(SfsRun.project_id == project_id, SfsRun.status == "running").exists()
-        if proj.is_running or await db.scalar(select(running_page | running_run | running_sfs)):
+        running_job = select(DeconstructJob.id).where(
+            DeconstructJob.project_id == project_id, DeconstructJob.status == "running"
+        ).exists()
+        if proj.is_running or await db.scalar(select(running_page | running_run | running_sfs | running_job)):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="AI 任务运行中禁止删除该项目，请等待任务完成或先停止任务",

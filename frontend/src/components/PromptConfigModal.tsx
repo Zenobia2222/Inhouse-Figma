@@ -110,6 +110,9 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
       setError('')
       setSuccessMsg('')
     }
+    // Intentionally re-initialize drafts only when the modal opens,
+    // avoiding overwriting in-progress user edits on background status refreshes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   // Load the selected skill's body each time the SFS tab opens or the skill selection changes.
@@ -117,7 +120,6 @@ export const PromptConfigModal: React.FC<PromptConfigModalProps> = ({
     if (open && tab === 'sfs') {
       void loadSkillBody(sfsSkill)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, tab, sfsSkill])
 
   useEffect(() => {

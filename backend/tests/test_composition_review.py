@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from PIL import Image
 
-from app.runners.base import AgentRunContext, SafeWorkspaceTools
-from app.runners.static_batch import _inputs
+from app.runners.base import AgentRunContext
+from app.harness import build_generation_prompt
 from app.schemas import SharedPlacementIn
 from app.rendering.text_geometry import text_rules
 from app.visual_rsi import PixelFidelityResult, RenderAuditResult, run_visual_critic
@@ -29,9 +29,11 @@ def test_two_effects_on_one_shared_file_survive_prompt(tmp_path):
             local_path="sample.png", export_asset_path="./assets/"+digest+".png"))
     ctx=AgentRunContext("r","p","u",tmp_path,"create",None,0,None,
         elements_manifest=dict(reference_image_path="sample.png",elements=elements),viewport_width=400,viewport_height=400)
-    blocks,aliases,_=_inputs(ctx,"test",SafeWorkspaceTools(tmp_path))
-    assert len(aliases)==1
-    assert all(x in blocks[-1]["text"] for x in ("fade bottom","mirror horizontally"))
+    prompt = build_generation_prompt(ctx)
+    placements = [line for line in prompt.splitlines() if line.startswith("- [贴图]")]
+    assert len(placements) == 2
+    assert all("./assets/" + digest + ".png" in line for line in placements)
+    assert all(x in prompt for x in ("fade bottom","mirror horizontally"))
 
 
 @pytest.mark.asyncio
@@ -133,9 +135,9 @@ def test_deduplicate_only_identical_css_renders(tmp_path):
     assert not _same_css_render(old, new, a, tmp_path / 'missing.png')
 
 def test_zoom_strips_only_for_reviewed_round():
-    from app.runners.static_batch import _review_strips
-    prompt = " ".join(f".context/v0_zoom_r{n}.png" for n in ("2_9", "1_1", "1_1", "1_2", "1_3", "11_1"))
-    assert _review_strips(".context/v0_render_r1.png", prompt) == [
+    from app.run_manager import review_strips
+    strips = [{"rel_path": f".context/v0_zoom_r{n}.png"} for n in ("2_9", "1_1", "1_1", "1_2", "1_3", "11_1")]
+    assert review_strips(".context/v0_render_r1.png", strips) == [
         ".context/v0_zoom_r1_1.png", ".context/v0_zoom_r1_2.png"]
 
 

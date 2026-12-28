@@ -22,24 +22,22 @@ import {
   ZoomOut,
 } from 'lucide-react'
 import { api } from '../api'
+import { useDeconstructJob } from '../hooks/useDeconstructJob'
 import type {
   CroppedAssetOut,
   CropRect,
   DeconstructImageOut,
-  DeconstructItem,
   ElementKind,
   SharedElement,
   SharedPlacement,
 } from '../types'
-
-interface EditableDeconstructNode extends DeconstructItem {
-  checked: boolean
-  origin: 'ai' | 'manual'
-  linkedElementId: string | null
-  autoMatched: boolean
-  element_kind: ElementKind
-  matched_element_kind?: ElementKind | null
-}
+import {
+  clampRect,
+  createDeconstructModalSession,
+  mapExtractResultToNodes,
+  type DeconstructModalSession,
+  type EditableDeconstructNode,
+} from '../utils/deconstructNodes'
 
 interface DesignDeconstructModalProps {
   open: boolean
@@ -103,14 +101,6 @@ type DragState =
       currY: number
     }
 
-function clampRect(rect: CropRect, maxW: number, maxH: number): CropRect {
-  const x = Math.max(0, Math.min(Math.max(0, maxW - 4), Math.round(rect.x)))
-  const y = Math.max(0, Math.min(Math.max(0, maxH - 4), Math.round(rect.y)))
-  const w = Math.max(4, Math.min(maxW - x, Math.round(rect.w)))
-  const h = Math.max(4, Math.min(maxH - y, Math.round(rect.h)))
-  return { x, y, w, h }
-}
-
 function makeManualNode(rect: CropRect, index: number): EditableDeconstructNode {
   return {
     temp_id: `manual_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -159,8 +149,6 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
   const [drawMode, setDrawMode] = useState(false)
   const [zoom, setZoom] = useState(1)
   const [uploading, setUploading] = useState(false)
-  const [extracting, setExtracting] = useState(false)
-  const [extractElapsedSec, setExtractElapsedSec] = useState(0)
   const [extractWarnings, setExtractWarnings] = useState<string[]>([])
   const [extractEmptyOk, setExtractEmptyOk] = useState(false)
   const [submittingAction, setSubmittingAction] = useState<'chat' | 'promote' | null>(null)
@@ -176,8 +164,87 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
   const svgRef = useRef<SVGSVGElement | null>(null)
   const canvasMainRef = useRef<HTMLElement | null>(null)
   const listItemRefs = useRef<Record<string, HTMLDivElement | null>>({})
-  const extractAbortRef = useRef<AbortController | null>(null)
   const snapshotBeforeDragRef = useRef<EditableDeconstructNode[] | null>(null)
+  const dragBumpedRef = useRef(false)
+  const modalSessionRef = useRef<DeconstructModalSession | null>(null)
+  if (!modalSessionRef.current) {
+    modalSessionRef.current = createDeconstructModalSession()
+  }
+  const liveContextRef = useRef({
+    open,
+    projectId,
+    sourceHash: imageInfo?.source_hash ?? null,
+  })
+  liveContextRef.current = {
+    open,
+    projectId,
+    sourceHash: imageInfo?.source_hash ?? null,
+  }
+
+  const commitNodes = (
+    next: EditableDeconstructNode[],
+    recordHistory = true,
+    markManualEdit = true,
+  ) => {
+    if (markManualEdit) {
+      modalSessionRef.current?.markEdit()
+    }
+    if (recordHistory) {
+      setUndoStack((prev) => [...prev.slice(-29), nodes])
+      setRedoStack([])
+    }
+    setNodes(next)
+  }
+
+  const {
+    extracting,
+    connectionState,
+    progressSteps,
+    currentStageLabel,
+    elapsedSec: extractElapsedSec,
+    startExtract,
+    cancelExtract,
+  } = useDeconstructJob({
+    open,
+    projectId,
+    sourceHash: imageInfo?.source_hash ?? null,
+    getLocalEditVersion: () => modalSessionRef.current?.getEditVersion() ?? 0,
+    onResult: (res) => {
+      if (!imageInfo) return
+      const { nodes: mapped, autoHitCount, privateCount } = mapExtractResultToNodes(
+        res,
+        imageInfo,
+        sharedElements,
+      )
+      commitNodes(mapped, nodes.length > 0, false)
+      setSelectedId(mapped[0]?.temp_id ?? null)
+      setExtractWarnings(res.warnings || [])
+      setExtractEmptyOk(mapped.length === 0)
+      onToast(
+        mapped.length === 0
+          ? `当前设计稿无需裁切独立视觉素材，可直接点击「带入对话并进入demo制作」整图 1:1 还原 (${(res.latency_ms / 1000).toFixed(1)}s)`
+          : `识别出 ${mapped.length} 个视觉资产（共享 ${autoHitCount}，勾选私有贴图 ${privateCount}，可调整） (${(res.latency_ms / 1000).toFixed(1)}s${res.repaired ? ' · 含结构修复' : ''})`,
+        'success',
+      )
+    },
+    onSkippedDueToLocalEdit: (res) => {
+      onToast(
+        `后台拆解已完成（识别 ${res.items.length} 项），因拆解期间您已手动编辑画布，已保留您的手工标注未覆盖`,
+        'info',
+      )
+    },
+    onError: (msg) => {
+      if (msg.includes('API_KEY_REQUIRED')) {
+        onToast('请先配置您的个人 API Key 后再使用图元拆解，或直接切换「手画框」标注', 'error')
+        onOpenByokModal()
+      } else {
+        onToast(`${msg}（可直接点「+ 手画框」兜底）`, 'error')
+      }
+    },
+    onCancelled: () => {
+      onToast('已停止识别并终止后台拆解任务', 'info')
+    },
+  })
 
   const scrollListToNode = (tempId: string) => {
     window.requestAnimationFrame(() => {
@@ -204,16 +271,6 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
   }
 
   useEffect(() => {
-    if (!extracting) return
-    const started = Date.now()
-    setExtractElapsedSec(0)
-    const timer = window.setInterval(() => {
-      setExtractElapsedSec(Math.floor((Date.now() - started) / 1000))
-    }, 500)
-    return () => window.clearInterval(timer)
-  }, [extracting])
-
-  useEffect(() => {
     setShowGreenDesc(false)
     setShowLinkPicker(false)
     setShowMoreProps(false)
@@ -221,12 +278,18 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
 
   useEffect(() => {
     if (!open) {
-      extractAbortRef.current?.abort()
-      extractAbortRef.current = null
-      setExtracting(false)
+      modalSessionRef.current?.resetSession()
+      dragBumpedRef.current = false
+      snapshotBeforeDragRef.current = null
+      setUploading(false)
+      setSubmittingAction(null)
       setDragState(null)
       setDraftDrawRect(null)
     } else if (initialLibraryRef) {
+      modalSessionRef.current?.resetForImage()
+      dragBumpedRef.current = false
+      setUploading(false)
+      setSubmittingAction(null)
       setImageInfo({
         raw_hash: initialLibraryRef.source_hash,
         source_hash: initialLibraryRef.source_hash,
@@ -252,6 +315,16 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
     }
   }, [open, initialLibraryRef])
 
+  useEffect(() => {
+    modalSessionRef.current?.resetSession()
+    dragBumpedRef.current = false
+    snapshotBeforeDragRef.current = null
+    setUploading(false)
+    setSubmittingAction(null)
+    setDragState(null)
+    setDraftDrawRect(null)
+  }, [projectId])
+
   const selectedNode = useMemo(
     () => nodes.find((n) => n.temp_id === selectedId) || null,
     [nodes, selectedId],
@@ -270,17 +343,10 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       .slice(0, 12)
   }, [sharedElements, sharedQuery])
 
-  const commitNodes = (next: EditableDeconstructNode[], recordHistory = true) => {
-    if (recordHistory) {
-      setUndoStack((prev) => [...prev.slice(-29), nodes])
-      setRedoStack([])
-    }
-    setNodes(next)
-  }
-
   const handleUndo = () => {
     if (!undoStack.length) return
     const previous = undoStack[undoStack.length - 1]
+    modalSessionRef.current?.markEdit()
     setUndoStack((prev) => prev.slice(0, -1))
     setRedoStack((prev) => [...prev, nodes])
     setNodes(previous)
@@ -292,6 +358,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
   const handleRedo = () => {
     if (!redoStack.length) return
     const next = redoStack[redoStack.length - 1]
+    modalSessionRef.current?.markEdit()
     setRedoStack((prev) => prev.slice(0, -1))
     setUndoStack((prev) => [...prev, nodes])
     setNodes(next)
@@ -318,6 +385,10 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
         const y = Math.min(dragState.startY, pt.y)
         const w = Math.abs(pt.x - dragState.startX)
         const h = Math.abs(pt.y - dragState.startY)
+        if (!dragBumpedRef.current) {
+          modalSessionRef.current?.markEdit()
+          dragBumpedRef.current = true
+        }
         setDraftDrawRect(clampRect({ x, y, w: Math.max(4, w), h: Math.max(4, h) }, imageInfo.width, imageInfo.height))
         return
       }
@@ -341,6 +412,17 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
         if (dragState.handle.includes('n')) top = Math.max(0, Math.min(bottom - 4, Math.round(orig.y + dy)))
         if (dragState.handle.includes('s')) bottom = Math.min(imageInfo.height, Math.max(top + 4, Math.round(orig.y + orig.h + dy)))
         nextRect = { x: left, y: top, w: right - left, h: bottom - top }
+      }
+
+      if (
+        !dragBumpedRef.current &&
+        (nextRect.x !== orig.x ||
+          nextRect.y !== orig.y ||
+          nextRect.w !== orig.w ||
+          nextRect.h !== orig.h)
+      ) {
+        modalSessionRef.current?.markEdit()
+        dragBumpedRef.current = true
       }
 
       setNodes((prev) =>
@@ -370,20 +452,39 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
           afterNode &&
           JSON.stringify(beforeNode.rect) !== JSON.stringify(afterNode.rect)
         ) {
+          if (!dragBumpedRef.current) {
+            modalSessionRef.current?.markEdit()
+          }
           setUndoStack((prev) => [...prev.slice(-29), before])
           setRedoStack([])
         }
       }
+      dragBumpedRef.current = false
+      snapshotBeforeDragRef.current = null
+      setDragState(null)
+    }
+
+    const onCancel = () => {
+      if (dragState.kind === 'draw') {
+        setDraftDrawRect(null)
+      } else if (snapshotBeforeDragRef.current) {
+        setNodes(snapshotBeforeDragRef.current)
+      }
+      dragBumpedRef.current = false
       snapshotBeforeDragRef.current = null
       setDragState(null)
     }
 
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
     return () => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
     }
+    // Pointer drag handlers read latest render closures on drag/node state changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dragState, draftDrawRect, imageInfo, nodes])
 
   if (!open) return null
@@ -393,11 +494,19 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       onToast('请先选择或创建项目后再拆解设计稿', 'error')
       return
     }
+    const guard = modalSessionRef.current
+    if (!guard) return
+    const token = guard.beginUpload(projectId)
     setUploading(true)
     setExtractWarnings([])
     setExtractEmptyOk(false)
     try {
       const out = await api.uploadDeconstructImage(projectId, file)
+      if (!guard.isUploadCurrent(token, liveContextRef.current)) return
+      guard.resetForImage()
+      dragBumpedRef.current = false
+      setUploading(false)
+      setSubmittingAction(null)
       setImageInfo(out)
       setSourceMeta(null)
       setNodes([])
@@ -408,80 +517,20 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       setZoom(1)
       onToast(`设计稿已安全归一化 (${out.width}×${out.height})，可点击「图元拆解」或直接手画框`, 'success')
     } catch (err) {
+      if (!guard.isUploadCurrent(token, liveContextRef.current)) return
       onToast(err instanceof Error ? err.message : '设计稿上传失败', 'error')
     } finally {
-      setUploading(false)
+      if (guard.isUploadRequestCurrent(token)) {
+        setUploading(false)
+      }
     }
   }
 
-  const handleAiExtract = async () => {
+  const handleAiExtract = () => {
     if (!projectId || !imageInfo || extracting) return
-    const ctrl = new AbortController()
-    extractAbortRef.current = ctrl
-    setExtracting(true)
     setExtractWarnings([])
-    try {
-      const res = await api.extractDeconstructItems(projectId, imageInfo.source_hash, ctrl.signal)
-      const sharedById = new Map(sharedElements.map((s) => [s.id, s]))
-      let autoHitCount = 0
-      // Keep shared matches first. Include local textures up to the existing
-      // submission limit, without defaulting a full screen or control into a crop.
-      const sharedCount = res.items.filter(item =>
-        item.matched_element_id && sharedById.has(item.matched_element_id)
-      ).length
-      let privateCount = 0
-      const mapped: EditableDeconstructNode[] = res.items.map((item) => {
-        const hitEl = item.matched_element_id ? sharedById.get(item.matched_element_id) || null : null
-        const hitId = hitEl ? hitEl.id : null
-        if (hitId) autoHitCount += 1
-        const matchedKind: ElementKind | null =
-          item.matched_element_kind ?? hitEl?.element_kind ?? null
-        const effKind: ElementKind =
-          matchedKind ?? (item.element_kind === 'texture' ? 'texture' : 'control')
-        const box = clampRect(item.rect, imageInfo.width, imageInfo.height)
-        const includeLocal = !hitId && effKind === 'texture'
-          && !item.matched_element_id && box.w > 0 && box.h > 0
-          && box.w * box.h < imageInfo.width * imageInfo.height / 2
-          && sharedCount + privateCount < 50
-        if (includeLocal) privateCount += 1
-        return {
-          ...item,
-          checked: Boolean(hitId) || includeLocal,
-          origin: 'ai',
-          linkedElementId: hitId,
-          autoMatched: Boolean(hitId),
-          element_kind: effKind,
-          matched_element_kind: matchedKind,
-        }
-      })
-      commitNodes(mapped, nodes.length > 0)
-      setSelectedId(mapped[0]?.temp_id ?? null)
-      setExtractWarnings(res.warnings || [])
-      setExtractEmptyOk(mapped.length === 0)
-      onToast(
-        mapped.length === 0
-          ? `当前设计稿无需裁切独立视觉素材，可直接点击「带入对话并进入demo制作」整图 1:1 还原 (${(res.latency_ms / 1000).toFixed(1)}s)`
-          : `识别出 ${mapped.length} 个视觉资产（共享 ${autoHitCount}，勾选私有贴图 ${privateCount}，可调整） (${(res.latency_ms / 1000).toFixed(1)}s${res.repaired ? ' · 含结构修复' : ''})`,
-        'success',
-      )
-    } catch (err) {
-      if ((err as Error)?.name === 'AbortError') {
-        onToast('已停止识别并丢弃本次结果（已发出的模型调用可能仍计入额度）', 'info')
-      } else {
-        const msg = err instanceof Error ? err.message : '图元拆解失败'
-        if (msg.includes('API_KEY_REQUIRED')) {
-          onToast('请先配置您的个人 API Key 后再使用图元拆解，或直接切换「手画框」标注', 'error')
-          onOpenByokModal()
-        } else {
-          onToast(`${msg}（可直接点「+ 手画框」兜底）`, 'error')
-        }
-      }
-    } finally {
-      setExtracting(false)
-      if (extractAbortRef.current === ctrl) {
-        extractAbortRef.current = null
-      }
-    }
+    setExtractEmptyOk(false)
+    startExtract()
   }
 
   const updateSelectedNode = (patch: Partial<EditableDeconstructNode>, withHistory = false) => {
@@ -598,7 +647,10 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
   }
 
   const handlePromoteSingleNode = async (node: EditableDeconstructNode) => {
-    if (!projectId || !imageInfo || node.linkedElementId) return
+    if (!projectId || !imageInfo || node.linkedElementId || uploading) return
+    const guard = modalSessionRef.current
+    if (!guard) return
+    const token = guard.beginPromote(projectId, imageInfo.source_hash)
     setSubmittingAction('promote')
     try {
       const {
@@ -613,6 +665,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
         ...rest
       } = node
       const cropRes = await api.cropDeconstructItems(projectId, imageInfo.source_hash, [rest])
+      if (!guard.isPromoteCurrent(token, liveContextRef.current)) return
       const crop = cropRes.crops[0]
       if (!crop) throw new Error('裁切图元失败')
       const promo = await api.promoteDeconstructCrop(projectId, {
@@ -626,7 +679,10 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
         base_height: crop.base_height,
         element_kind: node.element_kind,
       })
+      if (!guard.isPromoteCurrent(token, liveContextRef.current)) return
       await onSharedElementsUpdated()
+      if (!guard.isPromoteCurrent(token, liveContextRef.current)) return
+      guard.markEdit()
       setNodes((prev) =>
         prev.map((n) =>
           n.temp_id === node.temp_id
@@ -642,9 +698,12 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
       )
       onToast(`「${promo.name}」已加入共享图元库`, 'success')
     } catch (err) {
+      if (!guard.isPromoteCurrent(token, liveContextRef.current)) return
       onToast(err instanceof Error ? err.message : '加入共享图元库失败', 'error')
     } finally {
-      setSubmittingAction(null)
+      if (guard.isPromoteRequestCurrent(token)) {
+        setSubmittingAction(null)
+      }
     }
   }
 
@@ -704,7 +763,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
             {extracting ? (
               <button
                 type="button"
-                onClick={() => extractAbortRef.current?.abort()}
+                onClick={cancelExtract}
                 className="pf-pill-danger px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer"
               >
                 <Square className="w-3 h-3 fill-current" />
@@ -802,6 +861,61 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
             </button>
           </div>
         </div>
+
+        {extracting && (
+          <div
+            className="px-5 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0"
+            style={{
+              borderColor: 'var(--pf-divider)',
+              backgroundColor: 'var(--pf-accent-soft)',
+              color: 'var(--pf-text)',
+            }}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: 'var(--pf-accent)' }} />
+              <span className="font-medium truncate">
+                {currentStageLabel || 'Codex 正在分析设计稿并裁切核验...'}
+              </span>
+              <span
+                className="font-mono text-[10px] px-1.5 py-0.5 rounded shrink-0"
+                style={{ backgroundColor: 'var(--pf-bg-panel)', color: 'var(--pf-text-muted)' }}
+              >
+                {extractElapsedSec}s
+                {progressSteps.length > 0 ? ` · ${progressSteps.length} 步` : ''}
+              </span>
+              {connectionState === 'reconnecting' && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded pf-pill-warn shrink-0">
+                  连接重连中...
+                </span>
+              )}
+            </div>
+            {progressSteps.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                {progressSteps.slice(-3).map((step) => (
+                  <span
+                    key={step.seq}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] border max-w-[200px] truncate"
+                    style={{
+                      borderColor: 'var(--pf-divider)',
+                      backgroundColor: 'var(--pf-bg-panel)',
+                      color: 'var(--pf-text-muted)',
+                    }}
+                  >
+                    {step.status === 'completed' ? (
+                      <Check className="w-2.5 h-2.5 shrink-0" style={{ color: '#10b981' }} />
+                    ) : (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: 'var(--pf-accent)' }}
+                      />
+                    )}
+                    <span className="truncate">{step.label}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {extractEmptyOk && nodes.length === 0 ? (
           <div className="px-5 py-1.5 text-[11px] pf-pill-success border-b" style={{ borderColor: 'var(--pf-divider)' }}>
@@ -1482,7 +1596,7 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
 
                 <button
                   type="button"
-                  disabled={submittingAction !== null}
+                  disabled={submittingAction !== null || uploading}
                   onClick={() => handlePromoteSingleNode(selectedNode)}
                   className="w-full py-2 px-3 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 hover:opacity-90 cursor-pointer disabled:opacity-45"
                   style={{

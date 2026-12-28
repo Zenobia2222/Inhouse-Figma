@@ -1,3 +1,5 @@
+"""Handle MasterGo snapshot imports and bundle requests."""
+
 from __future__ import annotations
 
 from typing import Optional

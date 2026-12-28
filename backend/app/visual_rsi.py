@@ -1,7 +1,8 @@
+"""Render and evaluate visual reconstruction candidates."""
+
 from __future__ import annotations
 
 import asyncio
-import httpx
 import base64
 import io
 import json
@@ -14,17 +15,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+import httpx
 import numpy as np
 from PIL import Image, ImageDraw
 
-from app.deconstruct import (
-    _extract_anthropic_text,
-    _extract_chat_completion_text,
-    _normalize_messages_endpoint,
-    _post_gateway_messages,
-    _strip_json_fences,
+from app.harness import DEFAULT_FIDELITY_TARGET, UsageStats, resolve_model_profile
+from app.llm_gateway import (
+    extract_anthropic_text,
+    extract_chat_completion_text,
+    gateway_error,
+    is_openai_chat,
+    normalize_messages_endpoint,
+    strip_json_fences,
 )
-from app.harness import DEFAULT_FIDELITY_TARGET
+from app.llm_gateway import post_gateway_messages as _post_gateway_messages
 from app.sanitizer import sanitize_text
 
 logger = logging.getLogger(__name__)
@@ -1005,6 +1009,8 @@ class VisualCritiqueResult:
     latency_ms: int = 0
     error: str = ""
 
+    usage: UsageStats = field(default_factory=UsageStats)
+
     def high_issue_count(self) -> int:
         return sum(1 for it in self.issues if str(it.get("severity") or "").lower() == "high")
 
@@ -1080,7 +1086,7 @@ _CRITIC_SYSTEM_PROMPT = """你是一位极其严苛、客观的企业级前端�
 
 def _parse_json_object_resilient(raw_txt: str) -> dict[str, Any]:
     """Parse a JSON object from LLM output, tolerating code fences, prose wrappers, and trailing commas."""
-    cleaned = _strip_json_fences(raw_txt or "").strip()
+    cleaned = strip_json_fences(raw_txt or "").strip()
     candidates = [cleaned]
     start = cleaned.find("{")
     end = cleaned.rfind("}")
@@ -1135,7 +1141,7 @@ async def _repair_critic_json_once(
     resp = await _post_gateway_messages(endpoint, headers, repair_body)
     if resp.status_code >= 400:
         raise ValueError(f"JSON repair HTTP {resp.status_code}")
-    fixed_txt = _extract_chat_completion_text(resp.json()) if use_openai else _extract_anthropic_text(resp.json())
+    fixed_txt = extract_chat_completion_text(resp.json()) if use_openai else extract_anthropic_text(resp.json())
     return _parse_json_object_resilient(fixed_txt)
 
 
@@ -1251,8 +1257,8 @@ async def run_visual_critic(
 
     if crop:
         user_text += f"\n图像仅展示画布内容区 {crop}（左、上、右、下），不评价补边，问题坐标须加回偏移 ({crop[0]}, {crop[1]})。"
-    use_openai = protocol == "openai"
-    endpoint = _normalize_messages_endpoint(gateway_base_url, protocol="openai" if use_openai else "anthropic")
+    use_openai = is_openai_chat(protocol)
+    endpoint = normalize_messages_endpoint(gateway_base_url, protocol)
 
     if use_openai:
         headers = {"Authorization": f"Bearer {api_key}", "content-type": "application/json"}
@@ -1298,16 +1304,25 @@ async def run_visual_critic(
             "messages": [{"role": "user", "content": u_content}],
         }
 
+    usage = UsageStats()
     try:
         try:
             resp = await _post_gateway_messages(endpoint, headers, body)
         except (TimeoutError, httpx.TimeoutException):
-            if model_id != "deepseek-flash":
+            if not resolve_model_profile(model_id).retry_without_thinking:
                 raise
             resp = await _post_gateway_messages(endpoint, headers, dict(body,thinking={"type":"disabled"}))
         if resp.status_code >= 400:
-            raise ValueError(f"HTTP {resp.status_code}: {sanitize_text(resp.text, 220)}")
-        raw_txt = _extract_chat_completion_text(resp.json()) if use_openai else _extract_anthropic_text(resp.json())
+            raise ValueError(f"HTTP {resp.status_code}: {gateway_error(resp, 220)}")
+        payload = resp.json()
+        counts = payload.get("usage")
+        if isinstance(counts, dict):
+            usage = UsageStats(
+                input_tokens=counts.get("input_tokens", counts.get("prompt_tokens")),
+                output_tokens=counts.get("output_tokens", counts.get("completion_tokens")),
+                cached_input_tokens=counts.get("cache_read_input_tokens"),
+            )
+        raw_txt = extract_chat_completion_text(payload) if use_openai else extract_anthropic_text(payload)
         try:
             parsed = _parse_json_object_resilient(raw_txt)
             dim_hits = sum(1 for k in ("layout_score", "color_score", "text_score", "asset_score") if k in parsed)
@@ -1325,7 +1340,7 @@ async def run_visual_critic(
             )
             dim_hits = sum(1 for k in ("layout_score", "color_score", "text_score", "asset_score") if k in parsed)
             if "fidelity_score" not in parsed and dim_hits < 2:
-                raise ValueError("修复后的 Visual critic JSON 仍缺少核心评分字段")
+                raise ValueError("修复后的 Visual critic JSON 仍缺少核心评分字段") from parse_exc
     except Exception as exc:
         overall, conv = combine_scores_with_hard_gate(
             pixel=pixel, audit=audit, critic_fidelity=None, critic_converged=True, issues=[], target_score=target_score
@@ -1335,6 +1350,7 @@ async def run_visual_critic(
             overall_score=overall,
             converged=conv,
             latency_ms=int((time.monotonic() - t0) * 1000),
+            usage=usage,
             error=f"视觉质检调用降级: {sanitize_text(str(exc), 200)}",
         )
 
@@ -1388,6 +1404,7 @@ async def run_visual_critic(
 
     return VisualCritiqueResult(
         available=True,
+        usage=usage,
         fidelity_score=fidelity_s,
         overall_score=overall,
         layout_score=layout_s,

@@ -1,3 +1,5 @@
+"""Manage design assets and their version history through the API."""
+
 from __future__ import annotations
 
 from pathlib import Path

@@ -1,0 +1,4 @@
+{"type":"item.started","item":{"id":"1","type":"command_execution","command":"echo example"}}
+{"type":"item.completed","item":{"id":"1","type":"command_execution","aggregated_output":"LARGE_OUTPUT"}}
+{"type":"item.completed","item":{"id":"2","type":"mcp_tool_call","tool":"example"}}
+{"type":"turn.completed"}

@@ -1,22 +1,22 @@
 # ProtoForge · AI 交互原型工作台（智能交互需求管理平台）
 
-> 基于 **FastAPI + React 18 + Claude Code CLI（唯一锁定 Claude Sonnet + 个人 BYOK）** 的企业级内网交互原型生成与团队共享图元工作台。
+> 基于 **FastAPI + React 19 + TypeScript 5.7 + 统一单 Codex CLI Slim Harness（个人 BYOK）+ 自部署 Langfuse v3 可观测评测** 的企业级内网交互原型生成、多屏联调、Agentic 设计稿拆图元、共享设计稿库与 HTML 工作台平台。
 
 ---
 
-## 核心能力与锁定架构
+## 核心能力与架构概览
 
-- **锁定单引擎 + 个人可调 Harness / 分模型配置**：后端与容器镜像统一集成 **`cc_cli`（`@anthropic-ai/claude-code`）**，默认模型由 `LOCKED_MODEL_ID=claude-sonnet-4-6` 决定，同时支持员工在个人设置中分别为「原型生成」与「拆图元」覆写模型、网关、API Key 及生成侧 Harness 参数（工具仍严格限定在无 Bash/Web 的安全白名单内），保持 **6 张核心表**。
-- **唯一环境变量配置源**：配置统一置于**仓库根目录**（禁止使用 `backend/.env`，支持通过 `ENV_FILE=.env.dev` / `.env.prod` 区分环境），所有环境模板已做完全脱敏：
-  - 通用模板：[`.env.example`](./.env.example)
-  - 开发/Linux 裸机验收模板：[`.env.dev.example`](./.env.dev.example)
-  - 生产 Docker Compose 模板：[`.env.prod.example`](./.env.prod.example)
-- **企业 AD 认证与空间隔离**：支持 AD LDAP 两步 `Search + Bind`（本地调试支持 `AUTH_LDAP_ENABLED=false` Mock 模式），`HttpOnly` JWT Cookie 鉴权，个人项目数据与 SSD `/data/work/{uid}/{pid}`、`/data/cc_home/{uid}` 物理隔离。
-- **Agent 工具白名单**：`AGENT_ALLOWED_TOOLS`（默认 `Read,Write,Edit,Glob,Grep`）控制 `cc_cli` 可调用的工具集合，由 `run_manager.py` 在每次调用时读取；无 Bash/Web，禁止越权执行或联网。
-- **内网 ASR（可选）**：`ASR_BASE_URL` 留空时语音输入接口返回 `ASR_UNAVAILABLE` 并提示改用文字输入，不影响其余功能；配置后走 OpenAI 兼容 `/v1/audio/transcriptions`。
-- **个人 BYOK 加密托管**：员工自助配置个人 API Key（Fernet 对称加密存 `user_settings`，全程掩码脱敏零明文回显）。
-- **共享图元库与单段自动直用**：图元按 SHA-256 落盘 NAS 共享池，支持手动点选或单段自动匹配直出、对话留痕及一键剔除重跑。
-- **双维风格与离线导出**：4 套前端外壳 × 5 套语义配色 + 3 套只读 CC Plugin（`clinical-dark` / `industrial-light` / `standard-balanced`）；导出统一输出 `{project}_V{n}_offline.zip`（含断网 CSP 与 `assets/`）。
+- **模块化后端分层（Python 3.12 + FastAPI）**：`backend/app/main.py` 仅做应用组装；144 条 HTTP 路由按域拆分于 `backend/app/routers/`，领域服务沉淀于 `backend/app/services/`（`version_write_service.py`、`design_library_service.py`），轻量直调统一收口至 `backend/app/llm_gateway.py`。
+- **统一单 Codex Slim Harness（`backend/app/harness/`）**：所有 Agentic 长任务（原型生成、多轮 Visual RSI 视觉自迭代、SFS/选区交互文档、设计稿 Agentic 拆图元）全部收口至 **`@openai/codex`（已锁定 `0.180.0`）** + `CodexAdapter`（白名单环境变量隔离、`workspace-write` 沙箱、页面级/临时 `CODEX_HOME` 隔离、`turn.completed` 显式终态校验）；员工可在个人设置中为「原型生成」与「拆图元」配置网关、模型与 Fernet 加密托管 API Key。
+- **异步 Agentic 拆图元与零连接占用 SSE**：设计稿拆图元支持 Codex CLI 工具裁切 + `view_image` 自检，通过 `DeconstructJob` 异步作业表与 `deconstruct_manager.py` 提供 `POST /jobs`、`GET /jobs/{id}/stream?afterSeq=N`、`POST /jobs/{id}/cancel` 实时流式进度与真正进程终止（同时保留 `/extract` 同步兼容）；所有 SSE 端点鉴权后立即释放 DB 连接（0 空闲连接）。
+- **自部署 Langfuse v3 可观测与离线评测**：内置有限队列 + 脱敏 + 严格 fail-open 的 `app/harness/telemetry.py`（默认关闭，开启后零阻塞上报 Trace / Generation / Score），配套独立 6 服务栈 [`deploy/docker-compose.langfuse.yml`](./deploy/docker-compose.langfuse.yml) 与 11 类 Golden Dataset 离线评测脚本 `backend/scripts/run_langfuse_eval.py`。
+- **多页原型与安全版本一致性**：支持项目内多屏单页（`screen`）与多屏联调页（`flow`）、页面级版本软删除（保留历史单调版本号）、不可变物理快照目录（`v{num}_{uuid}`）与项目级读写锁（`ProjectRWLock`）+ 页面写锁保护。
+- **唯一依赖源 & 唯一环境变量源**：
+  - Python 依赖以 `backend/pyproject.toml` + `backend/uv.lock` 为唯一事实源，`backend/requirements.txt` 仅由 `uv export` 自动导出。
+  - 环境变量统一置于**仓库根目录**（禁止使用 `backend/.env`，支持 `ENV_FILE=.env.dev` / `.env.prod`）：[`.env.example`](./.env.example)、[`.env.dev.example`](./.env.dev.example)、[`.env.prod.example`](./.env.prod.example)。
+- **企业 AD 认证与空间隔离**：支持 AD LDAP 两步 `Search + Bind`（本地调试支持 `AUTH_LDAP_ENABLED=false` Mock 模式），`HttpOnly` JWT Cookie 鉴权，个人工作目录与 SSD `/data/work/{uid}/{pid}`、页面级/临时 `CODEX_HOME` 物理隔离。
+- **共享图元库、设计稿库、MasterGo 与 HTML Studio**：图元按 SHA-256 落盘 NAS 共享池，支持手动点选或自动匹配直出、团队设计稿库增量分支融入、MasterGo MCP 直连导入、HTML 工作台状态图与 SFS 文档草稿，以及断网离线包 `{project}_V{n}_offline.zip` 导出。
+- **内网 ASR（可选）**：`ASR_BASE_URL` 留空时语音输入接口返回 `ASR_UNAVAILABLE`；配置后走 OpenAI 兼容 `/v1/audio/transcriptions`。
 
 ---
 
@@ -28,36 +28,59 @@
 cp .env.prod.example .env.prod
 # 在 .env.prod 中填入真实 AD LDAP、KEY_ENCRYPTION_SECRET、JWT_SECRET、内网网关与 ASR 地址
 docker compose --env-file .env.prod -f deploy/docker-compose.prod.yml up -d --build
+
+# （可选）按需独立拉起自部署 Langfuse v3 可观测栈（与业务栈解耦）
+cp deploy/.env.langfuse.example deploy/.env.langfuse
+docker compose --env-file deploy/.env.langfuse -f deploy/docker-compose.langfuse.yml up -d
 ```
 
 > 本地 Docker 联调可复制 `.env.example` 为根目录 `.env`，执行 `docker compose up -d --build`；纯断网 Linux 服务器推荐打包离线镜像导入启动，详见 [设计规格说明书 1.4 节](./docs/04-Phase1-DesignSpec.md)。
 
 ### 方式二：Linux 裸机验收 / 本地开发（`uv` + `nvm` + `uvicorn`）
 
-PNG 单页重建需要在后端虚拟环境安装 `backend/requirements.txt` 中的依赖，并准备 Chromium（可用 `CHROMIUM_EXECUTABLE_PATH` 指定已安装的浏览器）。没有系统浏览器时，可在该虚拟环境运行 `python -m playwright install chromium`。
-
-默认自动路由下，单张设计稿首次生成或重构 V1 使用 Claude Code，按 1920×1200 等比居中，视觉评审使用拆图元模型配置。在「模型与 API Key → 原型生成 Harness」中设置单步输出（默认 100000，最高 128000 tokens，受模型和网关限制）、硬超时（默认 1800 秒，最高 3600 秒）、精修轮数（默认 2，0 关闭，1 仅质检，最多 4）和目标保真度（默认 85%）。目标分数用于提前停止，不保证每次达到；渲染或评审不可用时请查看运行记录。MasterGo 快照、联调页面和已有版本的普通修改不进入 PNG 精修流程。
+后端虚拟环境统一通过 `uv sync --locked --python 3.12` 安装（确保与 `backend/uv.lock` 严格一致）。PNG 单页视觉重建需准备 Chromium（可用 `CHROMIUM_EXECUTABLE_PATH` 指定已安装浏览器，或运行 `uv run python -m playwright install chromium`）。
 
 ```bash
 # 1. 构建前端静态产物（供 FastAPI 统一托管）
 cd frontend && npm ci && npm run build && cd ..
 
-# 2. 准备根目录 .env.dev（切勿放进 backend/.env）
+# 2. 同步后端隔离虚拟环境（Python 3.12）
+cd backend && uv sync --locked --python 3.12 && cd ..
+
+# 3. 准备根目录 .env.dev（切勿放进 backend/.env）
 cp .env.dev.example .env.dev
 
-# 3. 确认 nvm 全局安装的 claude CLI 在 PATH 最前方，再启动 FastAPI
+# 4. 确认 nvm 全局安装的 codex CLI 在 PATH 最前方，再启动 FastAPI（必须 --workers 1）
 export PATH="$(dirname "$(nvm which 22)")":$PATH
+which codex && codex --version
 cd backend
-ENV_FILE=.env.dev uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --workers 1
+ENV_FILE=.env.dev uv run --locked uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --workers 1
+```
+
+---
+
+## 本地一键质量门禁与离线评测
+
+```bash
+# 运行完整后端 + 前端门禁（uv lock/export、Ruff、路由契约、pytest、TS、ESLint、前端单测与构建）
+./scripts/check.sh --all
+
+# 按需单跑后端或前端
+./scripts/check.sh --backend
+./scripts/check.sh --frontend
+
+# 运行 11 类 Golden Dataset 离线确定性评测（零 LLM 调用，可选 --push-langfuse）
+cd backend && PYTHONPATH=. uv run --locked python scripts/run_langfuse_eval.py --mode offline
 ```
 
 ---
 
 ## 常见坑排查
 
-- **`claude` 命令解析到错误版本**：若本机已用其他方式（如个人工作用的 Claude Code CLI）安装过 `claude`，`PATH` 顺序不对会导致后端 `cc_cli` runner 调到错误的二进制（`shutil.which("claude")` 按 `PATH` 顺序取第一个匹配）。启动前务必执行 `export PATH="$(dirname "$(nvm which 22)")":$PATH`，确保 nvm 安装的那份排在最前，并用 `which claude` 确认路径。
-- **改了 `.env.dev` 后接口没生效**：后端进程不会自动重新读取环境变量文件，需重启进程（`--reload` 只监听 Python 代码变化，不含 `.env.dev`）。
-- **`ModelConfig` / `/api/config/model` 已不存在**：锁定架构下模型完全由 `LOCKED_MODEL_ID` + `LLM_GATEWAY_BASE_URL` 决定，无需、也无法通过数据库或管理接口切换模型。
+- **`codex` 命令解析到错误版本或找不到**：启动前务必执行 `export PATH="$(dirname "$(nvm which 22)")":$PATH` 并用 `which codex && codex --version` 确认优先命中 nvm Node 22 的 `@openai/codex`（容器镜像锁定 `0.180.0`）。
+- **改了 `.env.dev` 后接口没生效**：后端进程不会热重载 `.env.dev`，需重启 uvicorn 进程。
+- **必须保持单 Worker（`--workers 1`）**：内存级项目/页面互斥锁、SSE 事件总线与子进程句柄依赖单进程模型。
+- **新增 `docs/*.md` 文档未出现在 `git status`**：`.gitignore` 默认忽略 `docs/*`，需显式添加 `!docs/<filename>.md`。
 
 ---
 
@@ -74,19 +97,25 @@ ENV_FILE=.env.dev uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reloa
 
 ---
 
-## 文档索引
+## 工程与规格文档索引
 
+### 架构、规范与 Agentic Coding 入口
 | 文档 | 说明 |
 | :--- | :--- |
-| [01-Phase1-云文档审阅版.md](./docs/01-Phase1-云文档审阅版.md) | 业务主流程图、数据隔离边界、11 条精简 User Stories 与 WBS |
-| [02-Phase1-详细UserStory.md](./docs/02-Phase1-详细UserStory.md) | 独立审查版目标范围、详细 User Stories 与功能点拆解 |
-| [03-Phase1-SFS软件功能规格说明书.md](./docs/03-Phase1-SFS软件功能规格说明书.md) | 平台基础能力（`PF-001 ~ PF-005`）追溯矩阵、交互规格与业务不变量 |
-| [04-Phase1-DesignSpec.md](./docs/04-Phase1-DesignSpec.md) | 三环境矩阵、L1/L2/L3 配置分层、6 表 ER 图与完整字段字典、CLI 固化参数与 API 契约（`v1.0`） |
-| [05-Phase1-验收标准与测试清单.md](./docs/05-Phase1-验收标准与测试清单.md) | Phase 1 准出门禁、`AC-01 ~ AC-23` 验收用例与 10 分钟演示脚本 |
-| [06-Phase1-Milestones与开发排期.md](./docs/06-Phase1-Milestones与开发排期.md) | M0 ~ M4 里程碑任务拆解与 Exit Gate |
-| [07-Phase2-详细UserStory.md](./docs/07-Phase2-详细UserStory.md) | Phase 2.0/2.1 设计稿拆图元与共享图元自动匹配 User Story |
-| [08-Phase2-SFS软件功能规格说明书.md](./docs/08-Phase2-SFS软件功能规格说明书.md) | Phase 2.0/2.1 设计稿拆图元功能规格说明书 |
-| [09-Phase2-DesignSpec.md](./docs/09-Phase2-DesignSpec.md) | Phase 2.0/2.1 设计稿拆图元架构与接口设计规格 |
-| [10-架构与部署Handoff.md](./docs/10-架构与部署Handoff.md) | 部署架构图、代码模块图、核心生成流程图、从零部署检查清单与环境变量速查，面向接手同事 |
-| [11-Phase3-Harness与画布可视化编辑DesignSpec.md](./docs/11-Phase3-Harness与画布可视化编辑DesignSpec.md) | Phase 3 个人多模型/网关、可调生成 Harness、高保真 HTML 重建与画布可视化编辑设计规格 |
-| [ProtoForge-Milestone规划.md](./docs/ProtoForge-Milestone规划.md) | v0.1 ~ v1.0 演进规划、已锁定架构决策与内网迁移解耦红线 |
+| [AGENTS.md](./AGENTS.md) | **AI Agent 与开发者必读手册**：目录速查、锁序/快照/会话铁律、一键门禁与暗坑清单 |
+| [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) | 架构地图、路由分层、并发契约与本地门禁 |
+| [docs/CODING_STANDARDS.md](./docs/CODING_STANDARDS.md) | 后端 Google Python Style 与前端 Google TypeScript / React 19 编码规范 |
+| [docs/MODERNIZATION_PLAN.md](./docs/MODERNIZATION_PLAN.md) | 现代化重构（M1~M3）与稳定性加固（S1~S6）全历程记录 |
+| [docs/CODEX_HARNESS_PROPOSAL.md](./docs/CODEX_HARNESS_PROPOSAL.md) | 统一单 Codex Slim Harness + Langfuse v3 + Agentic 拆图元 RFC |
+| [docs/CODEX_HARNESS_MILESTONES.md](./docs/CODEX_HARNESS_MILESTONES.md) | C1.1–C4.1 分阶段实施规格、风险门禁与验收标准 |
+
+### 产品需求与设计规格文档
+| 文档 | 说明 |
+| :--- | :--- |
+| [01-Phase1-云文档审阅版.md](./docs/01-Phase1-云文档审阅版.md) | 业务主流程图、数据隔离边界、User Stories 与 WBS |
+| [04-Phase1-DesignSpec.md](./docs/04-Phase1-DesignSpec.md) | 三环境矩阵、配置分层、核心表设计与 API 契约 |
+| [09-Phase2-DesignSpec.md](./docs/09-Phase2-DesignSpec.md) | Phase 2 设计稿拆图元与共享图元自动匹配设计规格 |
+| [10-架构与部署Handoff.md](./docs/10-架构与部署Handoff.md) | 部署架构图、从零部署检查清单与环境变量速查 |
+| [11-Phase3-Harness与画布可视化编辑DesignSpec.md](./docs/11-Phase3-Harness与画布可视化编辑DesignSpec.md) | Phase 3 Harness、高保真重建与画布可视化编辑规格 |
+| [13-Phase4-DesignSpec.md](./docs/13-Phase4-DesignSpec.md) | Phase 4 多屏高保真交互原型与联调页设计规格 |
+| [ProtoForge-Milestone规划.md](./docs/ProtoForge-Milestone规划.md) | v0.1 ~ v1.0 演进规划与内网迁移解耦红线 |

@@ -1,3 +1,5 @@
+"""Check ownership of projects and pages for API requests."""
+
 from __future__ import annotations
 
 from fastapi import HTTPException, status

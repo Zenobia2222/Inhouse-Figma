@@ -9,6 +9,15 @@ export function pickDefaultPage(proj: Project | null, preferredPageId?: string |
   return proj.pages.find((pg) => pg.page_type === 'screen') || proj.pages[0]
 }
 
+export function createRequestCounter() {
+  let id = 0
+  return {
+    current: () => id,
+    next: () => ++id,
+    isCurrent: (value: number) => value === id,
+  }
+}
+
 export function createPageSessionGuard() {
   let session = Symbol()
   return {

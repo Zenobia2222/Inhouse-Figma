@@ -3,7 +3,7 @@ import cv2
 from app.layers.layer_effects import effects
 from app.rendering.ambient_light import light
 from app.matching.paired_texture import supplement_pairs
-from app.runners.static_batch import _feather_texture
+from app.rendering.static_geometry import feather_texture
 
 
 def test_transparent_overlay_recovers_horizontal_ramp_but_not_uniform():
@@ -69,7 +69,7 @@ def test_decorations_require_paired_bright_strands_and_foreground_anchor():
 def test_edge_mask_is_limited_to_selected_texture():
     digest = "b" * 64
     html = f'<img src="./assets/{digest}.png" style="position:absolute"><img src="./assets/other.png">'
-    out = _feather_texture(html, digest)
+    out = feather_texture(html, digest)
     assert out.count("mask-composite:intersect") == 1
     assert out.count("style=") == 1 and out.endswith('<img src="./assets/other.png">')
 

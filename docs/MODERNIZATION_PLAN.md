@@ -1,7 +1,7 @@
 # RequirementPlatform 代码现代化改造规划（Milestone & 双引擎协作规范）
 
 > **定位**：聚焦**代码结构、工程护栏、可读性与可维护性**（不涉及业务 Feature 变更），专为**高速迭代期 + 人机双引擎（Gemini Neon × Codex GPT-6.3 Astra）协同开发**设计。  
-> **状态**：M1 / M2 / M3 已完成（`051c1aa..3ccd79e`，10 个 commit），已通过独立外审验证并正式采纳外审建议，下一阶段切换为**稳定性与可信门禁专项（S1 / S2 / S3）**。
+> **状态**：M1–M3（结构现代化）、S1–S5（稳定性与数据安全加固）已完成并通过 XHigh 终审；S6（规范、文档与 PR 9413 对齐）经独立外审（`e278197`）确认 0 P0、检出 5 项并发与前端边界 P1，已形成 S7 收口建议与长期架构演进边界（见第 7 节）。
 
 ---
 
@@ -33,13 +33,17 @@
 | **M1** | 工程护栏、行为基线与交付链修复 | ✅ 已完成（`942f7a7..348ee26`） | pytest 隔离、`pyproject.toml` + `uv.lock` + 自动导出 `requirements.txt`、`ruff`、ESLint + `npm test`、`package.ps1` 修复、`docs/ARCHITECTURE.md` | 极低 |
 | **M2** | `main.py` 路由分层拆包与去重 | ✅ 已完成（`3b0bfd7..f8ed57a`） | `finalize-kinds` 重复路由去重；按域拆出 `backend/app/routers/`；`main.py` 3,325 → 228 行；完整 OpenAPI + 运行时路由零回归 | 低 |
 | **M3** | 解除反向依赖与核心巨石拆解 | ✅ 已完成（`0cd5863..3ccd79e`） | `design_library_service` 解除 `run_manager -> routes`；`run_manager.py` 阶段拆解（722→123 / 1171→145）；`App.tsx` hooks/modals 抽离（`useState` 56→27） | 中 |
-| **S1** | 外审收口 + 轻量化 P1 修复 | **当前最高优先级（立即执行）** | 修复测试预算冲突（P1-5）、补齐交付缺件（P1-7）、收敛 `routers/` 私有导入（P2-1）、修复 SSE 长连接占池（P1-3）、修复 `finalize-kinds` 并发竞态（P1-4） | 低 |
-| **S2** | Run 生命周期补偿与项目/页面状态统一 | **紧随 S1** | 修复项目删除无视非首页运行 & 多页同号版本 500（P1-2）；修复 `active_run_id=None`、取消/refresh 漏锁与 `commit_version` 后假失败（P1-1） | 中 |
-| **S3** | 并发版本写入一致性与前端切页防护 | **紧随 S2（下一次生产交付前必完成）** | 攻克并发版本写入导致 DB/NAS 内容错配（P0-1）；统一前端页面会话标识防止切页异步串台（P1-6） | 中 |
-| **M4** | 数据库迁移体系、CI 与前后端契约同步 | 后续演进 | 补齐自动化 CI、评估 Alembic 迁移基线、视需求接入 OpenAPI → TS 类型生成 | 中 |
-| **M5** | 深度结构演进与算法子包治理 | 后续演进（暂缓） | `run_manager` 按状态所有权再拆分、设计库写入事务收拢、`ChatTracePane`/`PreviewCanvas` 拆分、视觉基线就绪后再治理算法子包 | 中高 |
+| **S1** | 外审收口 + 轻量化 P1 修复 | ✅ 已完成（`e9904bf..ef88548`） | 修复测试预算冲突（P1-5）、补齐交付缺件（P1-7）、收敛 `routers/` 私有导入（P2-1）、修复 SSE 长连接占池（P1-3）、修复 `finalize-kinds` 并发竞态（P1-4） | 低 |
+| **S2** | Run 生命周期补偿与项目/页面状态统一 | ✅ 已完成（`9602ad1..d327311`） | 修复项目删除无视非首页运行 & 多页同号版本 500（P1-2）；修复 `active_run_id=None`、取消/refresh 漏锁与 `commit_version` 后假失败（P1-1） | 中 |
+| **S3** | 并发版本写入一致性与前端切页防护 | ✅ 已完成（`534d338..04b68d5`） | 攻克并发版本写入导致 DB/NAS 内容错配（P0-1，含 `html_routes.py`）；统一前端 `pageSession` 防止切页异步串台（P1-6） | 中 |
+| **S4** | 提交取消安全、锁边界与容器路径收口 | ✅ 已完成（`573312f..80a3a29`） | 强引用独立提交任务与取消核验（P0-A）、`redesign` 不可变快照目录切换（P0-B）、提交临界区/项目互斥/容器 SFS 路径/剩余前端守卫 | 中 |
+| **S5** | 唯一快照目录、读写锁边界与前端单调合并 | ✅ 已完成（`9cc86b6..aac861f`） | 全版本唯一物理目录 `v{num}_{uuid}`、显式快照根、锁定 `set_baseline`、写者优先 `ProjectRWLock`、Run/SFS 重启恢复、前端按页单调合并（XHigh 终审 `PASS`） | 中 |
+| **S6** | 规范、文档、Agentic Coding 与 PR 9413 对齐 | ✅ 已提交（`168784c..e278197`） | 落地 `AGENTS.md` / `CLAUDE.md` / `.editorconfig` / `scripts/check.sh` / `CODING_STANDARDS.md`；Google Python & TS/React 规范收紧；补齐主要软删除读取入口（外审检出 5 项 P1 转入 S7） | 低 |
+| **S7** | 二轮外审 5 项 P1 闭环与门禁诚实化 | 🟡 待拍板执行 | 闭环 Run 锁内刷新、主屏 SQL 显式镜像、SFS 提交恢复、前端删除时序与末版 loading、门禁脚本严格化与永久回归测试 | 低 |
+| **M4** | 数据库迁移体系、CI 与前后端契约同步 | 后续演进 | 补齐自动化 CI、Alembic 迁移基线 + PG 并发测试、清理剩余 3 项历史 Phase 4 测试契约、视需求接入 OpenAPI → TS 类型生成 | 中 |
+| **M5** | 深度结构演进与算法子包治理 | 后续演进（按触发条件） | 前端 TanStack Query + Zustand 化、移除 `Project` 双写镜像列、Per-Run 隔离工作目录、超长前端组件拆分、视觉基线就绪后治理算法子包 | 中高 |
 
-> **战略调整（采纳独立外审结论）**：暂停盲目继续拆巨石文件，优先通过 **S1 → S2 → S3** 解决已实测复现的**数据一致性、任务生命周期、连接池耗尽与测试可信度**问题，所有修复均采用 **TDD 方式（先固化失败回归测试，再小步修绿）**。
+> **阶段原则**：S7 仅做小而美的精准止血与门禁诚实化（不触碰 M5 大架构重写），复审 `PASS` 后即停止持续重构、全面回归正常业务迭代。
 
 ---
 
@@ -235,3 +239,28 @@ npm run build
   - 将外审的并发双请求交错实验固化为永久回归测试，验证失败后已提交 V1 文件正文保持请求 A 的内容。
 - **S3.2 前端切页异步会话防护（P1-6）**：
   - 统一页面会话标识（page session token），纳入任务提交、重试、临时图上传（含 `finally` 计数递减）与 SSE 订阅回调，防止切页后过期响应清空新页草稿或劫持当前 SSE 连接。
+
+---
+
+## 7. 二轮独立外审（`e278197`）根因分级与 S7 收口建议
+
+> 基于 Astra 对 `f664cc3..e278197` 的严格只读独立外审（含 9 项后端并发/故障注入探针 + 前端真实回调乱序复现）：**0 P0、5 P1、9 P2，路由契约 140 条跨提交零差异**。为避免无限打补丁，按「可局部根治 / 可精准止血（架构债）/ 必须立项 Overhaul」三桶划分处置边界：
+
+### 7.1 桶 1：局部修补即可彻底根治（建议全部纳入 S7）
+- **P1-5（`168784c` 新增回归）**：`App.tsx` 末版删除分支改为复用 `loadVersionPreview(targetPageId, null)`，消除旧预览请求取消后 `loadingPreview` 永久卡死。
+- **P1-3（SFS 孤儿任务）**：`sfs_manager.py` 预生成 `run_id`，将 `await db.commit()` 纳入启动失败恢复 `try` 块，提交结果不确定时通过独立短会话核验落库态再收敛终态（对齐 `RunManager` 协议）。
+- **轻量高收益 P2（按需随手带走）**：
+  - **P2-1**：删除高版本导致 `current_version == baseline_version` 时同步清理过时 `pending_revert_note`（需确认产品语义）。
+  - **P2-4**：`update_*_commit_message` 加页面写锁或原子 `WHERE is_deleted IS FALSE`，禁止写入已软删除版本。
+  - **P2-5**：`create_project_page` / `rename_page` 获取 `project_rw_lock(project_id).shared()`，消除与 `delete_project` 竞争导致的 `StaleDataError`。
+  - **P2-9**：`AppModalsHost.tsx` 为 `HtmlStudioHost` 增加 `key={activePage.id}` 防止跨页复用内部上传状态。
+- **工程门禁与文档诚实化**：`scripts/check.sh` 显式指定不存在的 `ROUTE_CONTRACT_BASELINE` 时直接失败退出（禁止静默自比较）；核心包 Ruff 补上 `D100`；移除脚本内全局 `RUN_TIMEOUT_SECONDS=60` 注入；文档明确区分 148 项核心回归集与 467 项全量测试。
+
+### 7.2 桶 2：当下可精准止血、长期属架构债（建议 S7 止血并补永久回归测试）
+- **P1-1（Run 锁内刷新）**：`run_manager.py` 拿到 `project_rw_lock.shared()` + `page_version_write_lock` 后，以 `populate_existing=True` 刷新 `target_page`，重新确定隐式基线与 `pending_revert_note`，杜绝过期基线与已删版本提示注入大模型。
+- **P1-2（主屏镜像 SQL 显式更新）**：`_sync_project_version()` 改为在锁内显式刷新 `Project` 或执行 SQL `UPDATE projects SET ...`，彻底规避 SQLAlchemy 过期 ORM 脏追踪漏写 `pending_revert_note = None`。
+- **P1-4（前端删除响应时序保护）**：`App.tsx` `handleDeleteVersion` 调整守卫顺序并引入页级写时序保护，防止迟到删除响应将更新后的 V5 running 覆盖回退，同时避免旧闭包 `selectedVersion` 误切当前预览。
+- **P2-6（前后端 redesign 口径一致）**：由后端在页面序列化中提供或前后端统一“仅历史从未生成 V2+ 且 V1 存活时允许重构”的判定（避免前端可见按钮点击报 409）。
+
+### 7.3 桶 3：不纳入 S7，记入长期 Overhaul 路线图
+详见 [`ARCHITECTURE.md` 第 5 节](./ARCHITECTURE.md#5-已知架构边界与长期演进路线overhaul-roadmap)：前端 TanStack Query + Zustand 化、数据库移除 `Project` 主屏冗余列、Per-Run 隔离临时工作目录、多 Worker 队列与 SSE 外置、PostgreSQL CI 并发测试与 Alembic 迁移体系。

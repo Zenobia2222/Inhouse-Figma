@@ -34,7 +34,7 @@ from app.models import (
     UserSetting,
 )
 from app.runners.base import AgentRunContext
-from app.runners.cc_cli import _build_cc_prompt, _is_branch_integration_ctx
+from app.harness import build_generation_prompt, is_branch_integration
 from app.storage import (
     MAX_DESIGN_UPLOAD_BYTES,
     get_nas_design_image_path,
@@ -466,7 +466,7 @@ async def test_revise_with_png_preserves_non_default_viewport(monkeypatch: pytes
         assert seen[0].viewport_width == 506
         assert seen[0].viewport_height == 1086
         assert seen[0].baseline_version == 1
-        assert _is_branch_integration_ctx(seen[0]) is True
+        assert is_branch_integration(seen[0]) is True
     finally:
         await client.aclose()
 
@@ -529,10 +529,10 @@ async def test_redesign_with_png_uses_full_page_build_not_incremental(monkeypatc
         assert len(seen) == 1
         assert seen[0].mode == "redesign"
         assert seen[0].baseline_version == 0
-        assert run_manager_mod._is_v0_static_reconstruction(seen[0])
+        assert run_manager_mod.is_v0_static_reconstruction(seen[0])
         assert seen[0].viewport_width == 1920
         assert seen[0].viewport_height == 1200
-        assert _is_branch_integration_ctx(seen[0]) is False
+        assert is_branch_integration(seen[0]) is False
     finally:
         await client.aclose()
 
@@ -653,8 +653,8 @@ def test_cc_prompt_incremental_branch_contract() -> None:
             ],
         },
     )
-    assert _is_branch_integration_ctx(ctx) is True
-    prompt = _build_cc_prompt(ctx)
+    assert is_branch_integration(ctx) is True
+    prompt = build_generation_prompt(ctx)
     assert "唯一视觉标准" not in prompt
     assert "增量分支融入" in prompt
     assert "图 1" in prompt and "图 2" in prompt and "图 3" in prompt

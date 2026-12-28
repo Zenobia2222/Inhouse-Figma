@@ -1,3 +1,5 @@
+"""Manage project pages and organize page requirements."""
+
 from __future__ import annotations
 
 import httpx
@@ -13,7 +15,6 @@ from app.interaction_doc import (
     organize_requirements,
 )
 from app.models import Project, ProjectPage, Run, SfsRun, UserSetting, utcnow
-from app.services.version_write_service import page_version_write_lock, project_rw_lock
 from app.routers.deps import require_owned_page, require_owned_project
 from app.routers.projects import ensure_project_pages
 from app.routers.serializers import (
@@ -30,6 +31,7 @@ from app.schemas import (
     PageRename,
     UserInfo,
 )
+from app.services.version_write_service import page_version_write_lock, project_rw_lock
 from app.storage import (
     delete_page_storage,
     get_project_workdir,

@@ -5,7 +5,8 @@ import pytest
 from PIL import Image
 from app.rendering.layout_alignment import _align, _local_guard, align_layout
 from app.runners.base import SafeWorkspaceTools, AgentRunContext
-from app.runners.static_batch import _inputs, _parse
+from app.harness import build_generation_prompt
+from app.rendering.static_geometry import static_preview
 from app.matching.texture_geometry import refine_texture, snap_photo
 from app.visual_rsi import render_html_to_png_and_metrics
 from app import storage
@@ -43,34 +44,32 @@ def test_texture_grid_and_current_round(tmp_path):
         viewport_height=300,
     )
     tools = SafeWorkspaceTools(tmp_path)
-    blocks, aliases, refine = _inputs(ctx, "render", tools)
-    assert len(aliases) == 11 and not refine
-    assert [b["type"] for b in blocks] == ["image", "image", "text"]
-    html, css = _parse(
-        '<html><head><style>body{color:red}</style></head><body><img src="@T11@">Hello</body></html>',
-        aliases,
-        False,
-        tools,
-    )
-    assert list(aliases)[10] in html
+    prompt = build_generation_prompt(ctx)
+    paths = [f"./assets/{item['image_hash']}.png" for item in elements]
+    assert len(set(paths)) == 11 and all(path in prompt for path in paths)
+    assert ".context/textures_preview.jpg" in prompt
+    with Image.open(tmp_path / ".context/textures_preview.jpg") as sheet:
+        assert sheet.size == (1200, 624)
+    html = ('<!doctype html><html><head><link rel="stylesheet" href="styles.css"></head>'
+            f'<body><img src="{paths[10]}">Hello texture grid</body></html>')
     tools.write_file("index.html", html)
-    tools.write_file("styles.css", css)
+    tools.write_file("styles.css", "body{color:red}")
     for name in ("v0_render_r1", "v0_render_r2", "v0_diff_r1"):
         Image.new("RGB", (480, 300), "green").save(tmp_path / ".context" / (name + ".png"))
-    ctx.prompt_override = "use .context/v0_render_r1.png"
-    blocks, _, refine = _inputs(ctx, ctx.prompt_override, tools)
-    assert refine and len(blocks) == 5
-    assert "图4为贴图总览" in blocks[-1]["text"] and "素材原始像素尺寸" in blocks[-1]["text"]
-    updated, style = _parse(
-        "<style>p{margin:0}</style><replace><old>Hello</old><new>Bonjour</new></replace>",
-        aliases,
-        True,
-        tools,
-    )
+    ctx.prompt_override = "use .context/v0_render_r1.png and .context/v0_diff_r1.png"
+    assert build_generation_prompt(ctx) == ctx.prompt_override
+    tools.edit_file("index.html", "Hello", "Bonjour")
+    tools.edit_file("styles.css", "color:red}", "color:red}p{margin:0}")
+    updated = tools.read_file("index.html")
+    style = tools.read_file("styles.css")
     assert "Bonjour" in updated and "color:red" in style and "margin:0" in style
-    for invalid in ("<style>", "<style>body{}</style><script>alert(1)</script>", "<style>@T99@</style>"):
-        with pytest.raises(ValueError):
-            _parse(invalid, aliases, True, tools)
+    assert paths[10] in updated
+    assert static_preview(ctx, updated, style, tools)
+    assert not static_preview(ctx, "<style>", style, tools)
+    for invalid in ('<script src="https://example.org/script.js"></script>', '<img src=".context/assets.png">'):
+        assert not static_preview(ctx, updated.replace("</body>", invalid + "</body>"), style, tools)
+    from app.rendering.static_geometry import missing_textures
+    assert missing_textures(updated.replace(paths[10], "@T99@"), {paths[10]: "@T11@"}) == ["@T11@"]
 
 
 def test_no_change_on_blank_or_ambiguous_input():
@@ -139,13 +138,13 @@ async def test_relative_offset_and_noop(tmp_path):
 
 
 def test_canvas_check_uses_requested_viewport():
-    from app.runners.static_batch import _wrong_canvas
+    from app.rendering.static_geometry import wrong_canvas
 
     for width, height in ((1920, 1200), (1280, 720), (960, 800)):
-        assert _wrong_canvas("html,body{width:812px;height:537px}", width, height)
-        assert not _wrong_canvas(f"body{{width:{width}px;height:{height}px}}", width, height)
-        assert not _wrong_canvas("main{width:480px}body{width:100%;height:100vh}", width, height)
-        assert not _wrong_canvas(".body{width:480px}html{max-width:840px}", width, height)
+        assert wrong_canvas("html,body{width:812px;height:537px}", width, height)
+        assert not wrong_canvas(f"body{{width:{width}px;height:{height}px}}", width, height)
+        assert not wrong_canvas("main{width:480px}body{width:100%;height:100vh}", width, height)
+        assert not wrong_canvas(".body{width:480px}html{max-width:840px}", width, height)
 
 
 def test_dark_motif_in_wide_proposal():
@@ -166,17 +165,16 @@ def test_dark_motif_in_wide_proposal():
 
 
 def test_missing_texture_check_distinguishes_references_from_mentions():
-    from app.runners.static_batch import _missing_textures
+    from app.rendering.static_geometry import missing_textures
     aliases = {"./assets/one.png": "@T1@", "./assets/two.png": "@T2@"}
     page = """<!--<img src="./assets/two.png">--><img src="assets/one.png">
         <div data-src="./assets/two.png">./assets/two.png</div>"""
-    assert _missing_textures(page, aliases) == ["@T2@"]
-    assert not _missing_textures(page + '<img src="./assets/two.png"/>', aliases)
+    assert missing_textures(page, aliases) == ["@T2@"]
+    assert not missing_textures(page + '<img src="./assets/two.png"/>', aliases)
 
 
 def test_rendered_section_comments_are_not_treated_as_skeletons():
-    def parse(body):
-        return _parse("<html><style>body{margin:0}</style><body>" + body + "</body></html>", {}, False, None)[0]
+    from app.run_manager import normalize_section_labels as parse
 
     assert "<!--" not in parse("<!-- Footer --><footer class='links'><a>About us</a></footer>")
     for fragment in ("<!-- FOOTER -->", "<!-- Footer --><footer></footer>", "<!-- TODO -->"):

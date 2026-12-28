@@ -1,3 +1,5 @@
+"""Extract, crop, and promote components from design images."""
+
 from __future__ import annotations
 
 import asyncio
@@ -12,26 +14,30 @@ from fastapi import (
     Depends,
     File,
     HTTPException,
+    Query,
     UploadFile,
     status,
 )
 from fastapi.responses import FileResponse
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sse_starlette.sse import EventSourceResponse
 
 from app.auth import get_current_user
-from app.config import settings
-from app.crypto import decrypt_api_key
 from app.database import get_db
 from app.deconstruct import (
     crop_design_regions,
     extract_components_via_vision,
 )
-from app.harness import parse_harness, resolve_deconstruct
+from app.deconstruct_manager import (
+    active_catalog,
+    deconstruct_manager,
+    get_job,
+    prepare_extraction,
+)
 from app.models import (
     ProjectDesign,
     SharedElement,
-    UserSetting,
     utcnow,
 )
 from app.routers.deps import require_owned_project
@@ -47,6 +53,8 @@ from app.schemas import (
     DeconstructFinalizeKindsRequest,
     DeconstructImageOut,
     DeconstructItemOut,
+    DeconstructJobCreate,
+    DeconstructJobOut,
     DeconstructPromoteRequest,
     ElementOut,
     UserInfo,
@@ -195,69 +203,21 @@ async def extract_deconstruct_components(
     db: AsyncSession = Depends(get_db),
 ):
     await require_owned_project(db, project_id, user)
-    try:
-        source_path = resolve_reference_design_path(user.ldap_username, project_id, body.source_hash)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-    if not source_path.exists():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计稿原图不存在，请重新上传")
-
-    logger.info(
-        "deconstruct extract request user=%s project=%s source=%s",
-        user.ldap_username, project_id, body.source_hash[:12],
-    )
-
-    # Resolve user BYOK key
-    user_setting = await db.get(UserSetting, user.ldap_username)
-    if user_setting:
-        try:
-            resolved_key = decrypt_api_key(user_setting.api_key_encrypted)
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"API_KEY_REQUIRED: {exc}")
-    elif settings.require_byok:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="API_KEY_REQUIRED: 请先在右上角配置您的个人 API Key 后再调用图元拆解",
-        )
-    else:
-        resolved_key = settings.llm_api_key
-
-    png_bytes = source_path.read_bytes()
-    from PIL import Image as _PilImage
-    with _PilImage.open(source_path) as im:
-        width, height = im.size
-
-    # F2.5: Query compact active shared elements catalog (<= 60) for single-call auto-match
-    cat_res = await db.execute(
-        select(SharedElement)
-        .where(SharedElement.is_deleted == False)  # noqa: E712
-        .order_by(SharedElement.is_preset.desc(), SharedElement.updated_at.desc())
-        .limit(240)
-    )
-    catalog_elements = [
-        {
-            "id": el.id,
-            "name": el.name,
-            "category": el.category,
-            "image_hash": el.image_hash,
-            "element_kind": getattr(el, "element_kind", None),
-            "appearance_desc": el.appearance_desc or el.purpose or el.description or "",
-        }
-        for el in cat_res.scalars().all()
-    ]
-
-    harness = parse_harness(user_setting.harness_json if user_setting else None)
-    model_id, extract_key, extract_gateway = resolve_deconstruct(user_setting, harness, resolved_key)
+    spec = await prepare_extraction(db, user.ldap_username, project_id, body.source_hash)
+    catalog_elements = await active_catalog(db)
+    await db.close()
+    png_bytes, width, height = await asyncio.to_thread(spec.read)
+    model_id = spec.model
     try:
         raw_items, latency_ms, repaired, warnings = await extract_components_via_vision(
             png_bytes=png_bytes,
             width=width,
             height=height,
-            api_key=extract_key,
-            gateway_base_url=extract_gateway,
+            api_key=spec.key,
+            gateway_base_url=spec.gateway,
             model_id=model_id,
             catalog_elements=catalog_elements,
-            extra_prompt=harness.dc_extra_prompt,
+            extra_prompt=spec.prompt,
         )
     except ValueError as exc:
         logger.warning("deconstruct extract rejected project=%s model=%s: %s", project_id, model_id, exc)
@@ -356,3 +316,39 @@ async def promote_deconstruct_crop_to_shared(
     await db.commit()
     await db.refresh(el)
     return serialize_element(el, user.ldap_username)
+
+
+@router.post("/api/projects/{project_id}/deconstruct/jobs", status_code=202)
+async def create_deconstruct_job(
+    project_id: str, body: DeconstructJobCreate, user: UserInfo = Depends(get_current_user),
+) -> DeconstructJobOut:
+    return await deconstruct_manager.start_job(user.ldap_username, project_id, body.source_hash)
+
+
+@router.get("/api/projects/{project_id}/deconstruct/jobs/{job_id}")
+async def read_deconstruct_job(
+    project_id: str, job_id: str, user: UserInfo = Depends(get_current_user),
+) -> DeconstructJobOut:
+    return await get_job(user.ldap_username, project_id, job_id)
+
+
+@router.get("/api/projects/{project_id}/deconstruct/jobs/{job_id}/stream")
+async def stream_deconstruct_job(
+    project_id: str,
+    job_id: str,
+    after_seq: int = Query(0, ge=0),
+    after_camel: int | None = Query(None, alias="afterSeq", ge=0),
+    user: UserInfo = Depends(get_current_user),
+):
+    await get_job(user.ldap_username, project_id, job_id)
+    return EventSourceResponse(
+        deconstruct_manager.stream(job_id, after_seq if after_camel is None else after_camel),
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/api/projects/{project_id}/deconstruct/jobs/{job_id}/cancel")
+async def cancel_deconstruct_job(
+    project_id: str, job_id: str, user: UserInfo = Depends(get_current_user),
+) -> DeconstructJobOut:
+    return await deconstruct_manager.cancel_job(user.ldap_username, project_id, job_id)

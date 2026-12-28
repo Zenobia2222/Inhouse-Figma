@@ -77,12 +77,16 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
       setSelectedIds(initialSelectedIds)
       fetchElements()
     }
+    // Intentionally sync selection and fetch only on open/category changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, category])
 
   useEffect(() => {
     if (!open) return
     const timer = window.setTimeout(fetchElements, 220)
     return () => window.clearTimeout(timer)
+    // Debounce search queries only; open/category refreshes are handled above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search])
 
   if (!open) return null

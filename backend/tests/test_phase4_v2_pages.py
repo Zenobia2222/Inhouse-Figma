@@ -28,7 +28,7 @@ from app.main import app
 from app.harness import HarnessSettings
 from app.models import Project, ProjectDesign, ProjectPage, ProjectVersion, Run
 from app.runners.base import AgentRunContext, BaseAgentRunner, TraceCallback
-from app.runners.cc_cli import _build_cc_prompt
+from app.harness import build_generation_prompt
 from app.sfs_manager import sfs_manager
 
 
@@ -518,8 +518,8 @@ async def test_v2_flow_assembly_source_mounting_asset_inheritance_and_deletion_i
         # Check manifest inherited_asset_hashes
         assert img_hash in [a["image_hash"] for a in (captured_manifest[0].get("inherited_assets") or [])]
 
-        # Check ClaudeCodeCLIRunner prompt includes Flow assembly instructions
-        cc_prompt = _build_cc_prompt(fctx)
+        # Check Generation prompt includes Flow assembly instructions
+        cc_prompt = build_generation_prompt(fctx)
         assert ".context/source_pages/" in cc_prompt
         assert ".pf-page-" in cc_prompt
         assert "首次联调组装" in cc_prompt and "【本轮模式：重新设计】" not in cc_prompt
@@ -539,7 +539,7 @@ async def test_v2_flow_assembly_source_mounting_asset_inheritance_and_deletion_i
         class FlowRevisionRunner(BaseAgentRunner):
             async def run(self, ctx, emit):
                 assert ctx.baseline_version == 1
-                assert "单文件联调增量迭代" in _build_cc_prompt(ctx)
+                assert "单文件联调增量迭代" in build_generation_prompt(ctx)
                 assert not ctx.elements_manifest.get("source_pages")
                 assert not list((ctx.project_dir / ".context/source_pages").iterdir())
                 assert "规则编辑弹窗" in (ctx.project_dir / "index.html").read_text(encoding="utf-8")

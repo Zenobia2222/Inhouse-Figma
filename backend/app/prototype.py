@@ -112,7 +112,7 @@ def attach(html,actions):
     return html[:pos]+script+html[pos:] if pos>=0 else html+script
 
 
-async def _generate(browser,html,width,height,channel,names,hints,joint=None):
+async def _generate(browser,html,width,height,channel,names,hints,joint=None,*,run_id=None):
     page=await browser.new_page(viewport=dict(width=width,height=height),java_script_enabled=True,
                                 service_workers='block',offline=True)
     page.set_default_timeout(3500)
@@ -163,7 +163,8 @@ async def _generate(browser,html,width,height,channel,names,hints,joint=None):
                 plan = {'actions': []}
             else:
                 from app.layers.layer_review import picture, request_json
-                plan = await request_json(channel,[picture(before)],prompt+extra,4500)
+                trace = {"run_id": run_id, "name": "prototype.generate"} if run_id else {}
+                plan = await request_json(channel,[picture(before)],prompt+extra,4500,**trace)
             if joint is not None and names and isinstance(plan.get('actions'),list):
                 from app.interaction.joint_round import align_labels
                 plan,report['corrected_references']=align_labels(plan,rows)
@@ -270,14 +271,14 @@ async def _generate(browser,html,width,height,channel,names,hints,joint=None):
     return report
 
 
-async def generate(html,width,height,channel,names=None,hints='',joint=None):
+async def generate(html,width,height,channel,names=None,hints='',joint=None,*,run_id=None):
     if re.search(r'<script\b|\son(?:click|load|error)\s*=',html,re.I):
         return dict(status='existing_script_unverified',passed=False,actions=[])
     try:
         async with _RENDER_SEMAPHORE, async_playwright() as pw:
             browser=await pw.chromium.launch(executable_path=discover_chromium_executable(),args=['--disable-gpu'])
             try:
-                return await _generate(browser,html,width,height,channel,names or {},hints,joint)
+                return await _generate(browser,html,width,height,channel,names or {},hints,joint,run_id=run_id)
             finally:
                 await browser.close()
     except Exception as exc:

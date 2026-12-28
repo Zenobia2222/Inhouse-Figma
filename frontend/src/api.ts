@@ -1,9 +1,23 @@
+/**
+ * Backend HTTP & SSE API client.
+ *
+ * Endpoints grouped by domain:
+ *  - Auth, User Keys & Harness Settings
+ *  - Projects, Pages, Versions & Visual Patches
+ *  - Runs & SSE Event Streams
+ *  - Elements, Deconstruct, MasterGo, Design Library & HTML Studio
+ */
+
 import type { RequirementRule, RequirementSection } from './utils/interactionRequirements'
 import type {
   DeconstructCropOut,
   DeconstructExtractOut,
   DeconstructImageOut,
   DeconstructItem,
+  DeconstructJobDoneEvent,
+  DeconstructJobOut,
+  DeconstructJobTraceEvent,
+  DeletePageVersionOut,
   DesignAsset,
   DesignAssetDetail,
   DesignAssetVersion,
@@ -396,7 +410,7 @@ export const api = {
       body: JSON.stringify({ commit_message: commitMessage }),
     }),
   deletePageVersion: (pageId: string, versionNum: number) =>
-    request<{ deleted_version_num: number; page: ProjectPage; versions: ProjectVersion[] }>(
+    request<DeletePageVersionOut>(
       `/api/pages/${pageId}/versions/${versionNum}`,
       { method: 'DELETE' },
     ),
@@ -513,6 +527,115 @@ export const api = {
       body: JSON.stringify({ source_hash: sourceHash }),
       signal,
     }),
+  createDeconstructJob: (projectId: string, sourceHash: string) =>
+    request<DeconstructJobOut>(`/api/projects/${projectId}/deconstruct/jobs`, {
+      method: 'POST',
+      body: JSON.stringify({ source_hash: sourceHash }),
+    }),
+  getDeconstructJob: (projectId: string, jobId: string) =>
+    request<DeconstructJobOut>(
+      `/api/projects/${projectId}/deconstruct/jobs/${encodeURIComponent(jobId)}`,
+    ),
+  cancelDeconstructJob: (projectId: string, jobId: string) =>
+    request<DeconstructJobOut>(
+      `/api/projects/${projectId}/deconstruct/jobs/${encodeURIComponent(jobId)}/cancel`,
+      { method: 'POST' },
+    ),
+  subscribeDeconstructJobStream: (
+    projectId: string,
+    jobId: string,
+    callbacks: {
+      afterSeq?: number
+      onTrace: (event: DeconstructJobTraceEvent) => void
+      onDone: (payload: DeconstructJobDoneEvent) => void
+      onConnectionChange?: (state: 'connected' | 'reconnecting') => void
+      onHeartbeat?: () => void
+    },
+  ): (() => void) => {
+    let closed = false
+    let lastSeq = callbacks.afterSeq ?? 0
+    let es: EventSource | null = null
+    let retryTimer: number | null = null
+    let watchdog: number | undefined
+    const reconnect = () => {
+      if (closed || retryTimer !== null) return
+      window.clearTimeout(watchdog)
+      es?.close()
+      callbacks.onConnectionChange?.('reconnecting')
+      retryTimer = window.setTimeout(connect, 1500)
+    }
+    const received = () => {
+      window.clearTimeout(watchdog)
+      watchdog = window.setTimeout(reconnect, 30000)
+      callbacks.onConnectionChange?.('connected')
+      callbacks.onHeartbeat?.()
+    }
+    const connect = () => {
+      if (closed) return
+      retryTimer = null
+      watchdog = window.setTimeout(reconnect, 30000)
+      const url = `/api/projects/${encodeURIComponent(projectId)}/deconstruct/jobs/${encodeURIComponent(jobId)}/stream?afterSeq=${lastSeq}`
+      es = new EventSource(url, { withCredentials: true })
+      es.addEventListener('ping', received)
+      es.addEventListener('trace', (event) => {
+        try {
+          const parsed = JSON.parse((event as MessageEvent).data) as DeconstructJobTraceEvent
+          if (parsed.job_id !== jobId || parsed.seq <= lastSeq) return
+          received()
+          lastSeq = parsed.seq
+          callbacks.onTrace(parsed)
+        } catch { /* ignore malformed trace */ }
+      })
+      es.addEventListener('done', (event) => {
+        closed = true
+        window.clearTimeout(watchdog)
+        es?.close()
+        try {
+          callbacks.onDone(JSON.parse((event as MessageEvent).data) as DeconstructJobDoneEvent)
+        } catch {
+          callbacks.onDone({
+            job_id: jobId,
+            status: 'failed',
+            error_code: 'STREAM_PARSE_ERROR',
+            error_message: '事件流已结束',
+          })
+        }
+      })
+      es.addEventListener('error', (event) => {
+        const rawData = (event as MessageEvent).data
+        if (typeof rawData === 'string' && rawData.length > 0) {
+          closed = true
+          window.clearTimeout(watchdog)
+          es?.close()
+          try {
+            const parsed = JSON.parse(rawData) as { error_code?: string; error_message?: string }
+            callbacks.onDone({
+              job_id: jobId,
+              status: 'failed',
+              error_code: parsed.error_code ?? 'JOB_INTERRUPTED',
+              error_message: parsed.error_message ?? '拆解任务异常中断，请重试',
+            })
+          } catch {
+            callbacks.onDone({
+              job_id: jobId,
+              status: 'failed',
+              error_code: 'JOB_INTERRUPTED',
+              error_message: '拆解任务异常中断，请重试',
+            })
+          }
+          return
+        }
+        reconnect()
+      })
+    }
+    connect()
+    return () => {
+      closed = true
+      window.clearTimeout(watchdog)
+      if (retryTimer !== null) window.clearTimeout(retryTimer)
+      es?.close()
+    }
+  },
   cropDeconstructItems: (projectId: string, sourceHash: string, items: DeconstructItem[]) =>
     request<DeconstructCropOut>(`/api/projects/${projectId}/deconstruct/crop`, {
       method: 'POST',

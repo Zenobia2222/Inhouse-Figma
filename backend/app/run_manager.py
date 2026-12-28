@@ -1,14 +1,15 @@
+"""Orchestrate prototype generation and visual refinement."""
+
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
 import re
-import shutil
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, AsyncIterator, Callable, Literal, Optional
 
 import httpx
@@ -16,35 +17,68 @@ from fastapi import HTTPException, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.commit_suggester import (
+    fallback_suggest_from_prompt,
+    schedule_ai_commit_suggestion,
+)
 from app.config import settings
-from app.commit_suggester import fallback_suggest_from_prompt, schedule_ai_commit_suggestion
 from app.crypto import decrypt_api_key
 from app.database import async_session_factory
-from app.harness import DEFAULT_FIDELITY_TARGET, DEFAULT_RSI_ROUNDS, MAX_RSI_ROUNDS, clean_gateway_url, parse_harness, resolve_deconstruct
-from app.models import MasterGoBundle, Project, ProjectDesign, ProjectPage, ProjectVersion, Run, RunEvent, SharedElement, UserSetting, new_id, utcnow
+from app.harness import (
+    DEFAULT_FIDELITY_TARGET,
+    DEFAULT_RSI_ROUNDS,
+    MAX_RSI_ROUNDS,
+    Attachment,
+    FailureCategory,
+    UsageStats,
+    clean_gateway_url,
+    is_v0_static_reconstruction,
+    parse_harness,
+    resolve_deconstruct,
+    resolve_model_profile,
+    should_run_visual_rsi,
+    should_verify_interactions,
+    telemetry,
+)
+from app.harness.profiles import generation_kind
 from app.mastergo_pipeline import get_nas_mastergo_bundle_dir
 from app.mastergo_preflight import run_mastergo_preflight
-from app.runners import AgentRunContext, get_agent_runner
+from app.models import (
+    MasterGoBundle,
+    Project,
+    ProjectDesign,
+    ProjectPage,
+    ProjectVersion,
+    Run,
+    RunEvent,
+    SharedElement,
+    UserSetting,
+    new_id,
+    utcnow,
+)
+from app.runners import get_agent_runner
 from app.runners.base import BaseAgentRunner, CardStatus, CardType
+from app.runners.codex_cli import CodexRunError, PrototypeRunContext
 from app.sanitizer import humanize_error, sanitize_text
 from app.schemas import StandardTraceEvent
 from app.services.design_library_service import get_library_version
+from app.services.version_write_service import is_primary_screen as page_is_primary
 from app.services.version_write_service import (
-    is_primary_screen as page_is_primary,
     page_version_write_lock,
     project_rw_lock,
     require_live_project,
+    require_redesign_v1,
     version_write,
 )
 from app.storage import (
+    archive_nas_version_snapshot,
+    atomic_write_bytes,
     atomic_write_text,
     clean_flow_entry,
     clear_workdir_mastergo_context,
     commit_html_to_nas_version,
     commit_workspace_src_to_nas_version,
-    archive_nas_version_snapshot,
     get_nas_deconstruct_asset_path,
-    get_nas_version_src_dir as get_nas_version_src_dir,  # Preserve the existing patch point.
     has_modular_workspace_sources,
     prepare_flow_source_snapshot,
     prepare_run_element_snapshot,
@@ -54,8 +88,15 @@ from app.storage import (
     sync_baseline_to_workdir,
     sync_workdir_assets_to_project_crops,
 )
-from app.validator import ValidationResult, build_preview_html, bundle_local_workspace_html, validate_html_artifact
-from app.runners.cc_cli import _is_v0_static_reconstruction
+from app.storage import (
+    get_nas_version_src_dir as get_nas_version_src_dir,  # Preserve the existing patch point.
+)
+from app.validator import (
+    ValidationResult,
+    build_preview_html,
+    bundle_local_workspace_html,
+    validate_html_artifact,
+)
 from app.visual_rsi import (
     build_rsi_refine_prompt,
     candidate_rank_key,
@@ -66,17 +107,75 @@ from app.visual_rsi import (
 
 if TYPE_CHECKING:
     from app.rendering.css_calibrator import MicroCalibrationResult
-    from app.visual_rsi import PixelFidelityResult, RenderAuditResult, VisualCritiqueResult
+    from app.visual_rsi import (
+        PixelFidelityResult,
+        RenderAuditResult,
+        VisualCritiqueResult,
+    )
 
 logger = logging.getLogger(__name__)
 
+# Legacy design-library callers still access this module attribute.
+_is_v0_static_reconstruction = is_v0_static_reconstruction
 
-_RSI_FILES = ("index.html", "styles.css", "data.js", "app.js")
+
+def _workspace_entries(root: Path):
+    """Walk publishable sources bottom-up without following workspace links."""
+    for path in root.iterdir():
+        if path.name.startswith(".") or path.name == "__pycache__":
+            continue
+        if not path.is_symlink() and path.is_dir():
+            yield from _workspace_entries(path)
+        yield path
+
+
+def normalize_section_labels(html: str) -> str:
+    """Remove redundant labels only when the corresponding section has content."""
+    # A section label immediately before its element is documentation.
+    # Keep standalone skeleton tokens (including TODO) for the validator.
+    html = re.sub(
+        r"<!--\s*(header|footer|main|body)\s*-->(?=\s*<\1(?:\s[^>]*)?>\s*[^<\s]|\s*<\1(?:\s[^>]*)?>\s*<[a-z])",
+        "", html, flags=re.I,
+    )
+    # Generated static templates often use a labelled wrapper rather than
+    # a semantic tag. Keep the validator in charge of actual placeholders.
+    html = re.sub(
+        r"""<!--\s*(header|footer|main|sidebar|content|topbar)\s*-->(?=\s*<(div|section|aside|nav)\b[^>]{0,400}\b(?:id|class)=["'][^"']{0,120}\b\1\b[^"']*["'][^>]*>\s*(?:[^<\s]|<[a-z]))""",
+        "", html, flags=re.I,
+    )
+    return html
+
+
+def review_strips(render_path: str, strips: list[dict]) -> list[str]:
+    """Attach at most two distinct comparisons from the selected RSI round."""
+    stem = render_path.replace("v0_render_", "v0_zoom_").removesuffix(".png")
+    paths = (strip["rel_path"] for strip in strips)
+    return list(dict.fromkeys(path for path in paths if re.fullmatch(re.escape(stem) + r"_\d+\.png", path)))[:2]
+
+
+def _snapshot_rsi_files(workdir: Path) -> dict[str, bytes]:
+    files = {}
+    root_resolved = workdir.resolve()
+    for path in _workspace_entries(workdir):
+        if path.is_symlink():
+            try:
+                target_resolved = path.resolve()
+            except OSError as exc:
+                raise ValueError("RSI 候选文件不能包含符号链接") from exc
+            if target_resolved.is_relative_to(root_resolved):
+                # Clean up benign intra-workspace convenience links (e.g. `ln -s .context/elements assets`)
+                # instead of discarding the entire generated prototype.
+                path.unlink(missing_ok=True)
+                continue
+            raise ValueError("RSI 候选文件不能包含符号链接")
+        if path.is_file():
+            files[path.relative_to(workdir).as_posix()] = path.read_bytes()
+    return files
 
 
 def _same_css_render(previous, current, old_png, new_png):
     """Only deduplicate CSS-only edits. HTML and scripts can change behavior invisibly."""
-    if any(previous.get(k) != current.get(k) for k in _RSI_FILES if k != "styles.css"):
+    if any(previous.get(k) != current.get(k) for k in previous.keys() | current.keys() if k != "styles.css"):
         return False
     from PIL import Image, ImageChops
     try:
@@ -88,13 +187,28 @@ def _same_css_render(previous, current, old_png, new_png):
         return False
 
 
-def _restore_rsi_files(workdir, snapshot):
-    for name in _RSI_FILES:
-        path = workdir / name
-        if name in snapshot:
-            atomic_write_text(path, snapshot[name])
-        elif path.is_file():
+def _restore_rsi_files(workdir: Path, snapshot: dict[str, bytes] | dict[str, str]) -> None:
+    # Legacy text snapshots only described generated HTML/CSS/JS sources.
+    partial = any(isinstance(value, str) for value in snapshot.values())
+    for path in _workspace_entries(workdir):
+        name = path.relative_to(workdir).as_posix()
+        if path.is_symlink():
             path.unlink()
+        elif path.is_dir():
+            if not any(path.iterdir()):
+                path.rmdir()
+        elif name not in snapshot and (not partial or path.suffix in {".html", ".css", ".js"}):
+            path.unlink()
+    for name, data in snapshot.items():
+        atomic_write_bytes(workdir / name, data if isinstance(data, bytes) else data.encode())
+
+
+def _record(method: str, run_id: str, **fields) -> None:
+    """Enqueue only. Export failures must never change a run's outcome."""
+    try:
+        getattr(telemetry, method)(run_id, **fields)
+    except (Exception, asyncio.CancelledError):
+        logger.warning("Telemetry unavailable for %s", method)
 
 
 def _controls_verified(result: dict | None) -> bool:
@@ -125,13 +239,29 @@ async def _review_and_controls(review, controls):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _bounded_review(deadline, **kwargs):
+async def _bounded_review(deadline, *, run_id="", observation_id="", **kwargs):
+    async def review(timeout, attempt):
+        start = time.monotonic()
+        result = None
+        try:
+            result = await asyncio.wait_for(run_visual_critic(**kwargs), timeout=timeout)
+            return result
+        finally:
+            if run_id:
+                ok = bool(result and result.available)
+                _record(
+                    "record_generation", run_id, name="visual_critic", model=kwargs["model_id"],
+                    observation_id=f"{observation_id}_critic_{attempt}", parent_observation_id=observation_id,
+                    duration_ms=int((time.monotonic() - start) * 1000), ok=ok,
+                    usage=getattr(result, "usage", UsageStats()), failure_category="none" if ok else "unavailable",
+                )
+
     # Reserve time for restoring and persisting the selected version.
     budget = deadline - time.monotonic() - 5
     if budget < 1:
         return None
     try:
-        result = await asyncio.wait_for(run_visual_critic(**kwargs), timeout=budget)
+        result = await review(budget, 1)
         # Repairing truncated JSON cannot recover a judgement which was never
         # emitted. Reinspect the same pair of images once, without cherry-picking
         # any complete critiques, and without consuming the persistence reserve.
@@ -140,7 +270,7 @@ async def _bounded_review(deadline, **kwargs):
                 and "JSON" in (result.error or "") and "评分字段" in result.error):
             logger.info("One additional visual review after incomplete scoring fields")
             try:
-                second = await asyncio.wait_for(run_visual_critic(**kwargs), timeout=min(remaining,65))
+                second = await review(min(remaining, 65), 2)
             except (TimeoutError, ValueError, httpx.HTTPError):
                 return result
             if second.available:
@@ -393,14 +523,13 @@ class ConcurrentRunManager:
         if target_page.page_type == "flow" and not build_baseline and not source_page_specs:
             raise HTTPException(status_code=400, detail="首次联调请至少选择一个已生成版本的单页。")
         if effective_baseline > 0:
-            ver_check = await db.execute(
-                select(ProjectVersion).where(
-                    ProjectVersion.page_id == target_page.id,
-                    ProjectVersion.version_num == effective_baseline,
-                    ProjectVersion.is_deleted.is_(False),
-                )
+            baseline_query = select(ProjectVersion.id).where(
+                ProjectVersion.project_id == project_id,
+                ProjectVersion.page_id == target_page.id,
+                ProjectVersion.version_num == effective_baseline,
+                ProjectVersion.is_deleted.is_(False),
             )
-            if not ver_check.scalar_one_or_none():
+            if not await db.scalar(baseline_query):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"指定的基线版本 V{effective_baseline} 不存在",
@@ -435,6 +564,10 @@ class ConcurrentRunManager:
         async with project_rw_lock(project_id).shared(), page_version_write_lock(target_page.id):
             try:
                 await require_live_project(db, project_id)
+                if request.mode == "redesign":
+                    await require_redesign_v1(db, project_id, target_page.id)
+                if effective_baseline > 0 and not await db.scalar(baseline_query):
+                    raise HTTPException(status_code=400, detail=f"指定的基线版本 V{effective_baseline} 不存在")
                 await request.claim_page(db, run, target_page, clean_mg_bundle_id, is_primary_screen)
                 # Check and reserve without yielding to another request on this event loop.
                 if self.active_slot_count >= settings.max_concurrent_runs:
@@ -685,7 +818,7 @@ class ConcurrentRunManager:
         execution.new_session_id = session_id
         try:
             await execution.prepare_workspace()
-            if execution.png_rebuild and int(v0_rsi_max_rounds or 0) >= 1:
+            if should_run_visual_rsi(execution.ctx, v0_rsi_max_rounds):
                 await _VisualRefinement(execution).run_rounds()
             else:
                 await execution.run_and_validate()
@@ -703,6 +836,7 @@ class ConcurrentRunManager:
 
         except asyncio.TimeoutError:
             execution.final_status = "timeout"
+            execution.failure_category = FailureCategory.TIMEOUT.value
             execution.error_code = "AGENT_TIMEOUT"
             execution.error_safe = f"AI 任务已超过 {execution.timeout_seconds} 秒硬超时限制，进程已强杀并自动还原上一版本 V{execution.baseline_version}。"
             execution.error_detail = f"TimeoutError: exceeded {execution.timeout_seconds}s hard timeout."
@@ -720,7 +854,14 @@ class ConcurrentRunManager:
         except Exception as exc:
             execution.final_status = "failed"
             execution.error_safe = humanize_error(exc)
-            if execution.error_code != "ARTIFACT_INVALID" and "并发数已达上限" in execution.error_safe:
+            if isinstance(exc, CodexRunError):
+                execution.failure_category = exc.failure_category.value
+                if exc.failure_category == FailureCategory.RATE_LIMIT:
+                    execution.error_code = "CONCURRENCY_LIMIT"
+                    execution.error_safe = humanize_error("HTTP 429 rate limit")
+                else:
+                    execution.error_code = exc.failure_category.name
+            elif execution.error_code != "ARTIFACT_INVALID" and "并发数已达上限" in execution.error_safe:
                 execution.error_code = "CONCURRENCY_LIMIT"
             else:
                 execution.error_code = execution.error_code or "GATEWAY_ERROR"
@@ -1134,7 +1275,7 @@ class _RunRequest:
             try:
                 resolved_api_key = decrypt_api_key(user_setting.api_key_encrypted)
             except ValueError as exc:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"API_KEY_REQUIRED: {exc}")
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"API_KEY_REQUIRED: {exc}") from exc
         elif settings.require_byok:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -1152,8 +1293,8 @@ class _RunRequest:
             crop_hash = str(pa.get("crop_hash") or "").strip().lower()
             try:
                 crop_path = get_nas_deconstruct_asset_path(self.user_ldap, self.project_id, "crops", crop_hash)
-            except ValueError:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法的私有图元裁片 Hash")
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法的私有图元裁片 Hash") from exc
             if not crop_path.exists():
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST, detail="部分私有图元裁片文件不存在，请重新裁切"
@@ -1426,54 +1567,29 @@ class _RunRequest:
         resolved_api_key: str,
     ) -> None:
         # Prepare runtime snapshot parameters: per-user BYOK settings override root .env defaults
-        configured_engine = settings.protoforge_runner_engine
-        if configured_engine == "auto":
-            engine_type = "codex_cli" if clean_mg_bundle_id else "cc_cli"
-        else:
-            engine_type = configured_engine
+        engine_type = "codex_cli"
         gateway_url = (
             clean_gateway_url(user_setting.gateway_base_url if user_setting else None) or settings.llm_gateway_base_url
         )
         temperature: Optional[float] = 0.4
         harness = parse_harness(user_setting.harness_json if user_setting else None)
         critic_model, critic_key, critic_gateway = "", "", ""
-        if engine_type == "codex_cli":
-            protocol = "openai-responses"
-            model_name = (
-                (user_setting.preferred_model if user_setting and user_setting.preferred_model else None)
-                or settings.codex_model_id
-                or "uih-oa-6.3"
-            ).strip()
-            allowed_tools = ""
-            max_tokens = 32768
-            timeout_seconds = settings.run_timeout_seconds
-            harness_opts = {}
-        else:
-            if (
-                not clean_mg_bundle_id
-                and self.reference_image_hash
-                and not build_baseline
-                and harness.gen_v0_rsi_max_rounds
-            ):
-                critic_model, critic_key, critic_gateway = resolve_deconstruct(user_setting, harness, resolved_api_key)
-            protocol = "anthropic-messages"
-            model_name = (
-                (user_setting.preferred_model if user_setting and user_setting.preferred_model else None)
-                or settings.locked_model_id
-                or "claude-sonnet-4-6"
-            ).strip()
-            allowed_tools = (
-                harness.gen_allowed_tools or settings.agent_allowed_tools or "Read,Write,Edit,Glob,Grep"
-            ).strip()
-            max_tokens = harness.gen_max_output_tokens
-            timeout_seconds = harness.gen_timeout_seconds
-            harness_opts = {
-                "file_layout": harness.gen_file_layout,
-                "early_stop": harness.gen_early_stop,
-                "thinking_tokens": harness.gen_thinking_tokens,
-                "small_model": harness.gen_small_model.strip(),
-                "extra_prompt": harness.gen_extra_prompt,
-            }
+        if not clean_mg_bundle_id and not build_baseline and harness.gen_v0_rsi_max_rounds and (
+            self.reference_image_hash or resolved_reference_images
+            or any(item.get("source") == "private_crop" for item in all_snapshots)
+        ):
+            critic_model, critic_key, critic_gateway = resolve_deconstruct(user_setting, harness, resolved_api_key)
+        protocol = "openai-responses"
+        preferred = user_setting.preferred_model if user_setting else None
+        model_name = (preferred or "").strip() or settings.codex_model_id
+        allowed_tools = ""
+        max_tokens = 32768
+        timeout_seconds = settings.run_timeout_seconds
+        harness_opts = {
+            "file_layout": harness.gen_file_layout,
+            "early_stop": harness.gen_early_stop,
+            "extra_prompt": harness.gen_extra_prompt,
+        }
 
         elem_dicts = [
             {
@@ -1598,6 +1714,11 @@ class _RunExecution:
     critic_model: str
     critic_protocol: str
 
+    started_at: float = field(init=False, default_factory=time.monotonic)
+    preserve_sources: bool = field(init=False, default=False)
+    selected_fidelity: float | None = field(init=False, default=None)
+    target_reached: bool | None = field(init=False, default=None)
+    failure_category: str = field(init=False, default="")
     last_assistant_summary: str = field(init=False, default="")
     rsi_stage: Optional[str] = field(init=False, default=None)
     final_status: str = field(init=False, default="failed")
@@ -1611,8 +1732,7 @@ class _RunExecution:
     build_baseline: int = field(init=False)
     baseline_path: str | None = field(init=False)
     manifest: dict = field(init=False)
-    ctx: AgentRunContext = field(init=False)
-    png_rebuild: bool = field(init=False)
+    ctx: PrototypeRunContext = field(init=False)
     runner: BaseAgentRunner = field(init=False)
     index_file: Path = field(init=False)
     run_t0: float = field(init=False)
@@ -1644,11 +1764,15 @@ class _RunExecution:
         if not version_num:
             return None
         async with async_session_factory() as db:
-            return await db.scalar(select(ProjectVersion.nas_path).where(
+            path = await db.scalar(select(ProjectVersion.nas_path).where(
                 ProjectVersion.project_id == self.project_id,
                 ProjectVersion.page_id == page_id,
                 ProjectVersion.version_num == version_num,
+                ProjectVersion.is_deleted.is_(False),
             ))
+            if not path:
+                raise FileNotFoundError(f"页面 {page_id} 的版本 V{version_num} 不存在或已删除")
+            return path
 
     async def restore_baseline(self) -> None:
         # Cancellation may arrive after a redesign has durably switched V1.
@@ -1697,7 +1821,7 @@ class _RunExecution:
         modular_src_present = has_modular_workspace_sources(self.workdir)
         generation_mode = determine_generation_mode(self.page_type, modular_src_present)
 
-        self.ctx = AgentRunContext(
+        self.ctx = PrototypeRunContext(
             run_id=self.run_id,
             project_id=self.project_id,
             user_ldap=self.user_ldap,
@@ -1733,36 +1857,14 @@ class _RunExecution:
             **(self.harness_opts or {}),
         )
 
-        self.png_rebuild = self.engine_type == "cc_cli" and _is_v0_static_reconstruction(self.ctx)
-        if (
-            settings.ds_static_batch_enabled
-            and self.png_rebuild
-            and (
-                self.model_name == "deepseek-flash"
-                or (
-                    self.supports_vision
-                    and not shutil.which("claude")
-                    and self.ctx.elements_manifest.get("reference_image_path")
-                    and len(self.ctx.elements_manifest.get("reference_images") or []) <= 1
-                )
-            )
-        ):
-            self.engine_type = "direct_anthropic"
         self.runner = get_agent_runner(self.engine_type)
         self.index_file = self.workdir / "index.html"
         self.run_t0 = time.monotonic()
         self.deadline = self.run_t0 + self.timeout_seconds
-        self.joint_enabled = bool(
-            self.png_rebuild
-            and not re.search(
-                r"仅静态|纯静态|静态(?:页面|网页|\s*HTML)|无需交互|不用交互|禁止(?:脚本|交互)|static only|no (?:js|javascript)",
-                self.prompt,
-                re.I,
-            )
-        )
+        self.joint_enabled = should_verify_interactions(self.ctx)
         self.joint_history = []
         self.selected_actions = None
-        from app.interaction.joint_round import summary, lost
+        from app.interaction.joint_round import lost, summary
 
         self.joint_summary = summary
         self.joint_lost = lost
@@ -1771,8 +1873,8 @@ class _RunExecution:
         return resolve_project_asset_image_path(self.user_ldap, self.project_id, h)
 
     async def check_interactions(self, source: str, idx: int | str, previous: Optional[dict]) -> dict:
-        from app.prototype import generate
         from app.interaction.action_contract import requirements
+        from app.prototype import generate
         from app.validator import inject_offline_csp
 
         t0 = time.monotonic()
@@ -1812,12 +1914,29 @@ class _RunExecution:
         )
         return result
 
+    async def execute_turn(self, idx: int, timeout: float) -> str:
+        self.ctx.last_run_result = None
+        timed_out = False
+        try:
+            async with asyncio.timeout(timeout):
+                return await self.runner.run(self.ctx, self.emit)
+        except TimeoutError:
+            # An outer deadline cancels the adapter before its own timer fires.
+            # Report a deadline as timeout, preserving the adapter result on ctx.
+            timed_out = True
+            raise
+        finally:
+            result = self.ctx.last_run_result
+            if result:
+                _record(
+                    "record_generation", self.run_id, name="codex.exec", observation_id=f"round_{idx}",
+                    model=self.model_name, usage=result.usage, duration_ms=result.duration_ms, ok=result.ok,
+                    failure_category=FailureCategory.TIMEOUT.value if timed_out else result.failure_category.value,
+                    metadata={"tool_calls": result.tool_calls},
+                )
+
     async def run_and_validate(self) -> None:
-        # Execute AgentRunner under hard timeout
-        self.new_session_id = await asyncio.wait_for(
-            self.runner.run(self.ctx, self.emit),
-            timeout=self.timeout_seconds,
-        )
+        self.new_session_id = await self.execute_turn(1, self.timeout_seconds)
 
         # PF-003 HTML Artifact Validation Gate before committing to NAS
         val_start = time.monotonic()
@@ -1828,6 +1947,8 @@ class _RunExecution:
         if self.page_type == "flow":
             clean_flow_entry(self.workdir)
         raw_html = self.index_file.read_text(encoding="utf-8", errors="replace")
+        if is_v0_static_reconstruction(self.ctx):
+            raw_html = normalize_section_labels(raw_html)
         bundled_html, self.bundled_files = bundle_local_workspace_html(raw_html, self.workdir)
 
         # Sync newly generated/split assets in workdir/assets/ back into project NAS crops/
@@ -1883,8 +2004,8 @@ class _RunExecution:
             raise ValueError(f"HTML 校验失败：{reason}（系统已自动保留上一版本完好）")
 
     async def attach_interactions(self) -> None:
-        from app.prototype import generate, attach
         from app.interaction.action_contract import requirements
+        from app.prototype import attach, generate
         from app.validator import inject_offline_csp
 
         await self.emit(
@@ -1982,7 +2103,7 @@ class _RunExecution:
                 self.user_ldap, self.project_id, next_ver, self.validation.normalized_html, page_id=self.page_id,
                 nas_path=ver_row.nas_path,
             )
-            if has_modular_workspace_sources(self.workdir):
+            if getattr(self, "preserve_sources", False) or has_modular_workspace_sources(self.workdir):
                 commit_workspace_src_to_nas_version(
                     self.user_ldap, self.project_id, next_ver, self.workdir, page_id=self.page_id,
                     nas_path=ver_row.nas_path,
@@ -2054,6 +2175,26 @@ class _RunExecution:
         )
 
     async def finish(self) -> None:
+        success = self.final_status == "success"
+        profile = resolve_model_profile(self.model_name).prompt_profile
+        _record(
+            "record_trace", self.run_id, name="prototype.run",
+            task_kind=generation_kind(self.ctx) if hasattr(self, "ctx") else "prototype",
+            user_ldap=self.user_ldap, project_id=self.project_id, page_id=self.page_id,
+            ok=success, duration_ms=int((time.monotonic() - self.started_at) * 1000),
+            metadata={
+                "model": self.model_name, "mode": self.mode, "result_version": self.new_version_num,
+                "failure_category": self.failure_category or (self.error_code or "none").lower(),
+                # The shared exporter masks all keys containing "prompt".
+                "prompt_profile": profile, "template_profile": profile,
+            },
+        )
+        for name, value in (
+            ("selected_fidelity", self.selected_fidelity), ("target_reached", self.target_reached),
+            ("artifact_valid", bool(getattr(self, "validation", None) and self.validation.ok)),
+            ("commit_success", success),
+        ):
+            _record("record_score", self.run_id, name=name, value=value)
         if self.workdir is not None:
             try:
                 clear_workdir_mastergo_context(self.workdir)
@@ -2099,6 +2240,7 @@ class _VisualRefinement:
     rsi_rounds_log: list[dict] = field(init=False)
     cur_session_id: Optional[str] = field(init=False)
     next_refine_prompt: Optional[str] = field(init=False)
+    current_files: dict[str, bytes] = field(init=False)
 
     async def run_rounds(self) -> None:
         # US-09: Bounded V0 Static Reconstruction + 3-Tier Quantitative Constraint & Visual RSI Loop
@@ -2143,6 +2285,8 @@ class _VisualRefinement:
                 round_bundled_files: list[str] = []
             else:
                 raw_html = self.run.index_file.read_text(encoding="utf-8", errors="replace")
+                if is_v0_static_reconstruction(self.run.ctx):
+                    raw_html = normalize_section_labels(raw_html)
                 bundled_html, round_bundled_files = bundle_local_workspace_html(raw_html, self.run.workdir)
                 round_validation = validate_html_artifact(bundled_html, asset_resolver=self.run.asset_resolver)
                 round_valid = round_validation.ok
@@ -2150,6 +2294,7 @@ class _VisualRefinement:
             self.run.val_ms = int((time.monotonic() - val_start) * 1000)
 
             if not round_valid or round_validation is None:
+                self.score_candidate(round_idx, None, None, None, None, False)
                 reason = "；".join(self.last_validation_errors)
                 await self.run.emit(
                     "validate",
@@ -2250,24 +2395,25 @@ class _VisualRefinement:
             self.run.ctx.refine_baseline = self.best_candidate["render_rel"]
         self.run.ctx.session_id = self.cur_session_id
         self.run.ctx.prompt_override = self.next_refine_prompt
-        if (
-            round_idx >= 3
-            and self.best_candidate
-            and self.next_refine_prompt
-            and settings.ds_static_batch_enabled
-            and self.run.model_name == "deepseek-flash"
-            and _is_v0_static_reconstruction(self.run.ctx)
-        ):
-            self.run.ctx.prompt_override = "[完整候选]\n" + self.next_refine_prompt
-            await self.run.emit("validate", "running", "生成独立候选，与当前最佳版本重新比对", "保留已有文件快照", 0)
-        self.run.ctx.timeout_seconds = max(30, int(round_budget))
+        self.run.ctx.refine_images = ()
+        if self.best_candidate:
+            best = self.best_candidate
+            images = [Attachment(self.run.workdir / best["render_rel"], "render")]
+            if best.get("diff_rel"):
+                images.append(Attachment(self.run.workdir / best["diff_rel"], "diff"))
+            strips = review_strips(best["render_rel"], best["zoom_strips"])
+            images.extend(Attachment(self.run.workdir / path, "other") for path in strips)
+            context_dir = (self.run.workdir / ".context").resolve()
+            self.run.ctx.refine_images = tuple(
+                img for img in images if img.path.is_file()
+                and context_dir.is_relative_to(self.run.workdir.resolve())
+                and img.path.resolve().is_relative_to(context_dir)
+            )
+        self.run.ctx.timeout_seconds = max(1, int(round_budget))
 
         try:
-            self.cur_session_id = await asyncio.wait_for(
-                self.run.runner.run(self.run.ctx, self.run.emit),
-                timeout=round_budget,
-            )
-        except (TimeoutError, ValueError, httpx.HTTPError) as exc:
+            self.cur_session_id = await self.run.execute_turn(round_idx, round_budget)
+        except (TimeoutError, CodexRunError, ValueError, httpx.HTTPError) as exc:
             if not self.best_candidate:
                 raise
             self.rsi_rounds_log.append({"round": round_idx, "error": type(exc).__name__})
@@ -2283,15 +2429,9 @@ class _VisualRefinement:
         return True
 
     async def skip_unchanged_round(self, round_idx: int) -> bool:
-        if (
-            self.best_candidate
-            and set(self.best_candidate["files"])
-            == {name for name in _RSI_FILES if (self.run.workdir / name).is_file()}
-            and all(
-                (self.run.workdir / name).is_file() and (self.run.workdir / name).read_text(encoding="utf-8") == content
-                for name, content in self.best_candidate["files"].items()
-            )
-        ):
+        self.current_files = await asyncio.to_thread(_snapshot_rsi_files, self.run.workdir)
+        if self.best_candidate and self.best_candidate["files"] == self.current_files:
+            self.score_candidate(round_idx, None, None, None, None, False)
             previous_round = self.best_candidate["round_idx"]
             await self.run.emit(
                 "validate", "success", f"第 {round_idx} 轮未改变页面，沿用第 {previous_round} 轮质检", "跳过重复质检", 0
@@ -2318,13 +2458,7 @@ class _VisualRefinement:
         round_bundled_files: list[str],
     ) -> Optional[tuple[dict, str, Optional[dict]]]:
         # Capture workspace file snapshot for y_best rollback safety
-        snap_files: dict[str, str] = {}
-        for fname in _RSI_FILES:
-            fp = self.run.workdir / fname
-            if fp.is_file():
-                snap_files[fname] = fp.read_text(encoding="utf-8", errors="replace")
-
-        # Tier 1 + Tier 2 + Tier 3 Constraint Evaluation
+        snap_files = self.current_files
         render_rel = f".context/v0_render_r{round_idx}.png"
         diff_rel = f".context/v0_diff_r{round_idx}.png"
         render_png = self.run.workdir / render_rel
@@ -2374,6 +2508,7 @@ class _VisualRefinement:
                 render_png,
             )
         ):
+            self.score_candidate(round_idx, None, None, None, None, False)
             previous_round = self.best_candidate["round_idx"]
             _restore_rsi_files(self.run.workdir, self.best_candidate["files"])
             self.cur_session_id = self.run.new_session_id = None
@@ -2400,7 +2535,10 @@ class _VisualRefinement:
         zoom_strips: list[dict] = []
         if audit.available and pixel and pixel.available:
             try:
-                from app.rendering.cv_inspector import reconcile_dom_vs_cv_boxes, render_zoomed_comparison_strips
+                from app.rendering.cv_inspector import (
+                    reconcile_dom_vs_cv_boxes,
+                    render_zoomed_comparison_strips,
+                )
 
                 if isinstance(cv_bp, dict) and cv_bp and audit.dom_control_rects:
                     cv_mismatches = reconcile_dom_vs_cv_boxes(audit.dom_control_rects, cv_bp)
@@ -2473,7 +2611,7 @@ class _VisualRefinement:
                         audit.render_ms,
                     )
                     pending_review = _bounded_review(
-                        self.run.deadline,
+                        self.run.deadline, run_id=self.run.run_id, observation_id=f"round_{round_idx}",
                         reference_png=self.ref_png_path,
                         rendered_png=render_png,
                         audit=audit,
@@ -2540,6 +2678,16 @@ class _VisualRefinement:
         )
         return pixel, critique, checked_controls, rank
 
+    def score_candidate(self, idx, pixel, critique, overall, interaction, accepted):
+        for name, value in (
+            ("pixel_fidelity", pixel.pixel_score if pixel and pixel.available else None),
+            ("critic_fidelity", critique.fidelity_score if critique and critique.available else None),
+            ("overall_fidelity", overall),
+            ("interaction_verified", _controls_verified(interaction) if interaction is not None else None),
+            ("candidate_accepted", accepted),
+        ):
+            _record("record_score", self.run.run_id, name=name, value=value, observation_id=f"round_{idx}")
+
     async def select_candidate(
         self, round_idx: int, cand: dict, preview_html: str, checked_controls: Optional[dict]
     ) -> bool:
@@ -2565,6 +2713,7 @@ class _VisualRefinement:
                 )
                 take = bool(valid and no_loss and (visual_better or (same_visual and more)))
             j.update(accepted=take, visual_preferred=visual_better, score=cand["overall_score"])
+        self.score_candidate(round_idx, cand["pixel"], critique, cand["overall_score"], cand.get("interaction"), take)
         if take:
             self.best_candidate = cand
         else:
@@ -2660,7 +2809,7 @@ class _VisualRefinement:
             and self.best_candidate["overall_score"] >= 75.0
             and (
                 "styles.css" in self.best_candidate["files"]
-                or "</head>" in self.best_candidate["files"].get("index.html", "")
+                or b"</head>" in self.best_candidate["files"].get("index.html", b"")
             )
             and (float(self.run.timeout_seconds) - (time.monotonic() - self.run.run_t0)) >= 45.0
         ):
@@ -2676,14 +2825,15 @@ class _VisualRefinement:
                     self.best_candidate["validation"].referenced_hashes,
                     asset_resolver=self.run.asset_resolver,
                 )
-                cal = await run_css_micro_calibration(
+                cal = await self.measure_calibration(
+                    run_css_micro_calibration,
                     inlined_html=cal_preview,
                     ref_png=self.ref_png_path,
                     worst_zones=best_pixel.worst_zones,
                     viewport_w=self.run.viewport_width,
                     viewport_h=self.run.viewport_height,
                     max_evals=75,
-                    max_seconds=12.0 if self.run.model_name == "deepseek-flash" else 28.0,
+                    max_seconds=resolve_model_profile(self.run.model_name).calibration_max_seconds,
                 )
                 if cal.applied and cal.css_block:
                     await self.evaluate_calibration(cal, best_pixel)
@@ -2691,16 +2841,29 @@ class _VisualRefinement:
                 logger.debug("Layer 3 CSS micro-calibration skipped: %s", cal_exc)
                 _restore_rsi_files(self.run.workdir, self.best_candidate["files"])
 
+    async def measure_calibration(self, calibrator, **kwargs):
+        start = time.monotonic()
+        cal = None
+        try:
+            cal = await calibrator(**kwargs)
+            return cal
+        finally:
+            ok = bool(cal and not cal.error)
+            _record(
+                "record_generation", self.run.run_id, name="micro_calibration", observation_id="round_calibrated",
+                model="css", usage=UsageStats(), duration_ms=int((time.monotonic() - start) * 1000),
+                ok=ok, failure_category="none" if ok else "calibration_failed",
+            )
+
     async def evaluate_calibration(self, cal: MicroCalibrationResult, best_pixel: PixelFidelityResult) -> None:
         cal_files = dict(self.best_candidate["files"])
         if "styles.css" in cal_files:
-            cal_files["styles.css"] = cal_files["styles.css"].rstrip() + "\n" + cal.css_block
-        elif "index.html" in cal_files and "</head>" in cal_files["index.html"]:
+            cal_files["styles.css"] = cal_files["styles.css"].rstrip() + b"\n" + cal.css_block.encode()
+        else:
             cal_files["index.html"] = cal_files["index.html"].replace(
-                "</head>", f"<style>{cal.css_block}</style></head>", 1
+                b"</head>", f"<style>{cal.css_block}</style></head>".encode(), 1
             )
-        for fname, ftext in cal_files.items():
-            atomic_write_text(self.run.workdir / fname, ftext)
+        _restore_rsi_files(self.run.workdir, cal_files)
         cal_raw_html = (self.run.workdir / "index.html").read_text(encoding="utf-8", errors="replace")
         cal_bundled, cal_bundled_files = bundle_local_workspace_html(cal_raw_html, self.run.workdir)
         cal_val = validate_html_artifact(cal_bundled, asset_resolver=self.run.asset_resolver)
@@ -2740,7 +2903,7 @@ class _VisualRefinement:
             ):
                 await self.run.emit("validate", "running", "微调后复检", "复核微调是否改善页面", 0)
                 cal_crit = await _bounded_review(
-                    self.run.deadline,
+                    self.run.deadline, run_id=self.run.run_id, observation_id="round_calibrated",
                     reference_png=self.ref_png_path,
                     rendered_png=cal_png,
                     audit=cal_audit,
@@ -2772,14 +2935,16 @@ class _VisualRefinement:
                     and (not _controls_verified(self.best_candidate["interaction"]) or _controls_verified(cal_actions))
                 )
                 cal_item.update(accepted=False, score=cal_rank[2])
-            if (
+            accepted = bool(
                 allow_cal
                 and cal_crit
                 and cal_crit.available
                 and cal_rank[:-1] > self.best_candidate["rank"][:-1]
                 and cal_pix.available
                 and cal_pix.pixel_score > best_pixel.pixel_score
-            ):
+            )
+            self.score_candidate("calibrated", cal_pix, cal_crit, cal_rank[2], cal_actions, accepted)
+            if accepted:
                 if self.run.joint_enabled:
                     cal_item["accepted"] = True
                 self.best_candidate = {
@@ -2885,6 +3050,10 @@ class _VisualRefinement:
         except Exception:
             logger.exception("Could not persist RSI report for %s", self.run.run_id)
 
+        self.run.preserve_sources = True
+        self.run.target_reached = passed
+        self.run.selected_fidelity = self.best_candidate["overall_score"]
+        sync_workdir_assets_to_project_crops(self.run.user_ldap, self.run.project_id, self.run.workdir)
         self.run.selected_actions = self.best_candidate.get("interaction")
         self.run.validation = self.best_candidate["validation"]
         self.run.bundled_files = self.best_candidate["bundled_files"]

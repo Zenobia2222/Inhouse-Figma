@@ -1,0 +1,496 @@
+{
+  "schema_version": "1.0",
+  "environment_meta": {
+    "cli_version": "codex-cli 0.180.0",
+    "model": "gpt-5.4",
+    "prompt_fingerprint": "c949300e79148c2a",
+    "profile_hashes": {
+      "screen_create": "9642bed316fce7e4",
+      "screen_iterate": "bce5806afd8b8318",
+      "design_rebuild": "a0e857714eeb0c48",
+      "visual_refine": "e65f973ed9518da0",
+      "flow": "203bfb4481e2b091",
+      "mastergo": "861196e5edec815f",
+      "sfs": "401b039635b5e1e1",
+      "interaction": "da06700e11430266",
+      "deconstruct": "0ff503ff876c2e96"
+    },
+    "scorer_version": "1.0",
+    "browser_font_env": "Chromium 136 / Noto Sans CJK SC (synthetic)"
+  },
+  "samples": [
+    {
+      "id": "pure_text-01",
+      "category": "pure_text",
+      "title": "图书检索",
+      "input": {
+        "task_kind": "screen_create",
+        "prompt": "生成含检索框和借阅列表的图书页。"
+      },
+      "input_sha256": "964cc0e904ec6776ea8648eeb602de2885051cc34e6a0ac29b88450b2dfdda16",
+      "expected": {
+        "required_anchors": [
+          "search",
+          "loans"
+        ]
+      },
+      "replay": {
+        "status": "success",
+        "latency_ms": 950,
+        "usage": {
+          "input_tokens": 800,
+          "cached_input_tokens": 0,
+          "output_tokens": 410
+        },
+        "html_valid": true,
+        "anchors_present": [
+          "search",
+          "loans"
+        ]
+      }
+    },
+    {
+      "id": "dense_design-01",
+      "category": "dense_design",
+      "title": "库存矩阵",
+      "input": {
+        "task_kind": "design_rebuild",
+        "viewport": [
+          1440,
+          900
+        ],
+        "reference": {
+          "columns": 12,
+          "rows": 24,
+          "sidebar_width": 210,
+          "row_height": 32,
+          "header_height": 64
+        }
+      },
+      "input_sha256": "f5a53ce8cc8f14008884c7539b006754efead027f20f1074e2dd5716153ec6cd",
+      "expected": {
+        "required_anchors": [
+          "sidebar",
+          "grid",
+          "header"
+        ],
+        "visual_score_floor": 0.9
+      },
+      "replay": {
+        "status": "success",
+        "latency_ms": 8300,
+        "usage": {
+          "input_tokens": 4500,
+          "cached_input_tokens": 800,
+          "output_tokens": 2000
+        },
+        "html_valid": true,
+        "anchors_present": [
+          "sidebar",
+          "grid",
+          "header"
+        ],
+        "visual_score": 0.93
+      }
+    },
+    {
+      "id": "multi_ref-01",
+      "category": "multi_ref",
+      "title": "融合卡片与导航",
+      "input": {
+        "task_kind": "design_rebuild",
+        "references": [
+          {
+            "role": "cards",
+            "radius": 16,
+            "columns": 3
+          },
+          {
+            "role": "navigation",
+            "height": 56,
+            "color": "#333366"
+          }
+        ]
+      },
+      "input_sha256": "9af811dfb54ff4d3604426c0a0096db0771c93616b3e3ff240b1b1237c138992",
+      "expected": {
+        "required_anchors": [
+          "cards",
+          "nav"
+        ],
+        "visual_score_floor": 0.85
+      },
+      "replay": {
+        "status": "success",
+        "latency_ms": 5400,
+        "usage": {
+          "input_tokens": 3200,
+          "cached_input_tokens": 1000,
+          "output_tokens": 1100
+        },
+        "html_valid": true,
+        "anchors_present": [
+          "cards",
+          "nav"
+        ],
+        "visual_score": 0.81
+      }
+    },
+    {
+      "id": "mastergo-01",
+      "category": "mastergo",
+      "title": "结构化工具栏",
+      "input": {
+        "task_kind": "mastergo",
+        "frame": {
+          "width": 800,
+          "height": 64,
+          "children": [
+            {
+              "type": "TEXT",
+              "text": "草稿"
+            },
+            {
+              "type": "BUTTON",
+              "label": "保存"
+            }
+          ]
+        }
+      },
+      "input_sha256": "199a90d2892ddf958c56103118fc393a5d855508e6fd545765d7e5c7b98dcf75",
+      "expected": {
+        "required_anchors": [
+          "draft-title",
+          "save"
+        ],
+        "visual_score_floor": 0.9
+      },
+      "replay": {
+        "status": "success",
+        "latency_ms": 3100,
+        "usage": {
+          "input_tokens": 1500,
+          "cached_input_tokens": 200,
+          "output_tokens": 600
+        },
+        "html_valid": true,
+        "anchors_present": [
+          "draft-title",
+          "save"
+        ],
+        "visual_score": 0.96
+      }
+    },
+    {
+      "id": "flow-01",
+      "category": "flow",
+      "title": "选座到确认",
+      "input": {
+        "task_kind": "flow",
+        "pages": [
+          "seats",
+          "review",
+          "done"
+        ],
+        "edges": [
+          [
+            "seats",
+            "review"
+          ],
+          [
+            "review",
+            "seats"
+          ],
+          [
+            "review",
+            "done"
+          ]
+        ]
+      },
+      "input_sha256": "d4bccaf1b662839cde665265b4868a8d9cc8b28b366fcd59e5c1e3c110531f6b",
+      "expected": {
+        "required_anchors": [
+          "seats",
+          "review",
+          "done"
+        ],
+        "required_actions": [
+          "select",
+          "back",
+          "confirm"
+        ]
+      },
+      "replay": {
+        "status": "success",
+        "latency_ms": 4100,
+        "usage": {
+          "input_tokens": 2300,
+          "cached_input_tokens": 600,
+          "output_tokens": 900
+        },
+        "html_valid": true,
+        "anchors_present": [
+          "seats",
+          "review",
+          "done"
+        ],
+        "covered_actions": [
+          "select",
+          "confirm"
+        ]
+      }
+    },
+    {
+      "id": "iteration-01",
+      "category": "iteration",
+      "title": "保留筛选并增加排序",
+      "input": {
+        "task_kind": "screen_iterate",
+        "turns": [
+          "创建列表",
+          "按状态筛选",
+          "添加日期排序"
+        ],
+        "baseline": [
+          "list",
+          "filter"
+        ]
+      },
+      "input_sha256": "0d5646bc54b39c9a39fabdcafc51c3130087416c0942efed9ea404e9abe94cee",
+      "expected": {
+        "required_anchors": [
+          "list",
+          "filter",
+          "sort"
+        ]
+      },
+      "replay": {
+        "status": "success",
+        "latency_ms": 1700,
+        "usage": {
+          "input_tokens": 1900,
+          "cached_input_tokens": 1200,
+          "output_tokens": 300
+        },
+        "html_valid": true,
+        "anchors_present": [
+          "list",
+          "filter",
+          "sort"
+        ]
+      }
+    },
+    {
+      "id": "visual_rsi-01",
+      "category": "visual_rsi",
+      "title": "校正页边距",
+      "input": {
+        "task_kind": "visual_refine",
+        "baseline": {
+          "margin": 8,
+          "score": 0.78
+        },
+        "target": {
+          "margin": 24
+        },
+        "max_rounds": 1
+      },
+      "input_sha256": "0f4a24e4e2ecafbdee060d9bc9fae7d844d606d2f4e3cb62039ddc19b69b2876",
+      "expected": {
+        "required_anchors": [
+          "content"
+        ],
+        "visual_score_floor": 0.91
+      },
+      "replay": {
+        "status": "success",
+        "latency_ms": 6900,
+        "usage": {
+          "input_tokens": 3400,
+          "cached_input_tokens": 600,
+          "output_tokens": 900
+        },
+        "html_valid": true,
+        "anchors_present": [
+          "content"
+        ],
+        "visual_score": 0.92
+      }
+    },
+    {
+      "id": "sfs-01",
+      "category": "sfs",
+      "title": "借阅规格反推",
+      "input": {
+        "task_kind": "sfs",
+        "states": [
+          "available",
+          "on-loan"
+        ],
+        "buttons": [
+          "borrow",
+          "return"
+        ]
+      },
+      "input_sha256": "a2f00243ab48b25b465095187a1a521d33038ffa9833432b27da09a84f77a1cf",
+      "expected": {
+        "required_actions": [
+          "borrow",
+          "return"
+        ],
+        "required_sections": [
+          "states",
+          "exceptions"
+        ]
+      },
+      "replay": {
+        "status": "success",
+        "latency_ms": 2200,
+        "usage": {
+          "input_tokens": 1300,
+          "cached_input_tokens": 200,
+          "output_tokens": 480
+        },
+        "covered_actions": [
+          "borrow",
+          "return"
+        ],
+        "sections": [
+          "states",
+          "exceptions"
+        ]
+      }
+    },
+    {
+      "id": "selection_doc-01",
+      "category": "selection_doc",
+      "title": "选区弹窗交互说明",
+      "input": {
+        "task_kind": "interaction",
+        "selection": [
+          30,
+          40,
+          300,
+          200
+        ],
+        "controls": [
+          "open",
+          "cancel",
+          "submit"
+        ]
+      },
+      "input_sha256": "2e560789fe5a514c16d209c8e8e5564f1686464f3ac1f0109f18d3639106a450",
+      "expected": {
+        "required_actions": [
+          "open",
+          "cancel",
+          "submit"
+        ]
+      },
+      "replay": {
+        "status": "success",
+        "latency_ms": 1400,
+        "usage": null,
+        "covered_actions": [
+          "open",
+          "cancel",
+          "submit"
+        ]
+      }
+    },
+    {
+      "id": "deconstruct-01",
+      "category": "deconstruct",
+      "title": "拆分两个图元",
+      "input": {
+        "task_kind": "deconstruct",
+        "canvas": [
+          400,
+          300
+        ],
+        "shapes": [
+          {
+            "origin": [
+              10,
+              20
+            ],
+            "size": [
+              80,
+              40
+            ]
+          },
+          {
+            "origin": [
+              200,
+              60
+            ],
+            "size": [
+              50,
+              50
+            ]
+          }
+        ]
+      },
+      "input_sha256": "ac30cb56887f113ad6797af7815265edc6c55b5819f3dd39826ce6cbd62e49e4",
+      "expected": {
+        "bboxes": [
+          [
+            10,
+            20,
+            80,
+            40
+          ],
+          [
+            200,
+            60,
+            50,
+            50
+          ]
+        ]
+      },
+      "replay": {
+        "status": "success",
+        "latency_ms": 3200,
+        "usage": {
+          "input_tokens": 1800,
+          "cached_input_tokens": 0,
+          "output_tokens": 340
+        },
+        "predicted_bboxes": [
+          [
+            12,
+            20,
+            80,
+            41
+          ],
+          [
+            201,
+            60,
+            48,
+            52
+          ]
+        ]
+      }
+    },
+    {
+      "id": "failure_case-01",
+      "category": "failure_case",
+      "title": "限流分类",
+      "input": {
+        "task_kind": "screen_create",
+        "simulated_http_status": 429,
+        "retry_after_seconds": 30
+      },
+      "input_sha256": "0cc6b709a9877e257c9f51672b40eb2895a742d8ef3abe1f0eb814f4b6a659f0",
+      "expected": {
+        "failure_category": "rate_limit"
+      },
+      "replay": {
+        "status": "failed",
+        "latency_ms": 120,
+        "usage": null,
+        "failure_category": "rate_limit"
+      }
+    }
+  ]
+}

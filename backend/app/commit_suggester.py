@@ -5,11 +5,11 @@ import logging
 import re
 from typing import Any, Optional, Sequence
 
-import httpx
 from sqlalchemy import update
 
 from app.database import async_session_factory
-from app.llm_probe import gateway_root
+from app.harness import resolve_model_profile
+from app.llm_gateway import request_completion
 from app.models import ProjectVersion
 
 logger = logging.getLogger(__name__)
@@ -86,9 +86,6 @@ async def _run_ai_commit_suggestion(
     try:
         if not api_key or not gateway_url or not model_name:
             return
-        root = gateway_root(gateway_url)
-        if not root:
-            return
 
         system_prompt = (
             "你是版本变更摘要提炼助手。请根据用户的修改需求与 AI 阶段总结，"
@@ -100,37 +97,17 @@ async def _run_ai_commit_suggestion(
             f"用户需求：{_clean_line(prompt, 600)}\n"
             f"执行总结：{_clean_line(assistant_summary, 400)}"
         )
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(15.0, connect=5.0),
-            trust_env=False,
-        ) as client:
-            resp = await asyncio.wait_for(
-                client.post(
-                    f"{root}/v1/messages",
-                    headers={
-                        "Authorization": f"Bearer {api_key}",
-                        "x-api-key": api_key,
-                        "anthropic-version": "2023-06-01",
-                    },
-                    json={
-                        "model": model_name,
-                        "max_tokens": 120,
-                        "system": system_prompt,
-                        "messages": [{"role": "user", "content": user_payload}],
-                    },
-                ),
-                timeout=15.0,
-            )
-        if resp.status_code != 200:
-            return
-        data = resp.json()
-        blocks = data.get("content") or []
-        raw_text = "".join(
-            str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"
+        def parse_summary(text: str) -> str:
+            refined = _clean_line(text.strip(" \"'“”`"), 80)
+            if len(refined) < 4:
+                raise ValueError("版本摘要过短")
+            return refined
+
+        refined = await request_completion(
+            gateway=gateway_url, key=api_key, profile=resolve_model_profile(model_name),
+            prompt=user_payload, system=system_prompt, max_tokens=120, timeout=15,
+            run_id=run_id, name="commit.suggest", parse=parse_summary,
         )
-        refined = _clean_line(raw_text.strip(" \"'“”`"), 80)
-        if not refined or len(refined) < 4:
-            return
 
         async with async_session_factory() as db:
             await db.execute(
@@ -143,7 +120,7 @@ async def _run_ai_commit_suggestion(
             )
             await db.commit()
     except Exception:
-        logger.debug("AI commit suggestion skipped for version_id=%s", version_id, exc_info=True)
+        logger.debug("AI commit suggestion skipped for version_id=%s", version_id)
 
 
 def schedule_ai_commit_suggestion(

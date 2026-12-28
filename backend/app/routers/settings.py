@@ -1,7 +1,9 @@
+"""Manage user API credentials and model gateway settings."""
+
 from __future__ import annotations
 
 import json
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,12 +12,20 @@ from app.auth import get_current_user
 from app.config import settings
 from app.crypto import decrypt_api_key, encrypt_api_key, mask_api_key
 from app.database import get_db
-from app.deconstruct import DC_CONTRACT_PROMPT, DEFAULT_DC_GUIDANCE_PROMPT
-from app.harness import HarnessSettings, clean_gateway_url, merge_harness, parse_harness
+from app.harness import (
+    CODEX_FROZEN_PROMPT_CONTRACT,
+    DC_CONTRACT_PROMPT,
+    DEFAULT_DC_GUIDANCE_PROMPT,
+    EffectiveSettings,
+    HarnessCapabilities,
+    HarnessSettings,
+    clean_gateway_url,
+    merge_harness,
+    parse_harness,
+    resolve_model_profile,
+)
 from app.models import UserSetting, utcnow
 from app.routers.serializers import as_utc
-from app.runners.cc_cli import GEN_SECURITY_CONTRACT, default_gen_rules_prompt
-from app.runners.codex_cli import CODEX_FROZEN_PROMPT_CONTRACT
 from app.sanitizer import sanitize_text
 from app.schemas import UserApiKeyOut, UserApiKeyUpdate, UserInfo
 from app.sfs_manager import SFS_DEFAULT_RULES_PROMPT, SFS_FROZEN_CONTRACT
@@ -27,7 +37,7 @@ router = APIRouter()
 # US-11: Per-User BYOK Encrypted API Key & Read-Only Runtime Config
 # ---------------------------------------------------------------------------
 def effective_locked_model() -> str:
-    return (settings.locked_model_id or "claude-sonnet-4-6").strip()
+    return settings.codex_model_id
 
 
 def resolve_gateway(row: Optional[UserSetting]) -> str:
@@ -45,18 +55,36 @@ def decrypt_main_key(row: Optional[UserSetting]) -> str:
 
 def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
     harness = parse_harness(row.harness_json if row else None)
-    eff_model = (row.preferred_model if row and row.preferred_model else None) or effective_locked_model()
-    eff_dc = (
-        (row.deconstruct_model if row and row.deconstruct_model else None)
-        or (settings.deconstruct_model_id or "").strip()
-        or eff_model
+    explicit = ((row.preferred_model or "").strip() or None) if row else None
+    default = effective_locked_model()
+    profile = resolve_model_profile(explicit or default)
+    capabilities = HarnessCapabilities(
+        supports_vision=profile.supports_vision,
+        supports_tools=profile.supports_tools,
+        supports_structured_output=profile.supports_structured_output,
+        supports_reasoning_effort=bool(profile.reasoning_effort),
+        supports_resume=True,
     )
-    engine_type = settings.protoforge_runner_engine
-    is_codex = engine_type == "codex_cli"
+    explicit_dc = ((row.deconstruct_model or "").strip() or None) if row else None
+    default_dc = (settings.deconstruct_model_id or "").strip() or explicit or default
+    eff_dc = explicit_dc or default_dc
+    effective = EffectiveSettings(
+        explicit_model=explicit,
+        default_model=default,
+        effective_model=profile.model_id,
+        explicit_deconstruct_model=explicit_dc,
+        effective_deconstruct_model=eff_dc,
+        default_deconstruct_model=default_dc,
+        capabilities=capabilities,
+    )
     return UserApiKeyOut(
         configured=bool(row and row.api_key_encrypted),
         masked_key=(row.api_key_masked or None) if row else None,
-        locked_model=eff_model,
+        locked_model=default,
+        effective_settings=effective,
+        capabilities=capabilities,
+        runner_engine="codex_cli",
+        codex_frozen_prompt_contract=CODEX_FROZEN_PROMPT_CONTRACT,
         preferred_model=row.preferred_model if row else None,
         deconstruct_model=eff_dc,
         gateway_base_url=row.gateway_base_url if row else None,
@@ -68,11 +96,11 @@ def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
         harness_defaults=HarnessSettings().model_dump(),
         dc_default_guidance_prompt=DEFAULT_DC_GUIDANCE_PROMPT,
         dc_contract_prompt=DC_CONTRACT_PROMPT,
-        gen_default_rules_prompt="" if is_codex else default_gen_rules_prompt(),
-        gen_contract_prompt=CODEX_FROZEN_PROMPT_CONTRACT if is_codex else GEN_SECURITY_CONTRACT,
+        gen_default_rules_prompt="",
+        gen_contract_prompt=CODEX_FROZEN_PROMPT_CONTRACT,
         sfs_default_rules_prompt=SFS_DEFAULT_RULES_PROMPT,
         sfs_contract_prompt=SFS_FROZEN_CONTRACT,
-        engine_type=engine_type,
+        engine_type="codex_cli",
         updated_at=as_utc(row.updated_at) if row else None,
     )
 
@@ -80,8 +108,8 @@ def _user_settings_out(row: Optional[UserSetting]) -> UserApiKeyOut:
 @router.get("/api/user/api-key", response_model=UserApiKeyOut)
 @router.get("/api/settings", response_model=UserApiKeyOut)
 async def get_user_api_key(
-    user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    user: Annotated[UserInfo, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     return _user_settings_out(await db.get(UserSetting, user.ldap_username))
 
@@ -90,8 +118,8 @@ async def get_user_api_key(
 @router.put("/api/settings", response_model=UserApiKeyOut)
 async def save_user_api_key(
     body: UserApiKeyUpdate,
-    user: UserInfo = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    user: Annotated[UserInfo, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Save per-user BYOK connection + model choices + MasterGo token + tunable harness."""
     row = await db.get(UserSetting, user.ldap_username)
@@ -105,9 +133,17 @@ async def save_user_api_key(
         new_harness_json: Optional[str] = None
         if body.harness is not None and not body.reset_harness:
             base = parse_harness(row.harness_json if row else None)
-            new_harness_json = json.dumps(merge_harness(base, body.harness).model_dump(), ensure_ascii=False)
+            # Retain untouched historical values, including options no longer exposed.
+            try:
+                stored = json.loads(row.harness_json) if row and row.harness_json else {}
+            except ValueError:
+                stored = {}
+            merged = merge_harness(base, body.harness).model_dump()
+            if isinstance(stored, dict):
+                merged.update({key: value for key, value in stored.items() if key not in body.harness or key not in merged})
+            new_harness_json = json.dumps(merged, ensure_ascii=False)
     except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"配置校验失败：{sanitize_text(str(exc), 300)}")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"配置校验失败：{sanitize_text(str(exc), 300)}") from exc
 
     if not row:
         row = UserSetting(
