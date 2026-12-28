@@ -644,6 +644,27 @@ export default function App() {
     }
   }
 
+  const handleDuplicatePage = async (pageId: string) => {
+    try {
+      const created = await api.duplicatePage(pageId)
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id !== created.project_id
+            ? p
+            : {
+                ...p,
+                pages: [...p.pages, created].sort((a, b) => a.sort_order - b.sort_order),
+              },
+        ),
+      )
+      setActiveProjectId(created.project_id)
+      setActivePageId(created.id)
+      toast(`已复制分支页面「${created.name}」，可独立修改不影响主线`, 'success')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '复制页面失败', 'error')
+    }
+  }
+
   const handleDeletePage = async (pageId: string) => {
     try {
       await api.deletePage(pageId)
@@ -1188,6 +1209,7 @@ export default function App() {
             onCreatePage={handleCreatePage}
             onRenamePage={handleRenamePage}
             onDeletePage={handleDeletePage}
+            onDuplicatePage={handleDuplicatePage}
           />
         )}
 

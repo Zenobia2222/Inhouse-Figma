@@ -233,6 +233,11 @@ export const api = {
     }),
   deletePage: (pageId: string) =>
     request<{ ok: boolean }>(`/api/pages/${pageId}`, { method: 'DELETE' }),
+  duplicatePage: (pageId: string, name?: string) =>
+    request<ProjectPage>(`/api/pages/${pageId}/duplicate`, {
+      method: 'POST',
+      body: JSON.stringify(name ? { name } : {}),
+    }),
   importPageHtml: (pageId: string, filename: string, html: string) =>
     request<ImportHtmlOut>(`/api/pages/${pageId}/import-html`, {
       method: 'POST',

@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   FileCode2,
   FolderPlus,
   Link2,
@@ -60,6 +61,7 @@ interface ProjectSidebarProps {
   onCreatePage: (projectId: string, name: string) => Promise<void>
   onRenamePage: (pageId: string, name: string) => Promise<void>
   onDeletePage: (pageId: string) => Promise<void>
+  onDuplicatePage?: (pageId: string) => Promise<void>
 }
 
 export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
@@ -84,6 +86,7 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
   onCreatePage,
   onRenamePage,
   onDeletePage,
+  onDuplicatePage,
 }) => {
   const [newName, setNewName] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
@@ -679,6 +682,21 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <div className="hidden group-hover/pg:flex items-center gap-0.5">
+                                  {onDuplicatePage && (
+                                    <button
+                                      type="button"
+                                      disabled={pg.is_running}
+                                      title={pg.is_running ? 'AI 运行中禁止复制' : '复制页面（新建分支副本，不影响主线）'}
+                                      onClick={() => {
+                                        if (!pg.is_running) {
+                                          void onDuplicatePage(pg.id)
+                                        }
+                                      }}
+                                      className="pf-btn-ghost p-0.5 disabled:opacity-30 cursor-pointer"
+                                    >
+                                      <Copy className="w-2.5 h-2.5" />
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     title="重命名页面"

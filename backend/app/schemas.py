@@ -52,6 +52,10 @@ class PageRename(BaseModel):
     name: str = Field(..., min_length=1, max_length=80)
 
 
+class PageDuplicate(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=80)
+
+
 class PageOut(BaseModel):
     id: str
     project_id: str

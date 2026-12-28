@@ -161,6 +161,33 @@ def _apply_role_target_lxml(el: lxml_html.HtmlElement, role_target: str) -> lxml
         preserved_attrs["data-pf-origin-text"] = orig_text[:200]
     preserved_attrs["data-pf-role"] = role_target
 
+    if role_target == "button" and tag not in ("input", "textarea"):
+        if orig_src:
+            el.attrib["data-pf-origin-src"] = orig_src
+        if orig_alt:
+            el.attrib["data-pf-origin-alt"] = orig_alt
+        if orig_text:
+            el.attrib["data-pf-origin-text"] = orig_text[:200]
+        el.attrib["data-pf-role"] = "button"
+        if tag != "button":
+            el.attrib["role"] = "button"
+            if "tabindex" not in el.attrib:
+                el.attrib["tabindex"] = "0"
+        if orig_text and not el.attrib.get("aria-label"):
+            el.attrib["aria-label"] = orig_text[:60]
+        style_val = el.attrib.get("style", "")
+        if "cursor:" not in style_val:
+            el.attrib["style"] = f"{style_val.rstrip('; ')}; cursor:pointer;".lstrip("; ")
+        return el
+
+    if role_target == "texture" and tag not in ("button", "input", "textarea"):
+        el.attrib["data-pf-role"] = "texture"
+        if el.attrib.get("role") == "button":
+            el.attrib.pop("role", None)
+        if el.attrib.get("tabindex") == "0":
+            el.attrib.pop("tabindex", None)
+        return el
+
     if role_target == "button":
         new_el = lxml_html.Element("button")
         new_el.attrib["type"] = "button"

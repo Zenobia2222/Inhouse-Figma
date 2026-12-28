@@ -366,6 +366,28 @@ function convertElementRoleInDom(el, targetRole){
   if(!origText){
     origText = (tag === 'input' ? (el.value || el.placeholder || '') : (el.innerText || el.textContent || '')).replace(/\\s+/g, ' ').trim() || origAlt;
   }
+  if(targetRole === 'button' && tag !== 'input' && tag !== 'textarea'){
+    if(origSrc) el.setAttribute('data-pf-origin-src', origSrc);
+    if(origAlt) el.setAttribute('data-pf-origin-alt', origAlt);
+    if(origText) el.setAttribute('data-pf-origin-text', origText.slice(0, 200));
+    el.setAttribute('data-pf-role', 'button');
+    if(tag !== 'button'){
+      el.setAttribute('role', 'button');
+      if(!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '0');
+    }
+    if(!el.getAttribute('aria-label') && origText){
+      el.setAttribute('aria-label', origText.slice(0, 60));
+    }
+    el.style.cursor = 'pointer';
+    return el;
+  }
+  if(targetRole === 'texture' && tag !== 'button' && tag !== 'input' && tag !== 'textarea'){
+    el.setAttribute('data-pf-role', 'texture');
+    if(el.getAttribute('role') === 'button') el.removeAttribute('role');
+    if(el.getAttribute('tabindex') === '0') el.removeAttribute('tabindex');
+    if(el.style.cursor === 'pointer') el.style.removeProperty('cursor');
+    return el;
+  }
   var r = el.getBoundingClientRect();
   var cs = window.getComputedStyle(el);
   var nextEl;

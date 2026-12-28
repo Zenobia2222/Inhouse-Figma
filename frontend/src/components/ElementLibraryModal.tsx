@@ -304,10 +304,16 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
                   <select
                     value={formCategory}
                     onChange={(e) => setFormCategory(e.target.value)}
+                    style={{ colorScheme: 'dark' }}
                     className="w-full px-3 py-2 rounded-xl bg-[#090c14] border border-white/10 text-xs text-white focus:outline-none focus:border-indigo-400"
                   >
                     {CATEGORIES.filter((c) => c !== '全部').map((c) => (
-                      <option key={c} value={c} className="bg-[#0e121d]">
+                      <option
+                        key={c}
+                        value={c}
+                        className="bg-[#0e121d] text-slate-100"
+                        style={{ backgroundColor: '#0e121d', color: '#f1f5f9' }}
+                      >
                         {c}
                       </option>
                     ))}
@@ -320,11 +326,12 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
                 <select
                   value={formElementKind}
                   onChange={(e) => setFormElementKind(e.target.value as '' | ElementKind)}
+                  style={{ colorScheme: 'dark' }}
                   className="w-full px-3 py-2 rounded-xl bg-[#090c14] border border-white/10 text-xs text-white focus:outline-none focus:border-indigo-400"
                 >
-                  <option value="" className="bg-[#0e121d]">未定性 (按控件处理)</option>
-                  <option value="control" className="bg-[#0e121d]">控件 (生成可交互 HTML)</option>
-                  <option value="texture" className="bg-[#0e121d]">贴图 (原样嵌入图片资产)</option>
+                  <option value="" className="bg-[#0e121d] text-slate-100" style={{ backgroundColor: '#0e121d', color: '#f1f5f9' }}>未定性 (按控件处理)</option>
+                  <option value="control" className="bg-[#0e121d] text-slate-100" style={{ backgroundColor: '#0e121d', color: '#f1f5f9' }}>控件 (生成可交互 HTML)</option>
+                  <option value="texture" className="bg-[#0e121d] text-slate-100" style={{ backgroundColor: '#0e121d', color: '#f1f5f9' }}>贴图 (原样嵌入图片资产)</option>
                 </select>
               </div>
 
@@ -583,11 +590,12 @@ export const ElementLibraryModal: React.FC<ElementLibraryModalProps> = ({
                                     }
                                     title="图元定型（仅创建者可修改）"
                                     aria-label="图元定型"
-                                    className="text-[10px] px-1.5 py-0.5 rounded-md bg-white/[0.08] border border-white/15 text-slate-200 focus:outline-none cursor-pointer"
+                                    style={{ colorScheme: 'dark' }}
+                                    className="text-[10px] px-1.5 py-0.5 rounded-md bg-white/[0.08] border border-white/15 text-slate-100 focus:outline-none cursor-pointer"
                                   >
-                                    <option value="" className="bg-[#0e121d]">未定性</option>
-                                    <option value="control" className="bg-[#0e121d]">控件</option>
-                                    <option value="texture" className="bg-[#0e121d]">贴图</option>
+                                    <option value="" className="bg-[#0e121d] text-slate-100" style={{ backgroundColor: '#0e121d', color: '#f1f5f9' }}>未定性</option>
+                                    <option value="control" className="bg-[#0e121d] text-slate-100" style={{ backgroundColor: '#0e121d', color: '#f1f5f9' }}>控件</option>
+                                    <option value="texture" className="bg-[#0e121d] text-slate-100" style={{ backgroundColor: '#0e121d', color: '#f1f5f9' }}>贴图</option>
                                   </select>
                                 ) : (
                                   <span

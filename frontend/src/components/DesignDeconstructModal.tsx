@@ -1707,7 +1707,11 @@ export const DesignDeconstructModal: React.FC<DesignDeconstructModalProps> = ({
                           className="pf-input w-full px-2 py-1 text-xs rounded-lg"
                         >
                           {CATEGORIES.map((c) => (
-                            <option key={c} value={c}>
+                            <option
+                              key={c}
+                              value={c}
+                              style={{ backgroundColor: 'var(--pf-bg-panel)', color: 'var(--pf-text)' }}
+                            >
                               {c}
                             </option>
                           ))}
