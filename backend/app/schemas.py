@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -53,6 +53,7 @@ class PageRename(BaseModel):
 
 
 class PageOut(BaseModel):
+    origin_kind: Literal["manual", "assembly"] = "manual"
     id: str
     project_id: str
     name: str
@@ -596,6 +597,8 @@ class AttachedElementSnapshot(BaseModel):
 
 
 class RunOut(BaseModel):
+    run_kind: Literal["prototype", "assembly"] = "prototype"
+    assembly_plan_id: Optional[str] = None
     id: str
     project_id: str
     page_id: Optional[str] = None
@@ -802,3 +805,150 @@ class ReferenceUploadOut(BaseModel):
     height: int
     file_size: int
     name: str
+
+
+# --- Assembly workbench ---
+class AssemblySourceSnapshot(BaseModel):
+    source_instance_id: str
+    page_id: str
+    name: str
+    slug: str
+    version_num: int
+    version_id: str = ""
+    nas_path: str = Field(default="", exclude=True)
+    snapshot_dir: str = Field(default="", exclude=True)
+    asset_hashes: list[str] = Field(default_factory=list)
+    content_digest: str = ""
+
+
+class AssemblyElementLocator(BaseModel, extra="forbid"):
+    pf_id: str | None = None
+    selector: str | None = None
+    text: str | None = None
+    component_name: str | None = None
+
+    @model_validator(mode="after")
+    def check_locator(self):
+        if not any(v and v.strip() for v in (self.pf_id, self.selector, self.text, self.component_name)):
+            raise ValueError("An element locator is required")
+        return self
+
+
+class AssemblyTargetRef(BaseModel):
+    source_instance_id: str
+    locator: AssemblyElementLocator | None = None
+
+
+class AssemblyConnection(BaseModel):
+    source: AssemblyTargetRef
+    target: AssemblyTargetRef
+    description: str
+
+
+class AssemblySharedState(BaseModel):
+    key: str
+    initial_value: Any = None
+    description: str = ""
+
+
+class AssemblyPlanPayload(BaseModel):
+    title: str
+    entry: str
+    summary: str = ""
+    connections: list[AssemblyConnection] = Field(default_factory=list)
+    shared_state: list[AssemblySharedState] = Field(default_factory=list)
+
+
+class AssemblyFlowTrigger(AssemblyElementLocator):
+    event: Literal["click", "submit", "change"] = "click"
+    policy: Literal["claim", "observe"] = "claim"
+
+
+class AssemblyStateCondition(BaseModel, extra="forbid"):
+    state_key: str = Field(min_length=1)
+    equals: Any = None
+    not_equals: Any = None
+
+
+class AssemblyNavigate(BaseModel, extra="forbid"):
+    type: Literal["navigate"]
+    target: str
+
+
+class AssemblyBack(BaseModel, extra="forbid"):
+    type: Literal["back"]
+
+
+class AssemblyOpenOverlay(BaseModel, extra="forbid"):
+    type: Literal["openOverlay"]
+    target: str
+    backdrop: bool = True
+
+
+class AssemblyCloseOverlay(BaseModel, extra="forbid"):
+    type: Literal["closeOverlay"]
+    target: str | None = None
+
+
+class AssemblySetState(BaseModel, extra="forbid"):
+    type: Literal["setState"]
+    key: str = Field(min_length=1)
+    value: Any
+
+
+class AssemblyPatchTarget(BaseModel, extra="forbid"):
+    type: Literal["patchTarget"]
+    target: str
+    locator: AssemblyElementLocator
+    text: str | None = None
+    value: str | None = None
+    visible: bool | None = None
+    add_class: str | None = None
+    remove_class: str | None = None
+
+    @model_validator(mode="after")
+    def check_patch(self):
+        if all(v is None for v in (self.text, self.value, self.visible, self.add_class, self.remove_class)):
+            raise ValueError("Empty patch")
+        return self
+
+
+AssemblyFlowAction = Annotated[
+    AssemblyNavigate | AssemblyBack | AssemblyOpenOverlay | AssemblyCloseOverlay | AssemblySetState | AssemblyPatchTarget,
+    Field(discriminator="type"),
+]
+
+
+class AssemblyFlowTransition(BaseModel, extra="forbid", populate_by_name=True):
+    id: str = Field(min_length=1)
+    from_source: str = Field(alias="from")
+    trigger: AssemblyFlowTrigger
+    when: AssemblyStateCondition | None = None
+    actions: list[AssemblyFlowAction] = Field(min_length=1)
+
+
+class AssemblyFlowSpec(BaseModel, extra="forbid"):
+    schema_version: Literal[1] = 1
+    title: str = Field(min_length=1)
+    entry: str
+    initial_state: dict[str, Any] = Field(default_factory=dict)
+    transitions: list[AssemblyFlowTransition]
+
+
+def validate_flow_spec_against_snapshots(spec: AssemblyFlowSpec, snapshots: list[dict]) -> AssemblyFlowSpec:
+    """Resolve all frame references before emitting executable host markup."""
+    ids = {s["source_instance_id"] for s in snapshots}
+    if len(ids) != len(snapshots) or any(not re.fullmatch(r"[\w-]+", key) for key in ids):
+        raise ValueError("Invalid or duplicate source_instance_id")
+    if len({t.id for t in spec.transitions}) != len(spec.transitions):
+        raise ValueError("Duplicate transition id")
+    refs = {spec.entry}
+    for transition in spec.transitions:
+        refs.add(transition.from_source)
+        for action in transition.actions:
+            target = getattr(action, "target", None)
+            if target is not None:
+                refs.add(target)
+    if refs - ids:
+        raise ValueError(f"Unknown source_instance_id: {sorted(refs - ids)}")
+    return spec

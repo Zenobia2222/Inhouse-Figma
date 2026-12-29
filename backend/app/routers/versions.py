@@ -104,6 +104,11 @@ def _sync_project_version(proj: Project, default_page: ProjectPage) -> None:
     proj.updated_at = default_page.updated_at = utcnow()
 
 
+def _guard_assembly(page):
+    if page.origin_kind == "assembly":
+        raise HTTPException(409, "组合页专注跨页交互与演示，请回源单页修改样式后刷新快照")
+
+
 def _prepare_visual_patch(user, project_id, page_id, version_num, body, staging, nas_path):
     source = version_source_dir(user, project_id, version_num, page_id, nas_path=nas_path)
     if (source / "index.html").is_file():
@@ -193,6 +198,7 @@ async def import_existing_html(
     """Import an existing standalone HTML file into the current project as the next immutable version V{N}."""
     proj = await require_owned_project(db, project_id, user)
     default_page = await get_default_screen_page(db, proj)
+    _guard_assembly(default_page)
     if proj.is_running or default_page.is_running:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -295,6 +301,7 @@ async def apply_version_visual_patch(
     """
     proj = await require_owned_project(db, project_id, user)
     default_page = await get_default_screen_page(db, proj)
+    _guard_assembly(default_page)
     if proj.is_running or default_page.is_running:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -412,6 +419,7 @@ async def import_page_html(
     db: AsyncSession = Depends(get_db),
 ):
     proj, pg = await require_owned_page(db, page_id, user)
+    _guard_assembly(pg)
     if pg.is_running:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -549,6 +557,7 @@ async def apply_page_version_visual_patch(
     db: AsyncSession = Depends(get_db),
 ):
     proj, pg = await require_owned_page(db, page_id, user)
+    _guard_assembly(pg)
     if pg.is_running:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

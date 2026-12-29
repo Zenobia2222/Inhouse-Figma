@@ -429,7 +429,7 @@ def read_nas_version_html(
             path = legacy
     if not path.exists():
         raise FileNotFoundError(f"版本 V{version_num} 产物文件不存在")
-    return path.read_text(encoding="utf-8")
+    return path.read_bytes().decode("utf-8")
 
 
 def commit_html_to_nas_version(
@@ -950,7 +950,7 @@ def _write_ai_reference_copy(src_png: Path, dst_png: Path, max_edge: int = REFER
         return orig_w, orig_h, ai_w, ai_h
 
 
-_ASSET_HASH_SCAN_RE = re.compile(r"(?:\./|/)assets/([a-f0-9]{64})\.(?:png|svg)", re.IGNORECASE)
+_ASSET_HASH_SCAN_RE = re.compile(r"(?:\./|/|\b)assets/([a-f0-9]{64})\.(?:png|svg)", re.IGNORECASE)
 
 
 def scan_asset_hashes_in_dir(root_dir: Path) -> list[str]:
@@ -1316,3 +1316,85 @@ def delete_project_storage(user_ldap: str, project_id: str) -> None:
         shutil.rmtree(work, ignore_errors=True)
     if nas.exists():
         shutil.rmtree(nas, ignore_errors=True)
+
+
+def _assembly_digest(files: Iterable[tuple[str, Path]]) -> str:
+    digest = hashlib.sha256()
+    for name, path in sorted(files):
+        digest.update(name.encode("utf-8") + b"\0")
+        with path.open("rb") as stream:
+            digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return digest.hexdigest()
+
+
+def compute_dir_content_digest(root_dir: Path) -> str:
+    """Hash relative file names and contents independently of directory location."""
+    return _assembly_digest(
+        (p.relative_to(root_dir).as_posix(), p) for p in root_dir.rglob("*") if p.is_file()
+    )
+
+
+def freeze_assembly_source_snapshots(
+    user_ldap: str, project_id: str, session_id: str, source_pages: list[dict]
+) -> tuple[list[dict], str]:
+    """Publish immutable copies only after validating all selected versions and assets."""
+    if not source_pages:
+        return [], ""
+    if len(source_pages) > 8:
+        raise ValueError("最多选择 8 个源页面")
+    project = get_nas_project_versions_dir(user_ldap, project_id).parent
+    root = _assert_within(project, project / "assembly_snapshots" / _assert_safe_segment(session_id, "session_id"))
+    root.mkdir(parents=True, exist_ok=True)
+    snapshots = []
+    with tempfile.TemporaryDirectory(dir=root) as staging:
+        for source in source_pages:
+            args = (user_ldap, project_id, source["version_num"], source["page_id"])
+            nas_path = source["nas_path"]
+            if not nas_path:
+                raise ValueError("Missing nas_path")
+            html = read_nas_version_html(*args, nas_path=nas_path)
+            src = version_source_dir(*args, nas_path=nas_path)
+            temp = Path(tempfile.mkdtemp(prefix="src_", dir=staging))
+            (temp / "published.html").write_bytes(html.encode("utf-8"))
+            if (src / "index.html").is_file():
+                shutil.copytree(src, temp / "src")
+            hashes = sorted(set(source.get("referenced_hashes") or []) | set(scan_asset_hashes_in_dir(temp)))
+            for h in hashes:
+                if not resolve_project_asset_image_path(user_ldap, project_id, h).is_file():
+                    raise FileNotFoundError(f"Missing assembly asset: {h}")
+            snapshots.append({
+                **{k: source[k] for k in ("page_id", "name", "slug", "version_num", "version_id", "nas_path")},
+                "source_instance_id": temp.name,
+                "snapshot_dir": str(root / temp.name),
+                "asset_hashes": hashes,
+                "content_digest": compute_dir_content_digest(temp),
+            })
+        for snapshot in snapshots:
+            (Path(staging) / snapshot["source_instance_id"]).rename(snapshot["snapshot_dir"])
+    context = [{k: v for k, v in s.items() if k not in ("snapshot_dir", "source_instance_id")} for s in snapshots]
+    return snapshots, hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
+
+
+def check_source_snapshot_drift(
+    user_ldap: str, project_id: str, snapshot: dict, current_version_num: int,
+    current_version_id: str, current_nas_path: str, current_is_deleted: bool = False,
+) -> bool:
+    """Compare the live entry and optional modular source against the frozen layout."""
+    if (
+        current_is_deleted
+        or not current_nas_path
+        or not snapshot.get("version_id")
+        or current_version_id != snapshot.get("version_id")
+        or current_version_num != snapshot.get("version_num")
+    ):
+        return True
+    args = (user_ldap, project_id, current_version_num, snapshot["page_id"])
+    try:
+        entry = get_nas_version_html_path(*args, nas_path=current_nas_path)
+        src = version_source_dir(*args, nas_path=current_nas_path)
+        files = [("published.html", entry)]
+        if (src / "index.html").is_file():
+            files.extend((f"src/{p.relative_to(src).as_posix()}", p) for p in src.rglob("*") if p.is_file())
+        return _assembly_digest(files) != snapshot.get("content_digest", "")
+    except (OSError, ValueError):
+        return True

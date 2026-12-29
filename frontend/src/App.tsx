@@ -3,6 +3,7 @@ import { motion } from 'framer-motion'
 import { Loader2 } from 'lucide-react'
 import { api, ApiError, subscribeRunStream } from './api'
 import { AppModalsHost } from './components/AppModalsHost'
+import { AssemblyWorkbench } from './components/assembly/AssemblyWorkbench'
 import { ChatTracePane } from './components/ChatTracePane'
 import { ExitPresentationBubble } from './components/ExitPresentationBubble'
 import { showDesignPool, showLegacySfs } from './documentFeatures'
@@ -140,6 +141,29 @@ export default function App() {
     workspaceMode, lastNonPresentMode, pendingPatchCount, setPendingPatchCount,
     previewCanvasRef, applyWorkspaceMode, handleRequestWorkspaceMode,
   } = workspace
+
+  const handleSafeWorkspaceMode = useCallback(
+    (next: 'define' | 'edit' | 'present') => {
+      if (activePage?.page_type === 'flow' && next !== 'define') {
+        toast('装配工作台仅支持讨论与编排；确认生成组合页后可在新页面中演示', 'info')
+        return
+      }
+      if (activePage?.origin_kind === 'assembly' && next === 'edit') {
+        toast('组合页专注跨页交互与演示；如需微调单页视觉，请回到对应源页面修改后刷新快照', 'info')
+        return
+      }
+      handleRequestWorkspaceMode(next)
+    },
+    [activePage?.page_type, activePage?.origin_kind, handleRequestWorkspaceMode, toast],
+  )
+
+  useEffect(() => {
+    if (activePage?.page_type === 'flow' && workspaceMode !== 'define') {
+      applyWorkspaceMode('define')
+    } else if (activePage?.origin_kind === 'assembly' && workspaceMode === 'edit') {
+      applyWorkspaceMode('define')
+    }
+  }, [activePage?.id, activePage?.page_type, activePage?.origin_kind, workspaceMode, applyWorkspaceMode])
   const designs = useReferenceDesigns({
     activeProjectId, activeProject, activePage, effectivePageId, projectDesigns, versions,
     promptDraft, setPromptDraft, setAttachedElements, setAttachedPrivateAssets,
@@ -207,13 +231,13 @@ export default function App() {
 
       if (e.altKey && e.key === '1') {
         e.preventDefault()
-        handleRequestWorkspaceMode('define')
+        handleSafeWorkspaceMode('define')
       } else if (e.altKey && e.key === '2') {
         e.preventDefault()
-        handleRequestWorkspaceMode('edit')
+        handleSafeWorkspaceMode('edit')
       } else if (e.altKey && e.key === '3') {
         e.preventDefault()
-        handleRequestWorkspaceMode('present')
+        handleSafeWorkspaceMode('present')
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
         if (workspaceMode === 'edit' && pendingPatchCount > 0) {
           e.preventDefault()
@@ -230,7 +254,7 @@ export default function App() {
     workspaceMode,
     lastNonPresentMode,
     applyWorkspaceMode,
-    handleRequestWorkspaceMode,
+    handleSafeWorkspaceMode,
     pickForChatActive,
     shortcutsModalOpen,
     pendingPatchCount,
@@ -518,6 +542,8 @@ export default function App() {
     setSelectedVersion(null)
     setPreviewHtml('')
     setLoadingPreview(false)
+    setSelectedCanvasTargets([])
+    setPageControls([])
     setActiveMasterGoBundle(null)
     setRecoverableMasterGoBundle(null)
   }, [
@@ -556,6 +582,14 @@ export default function App() {
 
   useEffect(() => {
     if (activeProjectId && effectivePageId) {
+      if (activePageType === 'flow') {
+        setProjectDesigns([])
+        return () => {
+          pageRequest.next()
+          previewRequest.next()
+          sseUnsubRef.current?.()
+        }
+      }
       loadPageState(activeProjectId, effectivePageId)
     } else {
       setProjectDesigns([])
@@ -565,7 +599,7 @@ export default function App() {
       previewRequest.next()
       sseUnsubRef.current?.()
     }
-  }, [activeProjectId, effectivePageId, loadPageState, pageRequest, previewRequest])
+  }, [activeProjectId, effectivePageId, activePageType, loadPageState, pageRequest, previewRequest])
 
   // Actions
   const handleSelectProject = (projectId: string) => {
@@ -1019,6 +1053,10 @@ export default function App() {
 
   const [importToken, setImportToken] = useState<symbol | null>(null)
   const openImportHtml = () => {
+    if (activePage?.page_type === 'flow' || activePage?.origin_kind === 'assembly') {
+      toast('组合页与装配工作台不支持直接导入 HTML 覆盖，请在源页面导入后刷新快照', 'info')
+      return
+    }
     setImportToken(pageSession.current())
     setImportModalOpen(true)
   }
@@ -1109,7 +1147,7 @@ export default function App() {
           sidebarOpen={sidebarOpen}
           workspaceMode={workspaceMode}
           pendingPatchCount={pendingPatchCount}
-          onChangeWorkspaceMode={handleRequestWorkspaceMode}
+          onChangeWorkspaceMode={handleSafeWorkspaceMode}
           onToggleSidebar={() => setSidebarOpen((o) => !o)}
           onSelectProject={handleSelectProject}
           onSelectPage={(pageId) => {
@@ -1192,169 +1230,192 @@ export default function App() {
         )}
 
         <main ref={splitContainerRef} className="flex-1 min-w-0 h-full flex relative overflow-hidden">
-          <div style={showRightChat ? { width: `${leftRatio}%` } : undefined} className={`h-full min-w-0 ${showRightChat ? '' : 'flex-1 w-full'}`}>
-            <PreviewCanvas
-              ref={previewCanvasRef}
-              key={effectivePageId}
+          {activeProject && activePage?.page_type === 'flow' ? (
+            <AssemblyWorkbench
+              key={activeProject.id}
               project={activeProject}
-              activePage={activePage}
-              versions={versions}
-              selectedVersion={selectedVersion}
-              previewHtml={previewHtml}
-              loadingPreview={loadingPreview}
-              isRunning={Boolean(activePage?.is_running ?? activeProject?.is_running)}
               viewport={viewport}
-              shellLayout="floating-figma"
-              workspaceMode={workspaceMode}
-              onPendingPatchCountChange={setPendingPatchCount}
-              onSelectVersion={handleSelectVersion}
-              onUpdateCommitMessage={handleUpdateCommitMessage}
-              onDeleteVersion={handleDeleteVersion}
-              onSetBaseline={handleSetBaseline}
-              onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
-              onOpenImportHtml={openImportHtml}
-              onOpenMasterGoModal={() => setMasterGoModalOpen(true)}
-              designAttachBlocked={!canAttachDesign}
-              onOpenDesignLibrary={() => {
-                if (!canAttachDesign) {
-                  toast('当前已绑定 MasterGo 快照或为联调页，暂不支持挂载设计稿', 'error')
-                  return
+              leftRatio={leftRatio}
+              onStartResizeSplit={startDragging}
+              onToast={toast}
+              onOpenPage={(pageId) => setActivePageId(pageId)}
+              onConfirmedNewPage={async (res) => {
+                try {
+                  const freshProj = await api.getProject(activeProject.id)
+                  setProjects((prev) => prev.map((p) => (p.id === freshProj.id ? freshProj : p)))
+                } catch {
+                  // fallback: still switch active page if refresh fails momentarily
                 }
-                modals.openDesignLibrary('pick')
-              }}
-              onRepairRuntimeError={handleRepairRuntimeError}
-              pageSession={pageSession}
-              onVisualPatched={(res, token) => applySavedVersion(res, token, 'patch')}
-              onSelectedTargetsChange={setSelectedCanvasTargets}
-              onPageControlsChange={setPageControls}
-              onDefineFocusControl={setDefineFocusedControlId}
-              onGenerateSfsFromSelection={showLegacySfs ? setSfsTargets : undefined}
-              deselectTargetSignal={deselectTargetSignal}
-              pickForChatActive={pickForChatActive}
-              onPickElementForChat={(target, shiftKey) => {
-                setSelectedCanvasTargets((prev) =>
-                  prev.some((t) => t.pf_id === target.pf_id) ? prev : [...prev, target],
-                )
-                if (!shiftKey) {
-                  setPickForChatActive(false)
-                }
-              }}
-              onCancelPickForChat={() => setPickForChatActive(false)}
-              onTogglePickForChat={() => {
-                if (workspaceMode === 'define' && previewHtml) {
-                  setPickForChatActive((v) => !v)
-                }
-              }}
-              onIframeHotkey={(action) => {
-                if (action === 'mode_1') handleRequestWorkspaceMode('define')
-                else if (action === 'mode_2') handleRequestWorkspaceMode('edit')
-                else if (action === 'mode_3') handleRequestWorkspaceMode('present')
-                else if (action === 'shortcuts') setShortcutsModalOpen((v) => !v)
-                else if (action === 'escape') {
-                  if (pickForChatActive) setPickForChatActive(false)
-                  else if (workspaceMode === 'present') applyWorkspaceMode(lastNonPresentMode)
-                  else if (shortcutsModalOpen) setShortcutsModalOpen(false)
-                  else if (workspaceMode === 'edit') previewCanvasRef.current?.clearSelection()
-                }
+                setActivePageId(res.page_id)
               }}
             />
-          </div>
-
-          {showRightChat && (
+          ) : (
             <>
-              {/* Draggable Split Handle */}
-              <div
-                onMouseDown={startDragging}
-                title="拖拽调整画布与对话栏比例"
-                className="w-1.5 shrink-0 transition-colors cursor-col-resize relative group z-10 bg-transparent"
-              >
-                <div
-                  className="absolute top-1/2 -translate-y-1/2 left-1/2 -translate-x-1/2 w-0.5 h-10 rounded-full transition"
-                  style={{ backgroundColor: 'var(--pf-border-strong)' }}
+              <div style={showRightChat ? { width: `${leftRatio}%` } : undefined} className={`h-full min-w-0 ${showRightChat ? '' : 'flex-1 w-full'}`}>
+                <PreviewCanvas
+                  ref={previewCanvasRef}
+                  key={effectivePageId}
+                  project={activeProject}
+                  activePage={activePage}
+                  versions={versions}
+                  selectedVersion={selectedVersion}
+                  previewHtml={previewHtml}
+                  loadingPreview={loadingPreview}
+                  isRunning={Boolean(activePage?.is_running ?? activeProject?.is_running)}
+                  viewport={viewport}
+                  shellLayout="floating-figma"
+                  workspaceMode={workspaceMode}
+                  onPendingPatchCountChange={setPendingPatchCount}
+                  onSelectVersion={handleSelectVersion}
+                  onUpdateCommitMessage={handleUpdateCommitMessage}
+                  onDeleteVersion={handleDeleteVersion}
+                  onSetBaseline={handleSetBaseline}
+                  onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
+                  onOpenImportHtml={openImportHtml}
+                  onOpenMasterGoModal={() => setMasterGoModalOpen(true)}
+                  designAttachBlocked={!canAttachDesign}
+                  onOpenDesignLibrary={() => {
+                    if (!canAttachDesign) {
+                      toast('当前已绑定 MasterGo 快照或为联调页，暂不支持挂载设计稿', 'error')
+                      return
+                    }
+                    modals.openDesignLibrary('pick')
+                  }}
+                  onRepairRuntimeError={handleRepairRuntimeError}
+                  pageSession={pageSession}
+                  onVisualPatched={(res, token) => applySavedVersion(res, token, 'patch')}
+                  onSelectedTargetsChange={setSelectedCanvasTargets}
+                  onPageControlsChange={setPageControls}
+                  onDefineFocusControl={setDefineFocusedControlId}
+                  onGenerateSfsFromSelection={showLegacySfs ? setSfsTargets : undefined}
+                  deselectTargetSignal={deselectTargetSignal}
+                  pickForChatActive={pickForChatActive}
+                  onPickElementForChat={(target, shiftKey) => {
+                    setSelectedCanvasTargets((prev) =>
+                      prev.some((t) => t.pf_id === target.pf_id) ? prev : [...prev, target],
+                    )
+                    if (!shiftKey) {
+                      setPickForChatActive(false)
+                    }
+                  }}
+                  onCancelPickForChat={() => setPickForChatActive(false)}
+                  onTogglePickForChat={() => {
+                    if (workspaceMode === 'define' && previewHtml) {
+                      setPickForChatActive((v) => !v)
+                    }
+                  }}
+                  onIframeHotkey={(action) => {
+                    if (action === 'mode_1') handleSafeWorkspaceMode('define')
+                    else if (action === 'mode_2') handleSafeWorkspaceMode('edit')
+                    else if (action === 'mode_3') handleSafeWorkspaceMode('present')
+                    else if (action === 'shortcuts') setShortcutsModalOpen((v) => !v)
+                    else if (action === 'escape') {
+                      if (pickForChatActive) setPickForChatActive(false)
+                      else if (workspaceMode === 'present') applyWorkspaceMode(lastNonPresentMode)
+                      else if (shortcutsModalOpen) setShortcutsModalOpen(false)
+                      else if (workspaceMode === 'edit') previewCanvasRef.current?.clearSelection()
+                    }
+                  }}
                 />
               </div>
 
-              <div style={{ width: `${100 - leftRatio}%` }} className="h-full min-w-0">
-                <ChatTracePane
-                  project={activeProject}
-                  activePage={activePage}
-                  projectPages={activeProject?.pages ?? []}
-                  selectedSourcePageIds={selectedSourcePageIds}
-                  onToggleSourcePage={handleToggleSourcePage}
-                  runs={runs}
-                  versions={versions}
-                  selectedVersion={selectedVersion}
-                  runtimeConfig={runtimeConfig}
-                  viewport={viewport}
-                  shellLayout="floating-figma"
-                  sseState={sseState}
-                  promptDraft={promptDraft}
-                  attachedElements={attachedElements}
-                  placementCounts={referenceDesigns.reduce((counts, rd) => {
-                    for (const item of rd.sharedPlacements || []) {
-                      counts.set(item.element_id, (counts.get(item.element_id) ?? 0) + 1)
-                    }
-                    return counts
-                  }, new Map<string, number>())}
-                  attachedPrivateAssets={attachedPrivateAssets}
-                  selectedCanvasTargets={selectedCanvasTargets}
-                  onGenerateSfsFromSelection={showLegacySfs ? setSfsTargets : undefined}
-                  referenceDesigns={referenceDesigns}
-                  genMode={genMode}
-                  onGenModeChange={handleGenModeChange}
-                  isFullPageBuild={isFullPageBuild}
-                  uploadingTempRefCount={uploadingTempRefCount}
-                  onRemoveReferenceDesign={handleRemoveReferenceDesign}
-                  onOpenDesignLibraryPick={() => {
-                    modals.openDesignLibrary('pick')
-                  }}
-                  onUploadTempReference={handleUploadTempReference}
-                  onSaveTempToLibrary={handleSaveTempToLibrary}
-                  referenceImageUrl={referenceDesigns[0]?.image_url ?? null}
-                  projectDesigns={projectDesigns}
-                  selectedDesignId={projectDesigns.find((d) => referenceDesigns.some((rd) => rd.image_hash === d.image_hash))?.id}
-                  uploadingDesigns={uploadingDesigns}
-                  onUploadProjectDesigns={showDesignPool ? handleUploadProjectDesigns : undefined}
-                  onToggleSelectDesign={handleToggleSelectDesign}
-                  onRenameProjectDesign={handleRenameProjectDesign}
-                  onDeleteProjectDesign={handleDeleteProjectDesign}
-                  onPromptDraftChange={setPromptDraft}
-                  onRemoveAttachedElement={(id) =>
-                    updateSharedSelection(attachedElements.filter(item => item.id !== id))
-                  }
-                  onRemovePrivateAsset={handleRemovePrivateAsset}
-                  onRemoveSelectedTarget={(pfId) => {
-                    setSelectedCanvasTargets((prev) => prev.filter((x) => x.pf_id !== pfId))
-                    setDeselectTargetSignal({ pf_id: pfId, seq: Date.now() })
-                  }}
-                  onClearSelectedTargets={() => {
-                    setSelectedCanvasTargets([])
-                    setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
-                  }}
-                  onClearReferenceImage={handleClearReferenceImage}
-              onOpenElementPicker={() => setElementModalMode('pick')}
-              onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
-              onOpenByokModal={() => setByokModalOpen(true)}
-              onSubmitPrompt={handleSubmitPrompt}
-              onCancelRun={handleCancelRun}
-              onRetryRun={handleRetryRun}
-              onExcludeElementAndRetry={handleExcludeElementAndRetry}
-              onJumpToVersion={handleSelectVersion}
-              onVoiceError={(msg) => toast(msg, 'error')}
-              pickForChatActive={pickForChatActive}
-              onTogglePickForChat={() => setPickForChatActive((v) => !v)}
-              activeMasterGoBundle={activeMasterGoBundle}
-              recoverableMasterGoBundle={recoverableMasterGoBundle}
-              onClearMasterGoBundle={() => setActiveMasterGoBundle(null)}
-              onRecoverMasterGoBundle={(bundle) => {
-                if (!bindMasterGoBundle(bundle)) return
-                if (!promptDraft.trim() && bundle.prefill_prompt) {
-                  setPromptDraft(bundle.prefill_prompt)
-                }
-                toast(`已恢复 MasterGo 快照「${bundle.frame_name || bundle.layer_id}」`, 'success')
-              }}
-            />
-              </div>
+              {showRightChat && (
+                <>
+                  {/* Draggable Split Handle */}
+                  <div
+                    onMouseDown={startDragging}
+                    title="拖拽调整画布与对话栏比例"
+                    className="w-1.5 shrink-0 transition-colors cursor-col-resize relative group z-10 bg-transparent"
+                  >
+                    <div
+                      className="absolute top-1/2 -translate-y-1/2 left-1/2 -translate-x-1/2 w-0.5 h-10 rounded-full transition"
+                      style={{ backgroundColor: 'var(--pf-border-strong)' }}
+                    />
+                  </div>
+
+                  <div style={{ width: `${100 - leftRatio}%` }} className="h-full min-w-0">
+                    <ChatTracePane
+                      project={activeProject}
+                      activePage={activePage}
+                      projectPages={activeProject?.pages ?? []}
+                      selectedSourcePageIds={selectedSourcePageIds}
+                      onToggleSourcePage={handleToggleSourcePage}
+                      runs={runs}
+                      versions={versions}
+                      selectedVersion={selectedVersion}
+                      runtimeConfig={runtimeConfig}
+                      viewport={viewport}
+                      shellLayout="floating-figma"
+                      sseState={sseState}
+                      promptDraft={promptDraft}
+                      attachedElements={attachedElements}
+                      placementCounts={referenceDesigns.reduce((counts, rd) => {
+                        for (const item of rd.sharedPlacements || []) {
+                          counts.set(item.element_id, (counts.get(item.element_id) ?? 0) + 1)
+                        }
+                        return counts
+                      }, new Map<string, number>())}
+                      attachedPrivateAssets={attachedPrivateAssets}
+                      selectedCanvasTargets={selectedCanvasTargets}
+                      onGenerateSfsFromSelection={showLegacySfs ? setSfsTargets : undefined}
+                      referenceDesigns={referenceDesigns}
+                      genMode={genMode}
+                      onGenModeChange={handleGenModeChange}
+                      isFullPageBuild={isFullPageBuild}
+                      uploadingTempRefCount={uploadingTempRefCount}
+                      onRemoveReferenceDesign={handleRemoveReferenceDesign}
+                      onOpenDesignLibraryPick={() => {
+                        modals.openDesignLibrary('pick')
+                      }}
+                      onUploadTempReference={handleUploadTempReference}
+                      onSaveTempToLibrary={handleSaveTempToLibrary}
+                      referenceImageUrl={referenceDesigns[0]?.image_url ?? null}
+                      projectDesigns={projectDesigns}
+                      selectedDesignId={projectDesigns.find((d) => referenceDesigns.some((rd) => rd.image_hash === d.image_hash))?.id}
+                      uploadingDesigns={uploadingDesigns}
+                      onUploadProjectDesigns={showDesignPool ? handleUploadProjectDesigns : undefined}
+                      onToggleSelectDesign={handleToggleSelectDesign}
+                      onRenameProjectDesign={handleRenameProjectDesign}
+                      onDeleteProjectDesign={handleDeleteProjectDesign}
+                      onPromptDraftChange={setPromptDraft}
+                      onRemoveAttachedElement={(id) =>
+                        updateSharedSelection(attachedElements.filter(item => item.id !== id))
+                      }
+                      onRemovePrivateAsset={handleRemovePrivateAsset}
+                      onRemoveSelectedTarget={(pfId) => {
+                        setSelectedCanvasTargets((prev) => prev.filter((x) => x.pf_id !== pfId))
+                        setDeselectTargetSignal({ pf_id: pfId, seq: Date.now() })
+                      }}
+                      onClearSelectedTargets={() => {
+                        setSelectedCanvasTargets([])
+                        setDeselectTargetSignal({ pf_id: '__ALL__', seq: Date.now() })
+                      }}
+                      onClearReferenceImage={handleClearReferenceImage}
+                      onOpenElementPicker={() => setElementModalMode('pick')}
+                      onOpenDeconstructModal={() => setDeconstructModalOpen(true)}
+                      onOpenByokModal={() => setByokModalOpen(true)}
+                      onSubmitPrompt={handleSubmitPrompt}
+                      onCancelRun={handleCancelRun}
+                      onRetryRun={handleRetryRun}
+                      onExcludeElementAndRetry={handleExcludeElementAndRetry}
+                      onJumpToVersion={handleSelectVersion}
+                      onVoiceError={(msg) => toast(msg, 'error')}
+                      pickForChatActive={pickForChatActive}
+                      onTogglePickForChat={() => setPickForChatActive((v) => !v)}
+                      activeMasterGoBundle={activeMasterGoBundle}
+                      recoverableMasterGoBundle={recoverableMasterGoBundle}
+                      onClearMasterGoBundle={() => setActiveMasterGoBundle(null)}
+                      onRecoverMasterGoBundle={(bundle) => {
+                        if (!bindMasterGoBundle(bundle)) return
+                        if (!promptDraft.trim() && bundle.prefill_prompt) {
+                          setPromptDraft(bundle.prefill_prompt)
+                        }
+                        toast(`已恢复 MasterGo 快照「${bundle.frame_name || bundle.layer_id}」`, 'success')
+                      }}
+                    />
+                  </div>
+                </>
+              )}
             </>
           )}
         </main>

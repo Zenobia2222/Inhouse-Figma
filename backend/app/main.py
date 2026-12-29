@@ -34,6 +34,7 @@ from app.mastergo_pipeline import (
 )
 from app.models import UserSetting
 from app.routers import (
+    assembly,
     auth,
     deconstruct,
     designs,
@@ -49,6 +50,7 @@ from app.routers import (
 from app.routers import settings as settings_routes
 from app.run_manager import run_manager
 from app.seed_elements import seed_preset_elements
+from app.services.assembly_discussion import recover_turns
 from app.sfs_manager import (
     sfs_manager,
 )
@@ -58,6 +60,7 @@ from app.sfs_manager import (
 async def lifespan(_app: FastAPI):
     await init_db()
     await run_manager.recover_orphaned_runs()
+    await recover_turns()
     await sfs_manager.recover_orphaned_runs()
     await deconstruct_manager.recover_orphaned_jobs()
     try:
@@ -184,6 +187,7 @@ app.include_router(pages.interaction_router)
 app.include_router(sfs.page_router)
 app.include_router(versions.page_router)
 app.include_router(mastergo.router)
+app.include_router(assembly.router)
 
 
 # ---------------------------------------------------------------------------

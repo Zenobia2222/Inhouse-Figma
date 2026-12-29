@@ -10,6 +10,12 @@
 
 import type { RequirementRule, RequirementSection } from './utils/interactionRequirements'
 import type {
+  AssemblyConfirmOut,
+  AssemblyMessageOut,
+  AssemblyPickedRef,
+  AssemblyPlanOut,
+  AssemblyStreamEvent,
+  AssemblyWorkbenchResponse,
   DeconstructCropOut,
   DeconstructExtractOut,
   DeconstructImageOut,
@@ -894,6 +900,51 @@ export const api = {
     request<SfsSnapshotRef[]>(
       `/api/pages/${pageId}/html-versions/${versionNum}/sfs/${encodeURIComponent(docId)}/snapshots`,
     ),
+
+  // Assembly Workbench v2 (Multi-turn read-only discussion + frozen snapshots + atomic confirm)
+  getActiveAssemblySession: (projectId: string) =>
+    request<AssemblyWorkbenchResponse>(`/api/projects/${encodeURIComponent(projectId)}/assembly-sessions/active`),
+  createAssemblySession: (projectId: string, source_page_ids: string[] = []) =>
+    request<AssemblyWorkbenchResponse>(`/api/projects/${encodeURIComponent(projectId)}/assembly-sessions`, {
+      method: 'POST',
+      body: JSON.stringify({ source_page_ids }),
+    }),
+  updateAssemblySources: (sessionId: string, source_page_ids: string[]) =>
+    request<AssemblyWorkbenchResponse>(`/api/assembly-sessions/${encodeURIComponent(sessionId)}/sources`, {
+      method: 'PUT',
+      body: JSON.stringify({ source_page_ids }),
+    }),
+  getAssemblyFrozenPreviewHtml: (sessionId: string, sourceInstanceId: string) =>
+    request<string>(
+      `/api/assembly-sessions/${encodeURIComponent(sessionId)}/sources/${encodeURIComponent(sourceInstanceId)}/preview`,
+    ),
+  sendAssemblyMessage: (
+    sessionId: string,
+    content: string,
+    references: AssemblyPickedRef[] = [],
+  ) =>
+    request<{
+      turn_id: string
+      session_id: string
+      user_message: AssemblyMessageOut
+      assistant_message: AssemblyMessageOut
+    }>(`/api/assembly-sessions/${encodeURIComponent(sessionId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ content, references }),
+    }),
+  renameAssemblyPlan: (planId: string, title: string, expectedRevision: number) =>
+    request<AssemblyPlanOut>(`/api/assembly-plans/${encodeURIComponent(planId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title, expected_revision: expectedRevision }),
+    }),
+  confirmAssemblyPlan: (
+    planId: string,
+    payload: { expected_revision: number; idempotency_key: string; page_name?: string },
+  ) =>
+    request<AssemblyConfirmOut>(`/api/assembly-plans/${encodeURIComponent(planId)}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 }
 
 /**
@@ -949,6 +1000,78 @@ export function subscribeRunStream(
         })
       }
     })
+
+    es.onerror = () => {
+      es?.close()
+      if (closed) return
+      callbacks.onConnectionChange?.('reconnecting')
+      retryTimer = window.setTimeout(connect, 1500)
+    }
+  }
+
+  connect()
+
+  return () => {
+    closed = true
+    if (retryTimer !== null) window.clearTimeout(retryTimer)
+    es?.close()
+  }
+}
+
+/**
+ * Resilient SSE subscriber for Assembly Workbench v2 discussion turns.
+ */
+export function subscribeAssemblyStream(
+  sessionId: string,
+  initialAfterSeq: number,
+  callbacks: {
+    onEvent: (ev: AssemblyStreamEvent) => void
+    onConnectionChange?: (state: 'connected' | 'reconnecting') => void
+  },
+): () => void {
+  let closed = false
+  let lastSeq = initialAfterSeq
+  let es: EventSource | null = null
+  let retryTimer: number | null = null
+
+  const handleMessage = (eventType: AssemblyStreamEvent['type']) => (e: Event) => {
+    try {
+      const parsed = JSON.parse((e as MessageEvent).data) as Partial<AssemblyStreamEvent>
+      const seq = typeof parsed.seq === 'number' ? parsed.seq : 0
+      if (seq > 0 && seq <= lastSeq) return
+      if (seq > lastSeq) lastSeq = seq
+      callbacks.onEvent({
+        ...parsed,
+        seq,
+        type: eventType,
+      })
+    } catch {
+      // ignore malformed chunk
+    }
+  }
+
+  const connect = () => {
+    if (closed) return
+    const url = `/api/assembly-sessions/${encodeURIComponent(sessionId)}/stream?after_seq=${lastSeq}`
+    es = new EventSource(url, { withCredentials: true })
+
+    es.onopen = () => {
+      callbacks.onConnectionChange?.('connected')
+    }
+
+    const eventTypes: AssemblyStreamEvent['type'][] = [
+      'turn.started',
+      'tool.call',
+      'assistant.delta',
+      'assistant.completed',
+      'plan.proposed',
+      'plan.invalidated',
+      'turn.failed',
+      'turn.completed',
+    ]
+    for (const type of eventTypes) {
+      es.addEventListener(type, handleMessage(type))
+    }
 
     es.onerror = () => {
       es?.close()

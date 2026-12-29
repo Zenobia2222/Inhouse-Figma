@@ -96,6 +96,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, [])
 
   const isActiveBusy = Boolean(activePage?.is_running ?? activeProject?.is_running)
+  const isFlowWorkbench = activePage?.page_type === 'flow'
+  const isAssemblyScreen = activePage?.origin_kind === 'assembly'
+  const editModeDisabled = isFlowWorkbench || isAssemblyScreen
   const keyConfigured = Boolean(byokStatus?.configured)
   const screenPages = (activeProject?.pages || []).filter((pg) => pg.page_type === 'screen')
   const flowPages = (activeProject?.pages || []).filter((pg) => pg.page_type === 'flow')
@@ -183,12 +186,13 @@ export const TopBar: React.FC<TopBarProps> = ({
                   >
                     {screenPages.map((pg) => (
                       <option key={pg.id} value={pg.id}>
+                        {pg.origin_kind === 'assembly' ? '🔗 ' : ''}
                         {pg.name} {pg.current_version > 0 ? `(V${pg.current_version})` : '(草稿)'}
                       </option>
                     ))}
                     {flowPages.map((pg) => (
                       <option key={pg.id} value={pg.id}>
-                        🔗 {pg.name} {pg.current_version > 0 ? `(V${pg.current_version})` : '(未装配)'}
+                        🧩 {pg.name === '联调原型' ? '装配工作台' : pg.name}
                       </option>
                     ))}
                   </select>
@@ -252,12 +256,17 @@ export const TopBar: React.FC<TopBarProps> = ({
           <div className="relative group">
             <button
               type="button"
-              onClick={() => onChangeWorkspaceMode('edit')}
-              className={`h-7 px-2.5 rounded-md text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer border transition ${
-                workspaceMode === 'edit' ? 'font-semibold shadow-2xs' : 'border-transparent pf-seg-idle'
+              disabled={editModeDisabled}
+              onClick={() => !editModeDisabled && onChangeWorkspaceMode('edit')}
+              className={`h-7 px-2.5 rounded-md text-xs inline-flex items-center gap-1.5 whitespace-nowrap border transition ${
+                editModeDisabled
+                  ? 'border-transparent opacity-40 cursor-not-allowed'
+                  : workspaceMode === 'edit'
+                    ? 'font-semibold shadow-2xs cursor-pointer'
+                    : 'border-transparent pf-seg-idle cursor-pointer'
               }`}
               style={
-                workspaceMode === 'edit'
+                !editModeDisabled && workspaceMode === 'edit'
                   ? {
                       backgroundColor: 'var(--pf-mode-edit-bg)',
                       borderColor: 'var(--pf-mode-edit-border)',
@@ -268,7 +277,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             >
               <Move className="w-3.5 h-3.5 shrink-0" />
               <span>控件编辑</span>
-              {pendingPatchCount > 0 && (
+              {!editModeDisabled && pendingPatchCount > 0 && (
                 <span
                   className="px-1.5 py-0.2 rounded-full text-[10px] font-mono leading-tight border"
                   style={{
@@ -289,7 +298,11 @@ export const TopBar: React.FC<TopBarProps> = ({
                 控件编辑
               </div>
               <div style={{ color: 'var(--pf-text-secondary)' }}>
-                收起对话栏，专注拖拽位置、改文案及贴图/按钮/文本框互转
+                {isAssemblyScreen
+                  ? '组合页仅编排跨页交互；如需微调单页视觉，请回到源页面修改后刷新快照'
+                  : isFlowWorkbench
+                    ? '装配工作台用于多页讨论与编排，单页样式请在源页面调整'
+                    : '收起对话栏，专注拖拽位置、改文案及贴图/按钮/文本框互转'}
               </div>
             </div>
           </div>
@@ -301,9 +314,14 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className="relative group">
           <button
             type="button"
-            onClick={() => onChangeWorkspaceMode('present')}
-            className={`h-7 px-3 rounded-lg text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer border transition ${
-              workspaceMode === 'present' ? 'font-semibold shadow-2xs' : 'font-medium hover:opacity-90'
+            disabled={isFlowWorkbench}
+            onClick={() => !isFlowWorkbench && onChangeWorkspaceMode('present')}
+            className={`h-7 px-3 rounded-lg text-xs inline-flex items-center gap-1.5 whitespace-nowrap border transition ${
+              isFlowWorkbench
+                ? 'opacity-40 cursor-not-allowed'
+                : workspaceMode === 'present'
+                  ? 'font-semibold shadow-2xs cursor-pointer'
+                  : 'font-medium hover:opacity-90 cursor-pointer'
             }`}
             style={{
               backgroundColor: 'var(--pf-mode-present-bg)',
@@ -322,7 +340,9 @@ export const TopBar: React.FC<TopBarProps> = ({
               演示
             </div>
             <div style={{ color: 'var(--pf-text-secondary)' }}>
-              隐藏所有面板与工具栏，全屏沉浸展示 1920×1200 原型（Esc 退出）
+              {isFlowWorkbench
+                ? '确认生成组合页后，可在新生成的页面中全屏演示多页交互'
+                : '隐藏所有面板与工具栏，全屏沉浸展示 1920×1200 原型（Esc 退出）'}
             </div>
           </div>
         </div>
@@ -344,9 +364,13 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <button
           type="button"
-          disabled={!activeProject || isActiveBusy}
+          disabled={!activeProject || isActiveBusy || editModeDisabled}
           onClick={onOpenImportHtml}
-          title="将已有单文件 HTML 导入当前页面"
+          title={
+            editModeDisabled
+              ? '组合页与装配工作台不支持直接导入 HTML，请在源页面导入'
+              : '将已有单文件 HTML 导入当前页面'
+          }
           className="pf-btn hidden md:inline-flex h-7 px-2.5 disabled:opacity-40 text-xs items-center gap-1.5 whitespace-nowrap cursor-pointer"
         >
           <FileUp className="w-3.5 h-3.5" style={{ color: 'var(--pf-accent)' }} />

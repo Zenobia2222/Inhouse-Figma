@@ -658,14 +658,24 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                           ) : (
                             <>
                               <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                                <FileCode2
-                                  className="w-3.5 h-3.5 shrink-0"
-                                  style={{
-                                    color: isCurrentPage ? 'var(--pf-accent)' : 'var(--pf-text-muted)',
-                                  }}
-                                />
+                                {pg.origin_kind === 'assembly' ? (
+                                  <Link2
+                                    className="w-3.5 h-3.5 shrink-0"
+                                    style={{
+                                      color: isCurrentPage ? 'var(--pf-accent)' : 'var(--pf-accent-text)',
+                                    }}
+                                  />
+                                ) : (
+                                  <FileCode2
+                                    className="w-3.5 h-3.5 shrink-0"
+                                    style={{
+                                      color: isCurrentPage ? 'var(--pf-accent)' : 'var(--pf-text-muted)',
+                                    }}
+                                  />
+                                )}
                                 <span
                                   className="text-[11px] truncate"
+                                  title={pg.origin_kind === 'assembly' ? `${pg.name}（跨页组合原型）` : pg.name}
                                   style={{
                                     color: isCurrentPage ? 'var(--pf-text)' : 'var(--pf-text-secondary)',
                                   }}
@@ -788,7 +798,7 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                       </button>
                     )}
 
-                    {/* Pinned Unique Flow Prototype Node */}
+                    {/* Pinned Unique Assembly Workbench Node */}
                     {flowPage && (
                       <div className="pt-1 mt-1 border-t" style={{ borderColor: 'var(--pf-divider)' }}>
                         <div
@@ -810,24 +820,18 @@ export const StudioRailAndNav: React.FC<ProjectSidebarProps> = ({
                                     : 'var(--pf-text)',
                               }}
                             >
-                              {flowPage.name}
+                              {flowPage.name === '联调原型' ? '装配工作台' : flowPage.name}
                             </span>
                           </div>
                           <span
-                            className="text-[10px] font-mono tabular-nums shrink-0"
+                            className="text-[10px] font-mono tabular-nums shrink-0 px-1 py-0.2 rounded border"
                             style={{
-                              color: flowPage.is_running
-                                ? 'var(--pf-accent)'
-                                : flowPage.current_version > 0
-                                  ? 'var(--pf-accent-text)'
-                                  : 'var(--pf-text-muted)',
+                              borderColor: 'var(--pf-accent-border)',
+                              backgroundColor: 'var(--pf-accent-soft)',
+                              color: 'var(--pf-accent-text)',
                             }}
                           >
-                            {flowPage.is_running
-                              ? '联调中'
-                              : flowPage.current_version > 0
-                                ? `V${flowPage.current_version}`
-                                : '未装配'}
+                            工作台
                           </span>
                         </div>
                       </div>

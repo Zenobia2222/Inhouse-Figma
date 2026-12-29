@@ -37,6 +37,7 @@ def as_utc(dt: Optional[datetime]) -> Optional[datetime]:
 
 def serialize_page(pg: ProjectPage) -> PageOut:
     return PageOut(
+        origin_kind=getattr(pg, "origin_kind", None) or "manual",
         id=pg.id,
         project_id=pg.project_id,
         name=pg.name,
@@ -153,6 +154,8 @@ def serialize_run(r: Run, latest_version_map: Optional[dict[str, int]] = None) -
     except Exception:
         src_page_ids = []
     return RunOut(
+        run_kind=getattr(r, "run_kind", None) or "prototype",
+        assembly_plan_id=getattr(r, "assembly_plan_id", None),
         id=r.id,
         project_id=r.project_id,
         page_id=getattr(r, "page_id", None),

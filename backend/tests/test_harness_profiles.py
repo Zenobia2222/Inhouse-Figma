@@ -34,7 +34,7 @@ def ctx(tmp_path: Path) -> AgentRunContext:
 
 @pytest.mark.parametrize("kind", get_args(harness.TaskKind))
 def test_stable_profile(kind):
-    assert len(harness.TASK_PROFILES) == len(get_args(harness.TaskKind)) == 9
+    assert len(harness.TASK_PROFILES) == len(get_args(harness.TaskKind)) == 11
     profile = harness.resolve_task_profile(kind)
     assert profile.task_kind == kind
     first = profile.compile("first-turn-input")

@@ -69,6 +69,8 @@ class ProjectPage(Base):
 
     __tablename__ = "project_pages"
 
+    origin_kind: Mapped[str] = mapped_column(String(16), default="manual", nullable=False)
+
     id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("pag"))
     project_id: Mapped[str] = mapped_column(
         String(40), ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=False
@@ -159,6 +161,9 @@ class SharedElement(Base):
 
 class Run(Base):
     __tablename__ = "runs"
+
+    run_kind: Mapped[str] = mapped_column(String(16), default="prototype", nullable=False)
+    assembly_plan_id: Mapped[Optional[str]] = mapped_column(String(40), nullable=True, index=True)
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("run"))
     project_id: Mapped[str] = mapped_column(
@@ -472,4 +477,53 @@ class DeconstructJobEvent(Base):
     seq: Mapped[int] = mapped_column(Integer)
     card_type: Mapped[str] = mapped_column(String(24))
     payload_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AssemblySession(Base):
+    __tablename__ = "assembly_sessions"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("asm"))
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    workbench_page_id: Mapped[str] = mapped_column(ForeignKey("project_pages.id", ondelete="CASCADE"), index=True)
+    owner_ldap: Mapped[str] = mapped_column(String(64), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    source_snapshots_json: Mapped[str] = mapped_column(Text, default="[]")
+    context_fingerprint: Mapped[str] = mapped_column(String(64), default="")
+    active_turn_id: Mapped[Optional[str]] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class AssemblyMessage(Base):
+    __tablename__ = "assembly_messages"
+    __table_args__ = (UniqueConstraint("session_id", "seq", name="uq_assembly_msg_seq"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("amsg"))
+    session_id: Mapped[str] = mapped_column(ForeignKey("assembly_sessions.id", ondelete="CASCADE"))
+    seq: Mapped[int] = mapped_column(Integer)
+    role: Mapped[str] = mapped_column(String(16))
+    content: Mapped[str] = mapped_column(Text)
+    references_json: Mapped[str] = mapped_column(Text, default="[]")
+    tool_trace_json: Mapped[str] = mapped_column(Text, default="[]")
+    plan_id: Mapped[Optional[str]] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(16), default="completed")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AssemblyPlan(Base):
+    __tablename__ = "assembly_plans"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("apl"))
+    session_id: Mapped[str] = mapped_column(ForeignKey("assembly_sessions.id", ondelete="CASCADE"), index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    source_snapshots_json: Mapped[str] = mapped_column(Text)
+    plan_json: Mapped[str] = mapped_column(Text)
+    plan_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="ready")
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(128), unique=True, nullable=True)
+    confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    target_page_id: Mapped[Optional[str]] = mapped_column(String(40))
+    run_id: Mapped[Optional[str]] = mapped_column(String(40))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

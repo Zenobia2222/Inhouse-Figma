@@ -19,6 +19,7 @@ from app.storage import get_nas_element_image_path
 OFFLINE_CSP_META = (
     '<meta http-equiv="Content-Security-Policy" '
     "content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "frame-src 'self' data: blob:; child-src 'self' data: blob:; "
     "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none';\">"
 )
 
@@ -323,6 +324,9 @@ def validate_html_artifact(
     )
 
 
+_ASSEMBLY_HOST = re.compile(r'\s*(?:<!doctype html>\s*)?<html\b[^>]*\bdata-pf-assembly-host="1"', re.I)
+
+
 def build_preview_html(
     html: str,
     referenced_hashes: list[str] | None = None,
@@ -332,6 +336,8 @@ def build_preview_html(
     Prepare HTML for left sandboxed <iframe sandbox="allow-scripts" srcdoc="...">:
     Inline any referenced ./assets/<hash>.png as data:image/png;base64,... to prevent broken images.
     """
+    if _ASSEMBLY_HOST.match(html):
+        return html
     normalized, detected = normalize_asset_paths(html)
     all_hashes = list(dict.fromkeys((referenced_hashes or []) + detected))
     result = normalized
@@ -353,7 +359,7 @@ def build_preview_html(
 
 
 def inject_offline_csp(html: str) -> str:
-    if "Content-Security-Policy" in html:
+    if re.search(r"""<meta\b[^>]*\bhttp-equiv\s*=\s*["']?Content-Security-Policy\b""", html, re.I):
         return html
     head_match = re.search(r"<head\b[^>]*>", html, re.IGNORECASE)
     if head_match:
@@ -379,7 +385,10 @@ def build_offline_export_package(
       plus any referenced `assets/<hash>.png` files so colleagues can unzip & double-click offline.
     Returns (content_bytes, media_type, filename).
     """
-    normalized, detected = normalize_asset_paths(html)
+    if _ASSEMBLY_HOST.match(html):
+        normalized, detected, referenced_hashes = html, [], []
+    else:
+        normalized, detected = normalize_asset_paths(html)
     all_hashes = [
         h
         for h in dict.fromkeys((referenced_hashes or []) + detected)

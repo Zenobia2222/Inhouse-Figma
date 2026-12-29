@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -14,7 +15,7 @@ from typing import TYPE_CHECKING, AsyncIterator, Callable, Literal, Optional
 
 import httpx
 from fastapi import HTTPException, status
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.commit_suggester import (
@@ -44,6 +45,8 @@ from app.harness.profiles import generation_kind
 from app.mastergo_pipeline import get_nas_mastergo_bundle_dir
 from app.mastergo_preflight import run_mastergo_preflight
 from app.models import (
+    AssemblyPlan,
+    AssemblySession,
     MasterGoBundle,
     Project,
     ProjectDesign,
@@ -60,7 +63,12 @@ from app.runners import get_agent_runner
 from app.runners.base import BaseAgentRunner, CardStatus, CardType
 from app.runners.codex_cli import CodexRunError, PrototypeRunContext
 from app.sanitizer import humanize_error, sanitize_text
-from app.schemas import StandardTraceEvent
+from app.schemas import (
+    AssemblyFlowSpec,
+    StandardTraceEvent,
+    validate_flow_spec_against_snapshots,
+)
+from app.services import assembly_host
 from app.services.design_library_service import get_library_version
 from app.services.version_write_service import is_primary_screen as page_is_primary
 from app.services.version_write_service import (
@@ -97,6 +105,7 @@ from app.validator import (
     bundle_local_workspace_html,
     validate_html_artifact,
 )
+from app.visual_editor import inject_pf_ids
 from app.visual_rsi import (
     build_rsi_refine_prompt,
     candidate_rank_key,
@@ -336,6 +345,24 @@ class _RunSlot:
     cleanup: Optional[asyncio.Task] = None
 
 
+async def resolve_run_credentials(db: AsyncSession, user_ldap: str) -> tuple[Optional[UserSetting], str]:
+    """Resolve the same BYOK policy for generation and discussion."""
+    user_setting = await db.get(UserSetting, user_ldap)
+    if user_setting and user_setting.api_key_encrypted:
+        try:
+            resolved_api_key = decrypt_api_key(user_setting.api_key_encrypted)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"API_KEY_REQUIRED: {exc}") from exc
+    elif settings.require_byok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="API_KEY_REQUIRED: 请先在右上角配置您的个人 API Key 后再生成",
+        )
+    else:
+        resolved_api_key = settings.llm_api_key
+    return user_setting, resolved_api_key
+
+
 class ConcurrentRunManager:
     """
     Production Concurrency Engine (多开并发核心):
@@ -463,6 +490,64 @@ class ConcurrentRunManager:
             self.bus.publish(run_id, {"event": "trace", "data": ev.model_dump()})
             return ev
 
+    async def confirm_assembly(self, db, session, plan, page, key):
+        """Reserve a slot and commit all records under caller-held project and page locks."""
+        request = _RunRequest(
+            user_ldap=session.owner_ldap, project_id=session.project_id, page_id=page.id,
+            prompt=json.loads(plan.plan_json)["title"], element_ids=[], mode="create",
+            viewport_width=1920, viewport_height=1200, base_version=0, auto_match_elements=False,
+            profile_id=None, private_assets=None, reference_image_hash=None, reference_image_hashes=None,
+            reference_designs=None, allow_deleted_design_versions=False, target_components=None,
+            source_page_ids=None, mastergo_bundle_id=None, shared_placements=None,
+        )
+        setting, api_key = await request.resolve_credentials(db)
+        run_id = new_id("run")
+        run = Run(id=run_id, project_id=page.project_id, page_id=page.id, user_ldap=session.owner_ldap,
+                  prompt=request.prompt, mode="create", run_kind="assembly", assembly_plan_id=plan.id,
+                  viewport_width=request.viewport_width, viewport_height=request.viewport_height)
+        if self.active_slot_count >= settings.max_concurrent_runs:
+            raise HTTPException(429, "当前并发请求已达上限，请稍后重试")
+        self._active_slots[run_id] = _RunSlot(page.project_id, page.id, False, None)
+        try:
+            page.is_running, page.active_run_id = True, run_id
+            session.status = plan.status = "confirmed"
+            plan.idempotency_key, plan.confirmed_at = key, utcnow()
+            plan.target_page_id, plan.run_id = page.id, run_id
+            db.add_all([page, run])
+            await db.commit()
+            request.dispatch(self, run, page, False, [], 0, 0, [], [], None, setting, api_key)
+        except (Exception, asyncio.CancelledError):
+            try:
+                await db.rollback()
+            finally:
+                await asyncio.shield(self._undo_assembly_start(run_id))
+            raise
+
+    async def _undo_assembly_start(self, run_id: str) -> None:
+        """Compensate only a durable, undispatched confirmation, including lost commit acknowledgements."""
+        task = self._tasks.get(run_id)
+        if task:
+            task.cancel()
+            return
+        try:
+            async with async_session_factory() as db:
+                plan = await db.scalar(select(AssemblyPlan).where(AssemblyPlan.run_id == run_id))
+                if not plan:
+                    return
+                page = await db.get(ProjectPage, plan.target_page_id, populate_existing=True)
+                if not page or page.active_run_id != run_id or page.current_version:
+                    return
+                await db.execute(delete(Run).where(Run.id == run_id, Run.page_id == page.id))
+                await db.execute(delete(ProjectPage).where(ProjectPage.id == page.id))
+                await db.execute(update(AssemblySession).where(
+                    AssemblySession.id == plan.session_id
+                ).values(status="draft"))
+                plan.status = "ready"
+                plan.run_id = plan.target_page_id = plan.idempotency_key = plan.confirmed_at = None
+                await db.commit()
+        finally:
+            self._active_slots.pop(run_id, None)
+
     async def start_run(
         self,
         db: AsyncSession,
@@ -511,6 +596,11 @@ class ConcurrentRunManager:
         )
 
         target_page, screen_pages, is_primary_screen = await request.resolve_pages(db)
+        assembly = target_page.origin_kind == "assembly"
+        if assembly and (mode == "redesign" or mastergo_bundle_id):
+            raise HTTPException(409, "组合页专注跨页交互与演示，请回源单页修改样式后刷新快照")
+        if assembly and not (target_page.baseline_version if base_version is None else base_version):
+            raise HTTPException(409, "组合页缺少可迭代的基线版本")
         clean_mg_bundle_id = await request.apply_mastergo(db, target_page)
         effective_baseline = target_page.baseline_version if base_version is None else base_version
         build_baseline = 0 if request.mode == "redesign" else effective_baseline
@@ -550,6 +640,7 @@ class ConcurrentRunManager:
             page_id=target_page.id,
             user_ldap=user_ldap,
             prompt=prompt.strip(),
+            run_kind="assembly" if assembly else "prototype",
             mode=request.mode,
             element_ids=json.dumps([e.id for e in selected_elements], ensure_ascii=False),
             element_snapshots_json=json.dumps(persisted_snapshots, ensure_ascii=False),
@@ -764,6 +855,8 @@ class ConcurrentRunManager:
         critic_api_key: str = "",
         critic_model: str = "",
         critic_protocol: str = "openai",
+        assembly: bool = False,
+        assembly_plan_id: str | None = None,
     ) -> None:
         self._seq_counters[run_id] = 0
         self._seq_locks[run_id] = asyncio.Lock()
@@ -815,17 +908,22 @@ class ConcurrentRunManager:
             critic_model=critic_model,
             critic_protocol=critic_protocol,
         )
+        execution.assembly = assembly
+        execution.assembly_plan_id = assembly_plan_id
         execution.new_session_id = session_id
         try:
             await execution.prepare_workspace()
-            if should_run_visual_rsi(execution.ctx, v0_rsi_max_rounds):
+            if assembly:
+                await execution.run_assembly()
+            elif should_run_visual_rsi(execution.ctx, v0_rsi_max_rounds):
                 await _VisualRefinement(execution).run_rounds()
             else:
                 await execution.run_and_validate()
 
-            if execution.joint_enabled:
-                await execution.attach_interactions()
-            await execution.check_logic_anchors()
+            if not assembly:
+                if execution.joint_enabled:
+                    await execution.attach_interactions()
+                await execution.check_logic_anchors()
             try:
                 await execution.commit_version()
                 await execution.announce_version()
@@ -877,7 +975,11 @@ class ConcurrentRunManager:
                 logger.exception("Run rollback failed: run_id=%s project_id=%s", execution.run_id, execution.project_id)
 
         finally:
-            await execution.finish()
+            try:
+                await execution.finish()
+            finally:
+                if execution.trusted_dir:
+                    execution.trusted_dir.cleanup()
 
     async def stream_events(self, run_id: str, after_seq: int = 0) -> AsyncIterator[dict]:
         """
@@ -1269,21 +1371,7 @@ class _RunRequest:
         return clean_source_page_ids, source_page_specs
 
     async def resolve_credentials(self, db: AsyncSession) -> tuple[Optional[UserSetting], str]:
-        # Resolve per-user BYOK API Key (US-11 / AC-21) before taking any lock
-        user_setting = await db.get(UserSetting, self.user_ldap)
-        if user_setting and user_setting.api_key_encrypted:
-            try:
-                resolved_api_key = decrypt_api_key(user_setting.api_key_encrypted)
-            except ValueError as exc:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"API_KEY_REQUIRED: {exc}") from exc
-        elif settings.require_byok:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="API_KEY_REQUIRED: 请先在右上角配置您的个人 API Key 后再生成",
-            )
-        else:
-            resolved_api_key = settings.llm_api_key
-        return user_setting, resolved_api_key
+        return await resolve_run_credentials(db, self.user_ldap)
 
     def private_snapshots(self) -> list[dict]:
         raw_private = list(self.private_assets or [])
@@ -1571,6 +1659,8 @@ class _RunRequest:
         gateway_url = (
             clean_gateway_url(user_setting.gateway_base_url if user_setting else None) or settings.llm_gateway_base_url
         )
+        if run.run_kind == "assembly":
+            gateway_url = gateway_url.rstrip("/").removesuffix("/responses").removesuffix("/chat/completions")
         temperature: Optional[float] = 0.4
         harness = parse_harness(user_setting.harness_json if user_setting else None)
         critic_model, critic_key, critic_gateway = "", "", ""
@@ -1622,6 +1712,8 @@ class _RunRequest:
         task = asyncio.create_task(
             manager._execute_run_background(
                 run_id=run.id,
+                assembly=target_page.origin_kind == "assembly" or run.run_kind == "assembly",
+                assembly_plan_id=run.assembly_plan_id,
                 project_id=self.project_id,
                 user_ldap=self.user_ldap,
                 prompt=run.prompt,
@@ -1742,6 +1834,12 @@ class _RunExecution:
     joint_lost: Callable = field(init=False)
     joint_history: list[dict] = field(init=False)
     selected_actions: Optional[dict] = field(init=False)
+    assembly: bool = False
+    assembly_plan_id: str | None = None
+    trusted_dir: tempfile.TemporaryDirectory | None = None
+    trusted_snapshots: list[dict] = field(default_factory=list)
+    baseline_pages: dict[str, bytes] = field(default_factory=dict)
+    flow_spec: AssemblyFlowSpec = field(init=False)
     validation: ValidationResult = field(init=False)
     bundled_files: list[str] = field(init=False)
     val_ms: int = field(init=False)
@@ -1788,7 +1886,7 @@ class _RunExecution:
         )
         self.baseline_path = await self.snapshot_path(self.page_id, self.build_baseline)
         self.workdir = sync_baseline_to_workdir(
-            self.user_ldap, self.project_id, self.build_baseline, page_id=self.page_id, nas_path=self.baseline_path
+            self.user_ldap, self.project_id, 0 if self.assembly else self.build_baseline, page_id=self.page_id, nas_path=self.baseline_path
         )
         mounted_source_pages: list[dict] = []
         inherited_asset_hashes: list[str] = []
@@ -1857,6 +1955,8 @@ class _RunExecution:
             **(self.harness_opts or {}),
         )
 
+        if self.assembly:
+            await self.prepare_assembly()
         self.runner = get_agent_runner(self.engine_type)
         self.index_file = self.workdir / "index.html"
         self.run_t0 = time.monotonic()
@@ -1934,6 +2034,71 @@ class _RunExecution:
                     failure_category=FailureCategory.TIMEOUT.value if timed_out else result.failure_category.value,
                     metadata={"tool_calls": result.tool_calls},
                 )
+
+    async def prepare_assembly(self) -> None:
+        """Keep original bytes outside Codex's writable workspace."""
+        context = self.workdir / ".context" / "assembly_context"
+        if not context.resolve().is_relative_to(self.workdir.resolve()):
+            raise ValueError("Invalid assembly context")
+        context.mkdir(parents=True, exist_ok=True)
+        if self.build_baseline:
+            src = get_nas_version_src_dir(
+                self.user_ldap, self.project_id, self.build_baseline, self.page_id, nas_path=self.baseline_path
+            )
+            snapshots = json.loads((src / "assembly_manifest.json").read_bytes())["snapshots"]
+            raw = (src / "assembly_flow.json").read_bytes()
+            previous = validate_flow_spec_against_snapshots(AssemblyFlowSpec.model_validate_json(raw), snapshots)
+            atomic_write_bytes(self.workdir / "assembly_flow.json", raw)
+            plan = {"title": previous.title, "entry": previous.entry}
+            for snapshot in snapshots:
+                iid = snapshot["source_instance_id"]
+                self.baseline_pages[iid] = (src / "pages" / f"{iid}.html").read_bytes()
+        else:
+            async with async_session_factory() as db:
+                row = await db.get(AssemblyPlan, self.assembly_plan_id)
+                if not row or row.target_page_id != self.page_id or row.status != "confirmed":
+                    raise ValueError("Missing confirmed assembly plan")
+                plan = json.loads(row.plan_json)
+                snapshots = json.loads(row.source_snapshots_json)
+        self.trusted_snapshots = snapshots
+        self.ctx.run_kind = self.ctx.origin_kind = "assembly"
+        self.ctx.assembly_plan = dict(plan, source_instance_ids=[s["source_instance_id"] for s in snapshots])
+        atomic_write_text(context / "plan.json", json.dumps(self.ctx.assembly_plan, ensure_ascii=False))
+        for snapshot in snapshots:
+            iid = snapshot["source_instance_id"]
+            raw = self.baseline_pages[iid] if self.build_baseline else (
+                Path(snapshot["snapshot_dir"]) / "published.html"
+            ).read_bytes()
+            directory = context / iid
+            if not directory.resolve().is_relative_to(context.resolve()):
+                raise ValueError("Invalid source instance")
+            directory.mkdir(exist_ok=True)
+            atomic_write_text(directory / "published.html", inject_pf_ids(raw.decode()))
+
+    async def run_assembly(self) -> None:
+        """Accept one declarative artifact, ignoring all other generated files."""
+        self.new_session_id = await self.execute_turn(1, self.timeout_seconds)
+        start = time.monotonic()
+        path = self.workdir / "assembly_flow.json"
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+            raise ValueError("Invalid assembly_flow.json")
+        self.flow_spec = validate_flow_spec_against_snapshots(
+            AssemblyFlowSpec.model_validate_json(path.read_bytes()), self.trusted_snapshots
+        )
+        # Materialize trusted baseline bytes only after Codex has exited. Even a
+        # sandbox with write access to the system temp directory cannot alter them.
+        if self.build_baseline:
+            self.trusted_dir = tempfile.TemporaryDirectory()
+            for snapshot in self.trusted_snapshots:
+                iid = snapshot["source_instance_id"]
+                directory = Path(self.trusted_dir.name) / iid
+                directory.mkdir()
+                (directory / "published.html").write_bytes(self.baseline_pages[iid])
+                snapshot["snapshot_dir"] = str(directory)
+        html, hashes = assembly_host.build_assembly_host_html(self.flow_spec, self.trusted_snapshots, self.asset_resolver)
+        self.validation = ValidationResult(ok=True, normalized_html=html, referenced_hashes=hashes)
+        self.bundled_files = []
+        self.val_ms = int((time.monotonic() - start) * 1000)
 
     async def run_and_validate(self) -> None:
         self.new_session_id = await self.execute_turn(1, self.timeout_seconds)
@@ -2103,7 +2268,14 @@ class _RunExecution:
                 self.user_ldap, self.project_id, next_ver, self.validation.normalized_html, page_id=self.page_id,
                 nas_path=ver_row.nas_path,
             )
-            if getattr(self, "preserve_sources", False) or has_modular_workspace_sources(self.workdir):
+            if getattr(self, "assembly", False):
+                target = get_nas_version_src_dir(
+                    self.user_ldap, self.project_id, next_ver, self.page_id, nas_path=ver_row.nas_path
+                )
+                assembly_host.persist_assembly_version_src(
+                    target, self.flow_spec, self.trusted_snapshots, self.validation.normalized_html
+                )
+            elif getattr(self, "preserve_sources", False) or has_modular_workspace_sources(self.workdir):
                 commit_workspace_src_to_nas_version(
                     self.user_ldap, self.project_id, next_ver, self.workdir, page_id=self.page_id,
                     nas_path=ver_row.nas_path,

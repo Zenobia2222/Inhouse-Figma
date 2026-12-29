@@ -256,6 +256,7 @@ export const ChatTracePane: React.FC<ChatTracePaneProps> = ({
   const canRedesign = Boolean(
     activePage &&
       activePage.page_type === 'screen' &&
+      activePage.origin_kind !== 'assembly' &&
       activePage.current_version === 1 &&
       !isRunning,
   )

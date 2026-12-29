@@ -49,6 +49,9 @@ class AgentRunContext:
     extra_prompt: str = ""
     target_components: list[dict] = field(default_factory=list)
     task_kind: str = "prototype"
+    run_kind: Literal["prototype", "assembly"] = "prototype"
+    origin_kind: Literal["manual", "assembly"] = "manual"
+    assembly_plan: Optional[dict] = None
     # --- Phase 4 v2.0 Page & Multi-Screen Flow Harness context ---
     page_id: str = ""
     page_type: Literal["screen", "flow"] = "screen"
