@@ -43,7 +43,7 @@ def _flow(flow_spec: AssemblyFlowSpec | dict, snapshots: list[dict]) -> dict:
         AssemblyFlowSpec.model_validate(flow_spec), snapshots
     )
     data = spec.model_dump(mode="json", by_alias=True)
-    for item, transition in zip(data["transitions"], spec.transitions):
+    for item, transition in zip(data["transitions"], spec.transitions, strict=True):
         if transition.when:
             item["when"] = transition.when.model_dump(mode="json", exclude_unset=True)
     return data
